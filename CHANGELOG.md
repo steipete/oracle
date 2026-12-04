@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Browser: support ChatGPT's four-tier Pro (`Latest`, `GPT-6`, `GPT-5.6`) and six-tier `Default` power sliders with explicit Sol/Astra slot identity, roll back failed probes to the starting tier, abort non-Pro requests if rollback stays on Pro, and recognize trusted composer triggers inside plain `<form>` containers across locales.
 - Refresh compatible cookie, rendering, OpenAI, Chrome protocol, lint, and test dependencies while retaining the Gemini API version and Node 24 runtime floor.
 
 ## 0.23.1 - 2026-11-15
