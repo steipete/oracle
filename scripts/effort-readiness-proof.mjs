@@ -22,6 +22,8 @@ const option = (name) => {
 const baseline = option("--baseline-cli");
 const captures = option("--captures");
 const fourTier = process.argv.includes("--four-tier");
+const proLayout = option("--pro-layout");
+assert.ok(!proLayout || ["four", "six"].includes(proLayout), "Expected --pro-layout four|six");
 // Snap Chromium can access home-backed files, unlike the host's private /tmp.
 const root = await fs.mkdtemp(path.join(os.homedir(), "oracle-effort-proof-"));
 const chromePath = [
@@ -43,12 +45,12 @@ const page = (
 <h1>Oracle effort readiness fixture</h1><p>Synthetic controls; no provider account or generated model answer.</p>
 <button data-testid="profile-button">Synthetic profile</button><button data-testid="model-switcher-dropdown-button">GPT-5.6 Sol</button>
 <main><div id="turns"></div><form><textarea id="prompt-textarea" name="prompt-textarea" placeholder="Ask anything"></textarea>
-<button id="pill" type="button" class="__composer-pill" aria-haspopup="menu" aria-controls="menu" aria-expanded="false">${mode === "already" ? "Pro" : "Extra High"}</button>
+<button id="pill" type="button" class="__composer-pill" data-composer-navigation-target="reasoning" aria-haspopup="menu" aria-controls="menu" aria-expanded="false">${mode === "pro-layout" ? "Medium" : mode === "already" ? "Pro" : "Extra High"}</button>
 <button type="button" data-testid="send-button">Send</button></form></main>
 <div id="menu" role="menu" style="display:none"><div data-testid="composer-intelligence-picker-content" role="group"><div data-model-selection-view="true"><div id="simple" data-testid="composer-model-picker-slider-simple-view" data-active="true"></div></div></div></div>
 <script>
-const mode=${JSON.stringify(mode).replace(/</g, "\\u003c")}, labels=${JSON.stringify(fourTier ? ["Instant", "Medium", "High", "Extra High"] : ["Instant", "Medium", "High", "Extra High", "Pro"])};
-let index=${mode === "four-move" ? 1 : mode === "already" ? 4 : 3}, opened=false; const state={mode,keys:[],sends:0,ready:false,tier:labels[index]};
+const mode=${JSON.stringify(mode).replace(/</g, "\\u003c")}, labels=${JSON.stringify(proLayout === "four" ? ["Instant", "Medium", "High", "Pro"] : proLayout === "six" ? ["Instant", "Medium", "High", "Medium", "High", "Pro"] : fourTier ? ["Instant", "Medium", "High", "Extra High"] : ["Instant", "Medium", "High", "Extra High", "Pro"])};
+let index=${mode === "four-move" || mode === "pro-layout" ? 1 : mode === "already" ? 4 : 3}, opened=false; const state={mode,keys:[],sends:0,ready:false,tier:labels[index]};
 const report=()=>fetch('/events/'+mode,{method:'POST',body:JSON.stringify(state)});
 const close=()=>{document.querySelector('#menu').style.display='none';document.querySelector('#pill').setAttribute('aria-expanded','false');};
 const mount=()=>{
@@ -247,58 +249,72 @@ async function startBridge() {
 try {
   await fs.mkdir(path.join(root, "chrome"));
   await chrome.launch();
-  for (const run of fourTier
+  for (const run of proLayout
     ? [
         ...(baseline
-          ? [
-              {
-                name: "baseline-four",
-                mode: "four-already",
-                cli: baseline,
-                level: "extra-high",
-                success: true,
-                baseline: true,
-              },
-            ]
+          ? [{ name: "baseline-pro-layout", mode: "pro-layout", cli: baseline, success: false }]
           : []),
-        ...["four-already", "four-move", "four-pro"].map((mode) => ({
-          name: "candidate-" + mode,
-          mode,
-          level: mode === "four-pro" ? "pro" : "extra-high",
+        {
+          name: "candidate-pro-layout",
+          mode: "pro-layout",
           cli: path.join(repo, "dist/bin/oracle-cli.js"),
-          success: mode !== "four-pro",
-        })),
+          success: true,
+        },
       ]
-    : [
-        ...(baseline ? [{ name: "baseline", mode: "mounted", cli: baseline, success: false }] : []),
-        ...["mounted", "geometry", "never"].map((mode) => ({
-          name: "candidate-" + mode,
-          mode,
-          cli: path.join(repo, "dist/bin/oracle-cli.js"),
-          success: mode !== "never",
-        })),
-        {
-          name: "candidate-already",
-          mode: "already",
-          strategy: "select",
-          cli: path.join(repo, "dist/bin/oracle-cli.js"),
-          success: true,
-        },
-        {
-          name: "candidate-unverified",
-          mode: "never",
-          level: "standard",
-          cli: path.join(repo, "dist/bin/oracle-cli.js"),
-          success: true,
-        },
-        {
-          name: "candidate-bridge",
-          mode: "mounted",
-          bridge: true,
-          cli: path.join(repo, "dist/bin/oracle-cli.js"),
-          success: true,
-        },
-      ]) {
+    : fourTier
+      ? [
+          ...(baseline
+            ? [
+                {
+                  name: "baseline-four",
+                  mode: "four-already",
+                  cli: baseline,
+                  level: "extra-high",
+                  success: true,
+                  baseline: true,
+                },
+              ]
+            : []),
+          ...["four-already", "four-move", "four-pro"].map((mode) => ({
+            name: "candidate-" + mode,
+            mode,
+            level: mode === "four-pro" ? "pro" : "extra-high",
+            cli: path.join(repo, "dist/bin/oracle-cli.js"),
+            success: mode !== "four-pro",
+          })),
+        ]
+      : [
+          ...(baseline
+            ? [{ name: "baseline", mode: "mounted", cli: baseline, success: false }]
+            : []),
+          ...["mounted", "geometry", "never"].map((mode) => ({
+            name: "candidate-" + mode,
+            mode,
+            cli: path.join(repo, "dist/bin/oracle-cli.js"),
+            success: mode !== "never",
+          })),
+          {
+            name: "candidate-already",
+            mode: "already",
+            strategy: "select",
+            cli: path.join(repo, "dist/bin/oracle-cli.js"),
+            success: true,
+          },
+          {
+            name: "candidate-unverified",
+            mode: "never",
+            level: "standard",
+            cli: path.join(repo, "dist/bin/oracle-cli.js"),
+            success: true,
+          },
+          {
+            name: "candidate-bridge",
+            mode: "mounted",
+            bridge: true,
+            cli: path.join(repo, "dist/bin/oracle-cli.js"),
+            success: true,
+          },
+        ]) {
     if (run.bridge) await startBridge();
     activeRun = run.name;
     submissionCapture = Promise.resolve();
@@ -396,13 +412,17 @@ try {
     assert.equal(state.sends, run.success ? 1 : 0, JSON.stringify(state));
     assert.deepEqual(
       state.keys.map((k) => k.key),
-      fourTier
-        ? run.mode === "four-move"
-          ? ["ArrowRight", "ArrowRight"]
+      proLayout
+        ? run.success
+          ? Array(proLayout === "four" ? 2 : 4).fill("ArrowRight")
           : []
-        : run.success && run.mode !== "already" && !run.level
-          ? ["ArrowRight"]
-          : [],
+        : fourTier
+          ? run.mode === "four-move"
+            ? ["ArrowRight", "ArrowRight"]
+            : []
+          : run.success && run.mode !== "already" && !run.level
+            ? ["ArrowRight"]
+            : [],
       JSON.stringify(state),
     );
     assert.ok(state.keys.every((k) => k.ready));
@@ -412,9 +432,11 @@ try {
     } else
       assert.match(
         result.output,
-        fourTier
+        proLayout === "four"
           ? /Pro is unavailable[^\n]*four-tier[^\n]*refusing to submit/
-          : /selection unverified[^\n]*refusing to submit without confirmed Pro/,
+          : fourTier
+            ? /Pro is unavailable[^\n]*four-tier[^\n]*refusing to submit/
+            : /selection unverified[^\n]*refusing to submit without confirmed Pro/,
       );
     const sessions = await fs.readdir(path.join(home, "sessions"));
     assert.equal(sessions.length, 1);

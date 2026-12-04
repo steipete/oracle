@@ -30,7 +30,11 @@ type ThinkingTimeOutcome = (
   | { status: "chip-not-found"; diagnostic?: ThinkingTimePickerDiagnostic }
   | { status: "menu-not-found"; diagnostic?: ThinkingTimePickerDiagnostic }
   | { status: "option-not-found"; diagnostic?: ThinkingTimePickerDiagnostic }
-  | { status: "selection-unverified"; diagnostic?: ThinkingTimePickerDiagnostic }
+  | {
+      status: "selection-unverified";
+      stuckOnPro?: boolean;
+      diagnostic?: ThinkingTimePickerDiagnostic;
+    }
   | {
       status: "model-kind-not-found";
       diagnostic?: ThinkingTimePickerDiagnostic;
@@ -66,6 +70,13 @@ export class ThinkingTierUnavailableError extends BrowserAutomationError {
     this.optionLabel = optionLabel;
     this.notice = notice;
     this.confirmedTarget = confirmedTarget;
+  }
+}
+
+export class ThinkingEffortRollbackError extends BrowserAutomationError {
+  constructor(message: string) {
+    super(message, { stage: "thinking-rollback-failed" });
+    this.name = "ThinkingEffortRollbackError";
   }
 }
 
@@ -182,6 +193,11 @@ export async function ensureThinkingTime(
             ? ` for ${targetModelKind}`
             : "";
       const message = `Thinking time: ${result.status.replaceAll("-", " ")}${kindHint} (requested ${capitalizedLevel})`;
+      if (result.status === "selection-unverified" && result.stuckOnPro) {
+        throw new ThinkingEffortRollbackError(
+          `${message}; the slider stayed on Pro, refusing to submit on Pro.`,
+        );
+      }
       if (strictProEffort) {
         const target = level === "pro" ? "Pro" : "Pro Extended";
         throw new Error(`${message}; refusing to submit without confirmed ${target}.`);
@@ -305,6 +321,13 @@ function buildThinkingTimeExpression(
   const targetIsAstraGpt6Literal = JSON.stringify(
     ["gpt-6", "latest"].includes((desiredModel ?? "").trim().toLowerCase()),
   );
+  const targetModelFamilyLiteral = JSON.stringify(
+    /\bsol\b/i.test(desiredModel ?? "")
+      ? "first"
+      : JSON.parse(targetIsAstraGpt6Literal)
+        ? "second"
+        : null,
+  );
 
   return `(async () => {
     ${buildClickDispatcher()}
@@ -314,6 +337,7 @@ function buildThinkingTimeExpression(
     const MODEL_BUTTON_SELECTOR = ${modelButtonLiteral};
     const TARGET_LEVEL = ${targetLevelLiteral};
     const TARGET_MODEL_KIND = ${targetModelKindLiteral};
+    const TARGET_MODEL_FAMILY = ${targetModelFamilyLiteral};
     const TARGET_IS_GPT56_MODEL = ${targetIsGpt56ModelLiteral};
     const TARGET_IS_ASTRA_GPT6 = ${targetIsAstraGpt6Literal};
 
@@ -1108,6 +1132,47 @@ function buildThinkingTimeExpression(
     // owner announces the actual tier via aria-describedby; neither the pill nor
     // the slider's maximum position alone proves that Pro was selected.
     const selectDirectEffortSlider = async (menu) => {
+      const SLIDER_LEVELS = ['light', 'standard', 'extended', 'extra-high', 'pro'];
+      const slot = (level, family = null) => ({ level, family });
+      const slots = (...levels) => levels.map((level) => slot(level));
+      const SLIDER_LAYOUTS = [
+        slots('light', 'standard', 'extended'),
+        slots('light', 'standard', 'extended', 'extra-high'),
+        slots('light', 'standard', 'extended', 'pro'),
+        slots('light', 'standard', 'extended', 'extra-high', 'pro'),
+        [
+          slot('light'),
+          slot('standard', 'first'),
+          slot('extended', 'first'),
+          slot('standard', 'second'),
+          slot('extended', 'second'),
+          slot('pro', 'second'),
+        ],
+      ];
+      // Preserve the legacy Pro-model + extended contract on unified pickers.
+      const target = TARGET_MODEL_KIND === 'pro' && TARGET_LEVEL === 'extended' ? 'pro' : TARGET_LEVEL;
+      const layoutTargetIndex = (layout, currentIndex) => {
+        const allLevel = layout.flatMap((candidate, idx) => (candidate.level === target ? [idx] : []));
+        if (allLevel.length === 0) return -1;
+        if (TARGET_MODEL_FAMILY) {
+          const matched = allLevel.filter(
+            (idx) => !layout[idx].family || layout[idx].family === TARGET_MODEL_FAMILY,
+          );
+          return matched.length === 1 ? matched[0] : -1;
+        }
+        if (allLevel.length === 1) return allLevel[0];
+        const observedFamily = layout[currentIndex]?.family ?? null;
+        if (!observedFamily) return null;
+        const matched = allLevel.filter(
+          (idx) => !layout[idx].family || layout[idx].family === observedFamily,
+        );
+        return matched.length === 1 ? matched[0] : null;
+      };
+      const goalIn = (layouts, currentIndex) => {
+        const goals = layouts.map((layout) => layoutTargetIndex(layout, currentIndex));
+        if (goals.includes(null)) return null;
+        return Math.max(-1, ...goals);
+      };
       const simpleView = () => {
         const legacyView = menu.querySelector?.('[data-model-selection-view="true"]');
         return legacyView?.querySelector?.('[data-testid="composer-model-picker-slider-simple-view"]') ??
@@ -1132,14 +1197,13 @@ function buildThinkingTimeExpression(
         const control = slider?.closest?.('[role="menuitem"]');
         const thumb = slider?.querySelector?.('[role="slider"]');
         if (!control || !thumb || !isVisible(control)) return null;
-        const levels = ['light', 'standard', 'extended', 'extra-high', 'pro'];
         // The selected label leads localized aria-describedby prose, while punctuation
         // and ordinal grammar vary by locale. Match only that leading label and let
         // the thumb's numeric ARIA state independently prove its position.
         const readLeadingLevel = (description) => {
           const value = (description ?? '').normalize('NFC').trim();
           if (!value) return null;
-          const matches = levels.flatMap((level, index) => {
+          const matches = SLIDER_LEVELS.flatMap((level, index) => {
             const token = [...TARGET_LEVEL_TOKENS[level]]
               .sort((left, right) => right.length - left.length)
               .find((candidate) => {
@@ -1161,17 +1225,14 @@ function buildThinkingTimeExpression(
           .filter(Boolean);
         if (selections.length !== 1) return null;
         const { label, level } = selections[0];
-        // Current pickers expose three, four, or five tiers. Require an observed
-        // range and matching label/index before trusting either.
-        const maximum = thumb.getAttribute('aria-valuemax');
-        if (thumb.getAttribute('aria-valuemin') !== '0' || !['2', '3', '4'].includes(maximum)) return null;
-        const maximumNumber = Number(maximum);
-        const levelOrder = maximumNumber === 2
-          ? ['light', 'standard', 'extended']
-          : ['light', 'standard', 'extended', 'extra-high', 'pro'].slice(0, maximumNumber + 1);
-        const position = levelOrder.indexOf(level);
-        if (position < 0 || thumb.getAttribute('aria-valuenow') !== String(position)) return null;
-        return { control, label, index: position, level, maximum: maximumNumber, levelOrder };
+        const maximum = thumb.getAttribute('aria-valuemax') ?? '';
+        const now = thumb.getAttribute('aria-valuenow') ?? '';
+        if (thumb.getAttribute('aria-valuemin') !== '0' || !/^\\d$/.test(maximum) || !/^\\d$/.test(now)) return null;
+        const index = Number(now);
+        const layouts = SLIDER_LAYOUTS.filter((layout) =>
+          layout.length === Number(maximum) + 1 && layout[index]?.level === level);
+        if (!layouts.length) return null;
+        return { control, label, index, level, maximum: Number(maximum), goal: goalIn(layouts, index) };
       };
       let current = resolve();
       const finish = (result) => { closeOpenMenus(); return result; };
@@ -1182,58 +1243,77 @@ function buildThinkingTimeExpression(
         current = resolve();
       }
       if (!current) return finish(failure('selection-unverified'));
-      // Preserve the legacy Pro-model + extended contract on unified pickers.
-      const target = TARGET_MODEL_KIND === 'pro' && TARGET_LEVEL === 'extended' ? 'pro' : TARGET_LEVEL;
-      const targetIndex = current.levelOrder.indexOf(target);
-      const targetLabel = target === 'extra-high'
-        ? 'Extra High'
-        : target.slice(0, 1).toUpperCase() + target.slice(1);
-      const unavailable = () => finish(failure('option-disabled', {
-        label: targetLabel,
-        notice: current.maximum === 3
-          ? 'the available four-tier effort slider does not include Pro'
-          : 'the available effort slider does not include ' + targetLabel,
-      }));
-      if (targetIndex < 0) {
-        const knownIndex = ['light', 'standard', 'extended', 'extra-high', 'pro'].indexOf(target);
-        if (knownIndex > current.maximum) return unavailable();
+      if (!SLIDER_LEVELS.includes(target)) {
         if (TARGET_IS_GPT56_MODEL && TARGET_LEVEL === 'heavy' && current.level === 'pro') {
           return finish({ status: 'already-selected', label: current.label });
         }
         return finish(failure('option-not-found'));
       }
-      if (targetIndex > current.maximum) return unavailable();
-      if (current.level === target) return finish({ status: 'already-selected', label: current.label });
-      const deadline = performance.now() + MAX_WAIT_MS;
-      for (let attempt = 0; attempt < 4 && performance.now() < deadline; attempt += 1) {
-        if (isOptionDisabled(current.control)) return finish(failure('option-disabled', { label: current.label }));
-        const previousIndex = current.index;
-        const key = targetIndex > previousIndex ? 'ArrowRight' : 'ArrowLeft';
-        current.control.focus?.();
-        current.control.dispatchEvent(new KeyboardEvent('keydown', { key, code: key, bubbles: true, cancelable: true }));
-        current = null;
-        while (performance.now() < deadline) {
+      const start = current.index;
+      const maxPresses = current.maximum;
+      const targetLabel = target === 'extra-high'
+        ? 'Extra High'
+        : target.slice(0, 1).toUpperCase() + target.slice(1);
+      const unavailable = () => finish(failure('option-disabled', {
+        label: targetLabel,
+        notice: current.maximum === 3 && target === 'pro'
+          ? 'the available four-tier effort slider does not include Pro'
+          : 'the available effort slider does not include ' + targetLabel,
+      }));
+      const press = async (state, key, until) => {
+        state.control.focus?.();
+        state.control.dispatchEvent(new KeyboardEvent('keydown', { key, code: key, bubbles: true, cancelable: true }));
+        while (performance.now() < until) {
           await sleep(100);
           const next = resolve();
-          if (next && next.index !== previousIndex) { current = next; break; }
+          if (next && next.index !== state.index) return next;
         }
+        return null;
+      };
+      const restoreAndFail = async (origin, state) => {
+        if (state.index === origin) return unavailable();
+        const key = state.index > origin ? 'ArrowLeft' : 'ArrowRight';
+        const until = performance.now() + MAX_WAIT_MS;
+        let last = state;
+        for (let presses = Math.abs(state.index - origin); last.index !== origin && presses > 0; presses -= 1) {
+          const next = await press(last, key, until);
+          if (!next) break;
+          last = next;
+        }
+        if (last.index === origin) return unavailable();
+        if (target !== 'pro' && last.level === 'pro') {
+          return finish(failure('selection-unverified', { stuckOnPro: true }));
+        }
+        return finish(failure('selection-unverified'));
+      };
+      const deadline = performance.now() + MAX_WAIT_MS;
+      for (let presses = 0; ; presses += 1) {
+        if (current.index === current.goal) {
+          return finish({ status: presses ? 'switched' : 'already-selected', label: current.label });
+        }
+        if (current.goal === null) return finish(failure('selection-unverified'));
+        if (current.goal < 0) return restoreAndFail(start, current);
+        if (presses >= maxPresses || performance.now() >= deadline) return finish(failure('selection-unverified'));
+        if (isOptionDisabled(current.control)) return finish(failure('option-disabled', { label: current.label }));
+        current = await press(current, current.goal > current.index ? 'ArrowRight' : 'ArrowLeft', deadline);
         if (!current) return finish(failure('selection-unverified'));
-        if (targetIndex > current.maximum) return unavailable();
-        if (current.level === target) return finish({ status: 'switched', label: current.label });
       }
-      return finish(failure('selection-unverified'));
     };
 
     // Current ChatGPT exposes a standalone Pro or Thinking composer pill whose
     // controlled menu contains the effort levels. Prefer this ownership boundary
     // before probing older model-picker layouts.
-    const COMPOSER_EFFORT_PILL_SELECTORS = [
+    // The aria-label is localized ("ChatGPT モデルを選択" in ja-JP); the trigger
+    // attributes are not, so they identify the Chat/Work composer owner in any locale.
+    const TRUSTED_TRIGGER_SELECTORS = [
       'form[data-chatgpt-composer] button[aria-label="Select ChatGPT model"]',
-      // The aria-label is localized ("ChatGPT モデルを選択" in ja-JP); the trigger
-      // attribute is not, so it identifies the Chat/Work composer owner in any locale.
       'form[data-chatgpt-composer] button[data-codex-intelligence-trigger="true"]',
-      // Current Chat/Work composer (2026-11) no longer sets the intelligence attribute.
       'form[data-chatgpt-composer] button[data-composer-navigation-target="reasoning"]',
+      'form button[aria-label="Select ChatGPT model"]',
+      'form button[data-codex-intelligence-trigger="true"]',
+      'form button[data-composer-navigation-target="reasoning"]',
+    ];
+    const HEURISTIC_PILL_SELECTORS = [
       'form button.__composer-pill',
       '[data-testid="composer-footer-actions"] button.__composer-pill',
       '.__composer-pill-composite button.__composer-pill',
@@ -1244,7 +1324,7 @@ function buildThinkingTimeExpression(
       Boolean(
         button?.getAttribute?.('data-codex-intelligence-trigger') === 'true' ||
           (button?.getAttribute?.('data-composer-navigation-target') === 'reasoning' &&
-            button?.closest?.('form[data-chatgpt-composer]')),
+            button?.closest?.('form')),
       );
     const findComposerEffortPill = () => {
       const currentAstraTrigger = findModelButton();
@@ -1253,16 +1333,15 @@ function buildThinkingTimeExpression(
         isSemanticComposerTrigger(currentAstraTrigger) &&
         isVisible(currentAstraTrigger)
       ) return currentAstraTrigger;
+      for (const selector of TRUSTED_TRIGGER_SELECTORS) {
+        const trigger = [...document.querySelectorAll(selector)].find(isVisible);
+        if (trigger) return trigger;
+      }
       const seen = new Set();
       let gpt56Fallback = null;
-      for (const selector of COMPOSER_EFFORT_PILL_SELECTORS) {
+      for (const selector of HEURISTIC_PILL_SELECTORS) {
         for (const button of document.querySelectorAll(selector)) {
           if (seen.has(button) || !isVisible(button)) continue;
-          if (
-            (button.getAttribute('aria-label') === 'Select ChatGPT model' ||
-              isSemanticComposerTrigger(button)) &&
-            button.closest('form[data-chatgpt-composer]')
-          ) return button;
           seen.add(button);
           if (button.getAttribute?.('data-testid') === 'model-switcher-dropdown-button') continue;
           // A 5.6 Pro model pill is not Astra GPT-6's 6-prefixed effort owner.
