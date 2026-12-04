@@ -3101,7 +3101,9 @@ describe("unified Intelligence picker with Advanced -> Effort submenu", () => {
     maximum = 4,
   ) {
     const dom = buildDom(labels[currentIndex]!);
-    const announcement = new Node(`${labels[currentIndex]}, ${currentIndex + 1} of 5.`);
+    const announcement = new Node(
+      `${labels[currentIndex]}, ${currentIndex + 1} of ${maximum + 1}.`,
+    );
     const thumb = new Node("", {
       role: "slider",
       "aria-hidden": "true",
@@ -3127,7 +3129,7 @@ describe("unified Intelligence picker with Advanced -> Effort submenu", () => {
       keys.push(key);
       currentIndex = Math.max(0, Math.min(maximum, currentIndex + (key === "ArrowRight" ? 1 : -1)));
       thumb.setAttribute("aria-valuenow", String(currentIndex));
-      announcement.textContent = `${labels[currentIndex]}, ${currentIndex + 1} of 5.`;
+      announcement.textContent = `${labels[currentIndex]}, ${currentIndex + 1} of ${maximum + 1}.`;
       return true;
     };
     const simple = new Node(
@@ -3403,10 +3405,122 @@ describe("unified Intelligence picker with Advanced -> Effort submenu", () => {
     expect(dom.keys).toEqual([]);
   });
 
+  const FOUR_TIER_PRO = ["Instant", "Medium", "High", "Pro"];
+  const FOUR_TIER_EXTRA_HIGH = ["Instant", "Medium", "High", "Extra High"];
+  const SIX_TIER_DEFAULT = ["Instant", "Medium", "High", "Medium", "High", "Pro"];
+  const SLIDER_LABELS = {
+    "4-tier Pro": FOUR_TIER_PRO,
+    "4-tier Extra High": FOUR_TIER_EXTRA_HIGH,
+    "6-tier Default": SIX_TIER_DEFAULT,
+  };
+  const RIGHT = "ArrowRight";
+  const LEFT = "ArrowLeft";
+  type SliderCase = [
+    layout: keyof typeof SLIDER_LABELS,
+    index: number,
+    level: string,
+    model: string | null,
+    status: string,
+    label: string,
+    keys: string[],
+    finalIndex: number,
+  ];
+
+  it.each<SliderCase>([
+    ["4-tier Pro", 3, "pro", "GPT-6", "already-selected", "Pro", [], 3],
+    ["4-tier Pro", 1, "pro", "GPT-6", "switched", "Pro", [RIGHT, RIGHT], 3],
+    ["4-tier Pro", 3, "extra-high", "GPT-6", "option-disabled", "Extra High", [], 3],
+    ["4-tier Pro", 2, "extra-high", "GPT-6", "option-disabled", "Extra High", [RIGHT, LEFT], 2],
+    [
+      "4-tier Extra High",
+      1,
+      "pro",
+      "GPT-6",
+      "option-disabled",
+      "Pro",
+      [RIGHT, RIGHT, LEFT, LEFT],
+      1,
+    ],
+    ...[null, "gpt-6-astra"].flatMap((model): SliderCase[] => [
+      ["6-tier Default", 5, "pro", model, "already-selected", "Pro", [], 5],
+      ["6-tier Default", 0, "pro", model, "switched", "Pro", Array(5).fill(RIGHT), 5],
+      ["6-tier Default", 4, "pro", model, "switched", "Pro", [RIGHT], 5],
+      ["6-tier Default", 0, "extended", model, "switched", "High", Array(4).fill(RIGHT), 4],
+      ["6-tier Default", 1, "standard", model, "switched", "Medium", [RIGHT, RIGHT], 3],
+    ]),
+    ["6-tier Default", 0, "extended", "gpt-5.6-sol", "switched", "High", [RIGHT, RIGHT], 2],
+    ["6-tier Default", 1, "standard", "gpt-5.6-sol", "already-selected", "Medium", [], 1],
+    ["6-tier Default", 0, "pro", "gpt-5.6-sol", "option-disabled", "Pro", [], 0],
+  ])(
+    "%s slider from %i selects %s for %s: %s %s",
+    async (layout, index, level, model, status, label, keys, finalIndex) => {
+      const labels = SLIDER_LABELS[layout];
+      const dom = useSemanticSlider(buildDirectSlider(index, labels, labels.length - 1));
+      const result = await run(dom.documentStub, level, model);
+      expect(result).toMatchObject({ status, label });
+      if (status === "option-disabled" && layout === "4-tier Extra High") {
+        expect(result).toMatchObject({ notice: expect.stringContaining("four-tier") });
+      }
+      expect(dom.keys).toEqual(keys);
+      expect(dom.thumb.getAttribute("aria-valuenow")).toBe(String(finalIndex));
+    },
+  );
+
+  it("fails closed when a non-Pro probe cannot leave Pro", async () => {
+    const dom = buildDirectSlider(2, FOUR_TIER_PRO, 3);
+    const move = dom.control.dispatchEvent;
+    dom.control.dispatchEvent = (event: unknown) =>
+      (event as { key?: string }).key === LEFT ? true : move(event);
+    const runtime = {
+      evaluate: async () => ({
+        result: { value: await run(dom.documentStub, "extra-high", "GPT-6") },
+      }),
+    };
+    await expect(
+      ensureThinkingTime(runtime as never, "extra-high", (() => {}) as never, "GPT-6"),
+    ).rejects.toThrow(/stayed on Pro/);
+    expect(dom.thumb.getAttribute("aria-valuenow")).toBe("3");
+  });
+
+  it.each([
+    ["English", {}],
+    [
+      "ja-JP",
+      {
+        "aria-label": "ChatGPT モデルを選択",
+        "data-composer-navigation-target": "reasoning",
+      },
+    ],
+  ])("finds the %s model trigger inside a plain composer form", async (_locale, attributes) => {
+    const dom = useSemanticSlider(buildDirectSlider(1, SIX_TIER_DEFAULT, 5));
+    for (const [name, value] of Object.entries(attributes)) dom.pill.setAttribute(name, value);
+    dom.pill.setAttribute("class", "");
+    dom.pill.textContent = "Default";
+    const form = new Node("", {});
+    dom.pill.closest = (selector: string) => (selector === "form" ? form : null);
+    const querySelectorAll = dom.documentStub.querySelectorAll;
+    dom.documentStub.querySelectorAll = (selector: string) => {
+      const plainFormTrigger = /^form button\[([\w-]+)="([^"]+)"\]$/.exec(selector);
+      if (plainFormTrigger) {
+        return dom.pill.getAttribute(plainFormTrigger[1]!) === plainFormTrigger[2]
+          ? [dom.pill]
+          : [];
+      }
+      if (selector.startsWith("form") || selector.includes("__composer-pill")) return [];
+      return querySelectorAll(selector);
+    };
+    await expect(run(dom.documentStub, "pro", null)).resolves.toEqual({
+      status: "switched",
+      label: "Pro",
+    });
+    expect(dom.keys).toEqual(Array(4).fill(RIGHT));
+  });
+
   it.each([
     ["0", "3", "4", "Pro, 5 of 5"],
-    ["0", "3", "3", "Pro, 4 of 4"],
+    ["0", "3", "2", "Pro, 4 of 4"],
     ["0", "3", "2", "Extra High, 4 of 4"],
+    ["0", "5", "3", "Extra High, 4 of 6"],
     ["1", "3", "3", "Extra High, 4 of 4"],
     ["0", "03", "3", "Extra High, 4 of 4"],
   ])(
