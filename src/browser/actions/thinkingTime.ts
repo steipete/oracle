@@ -1140,19 +1140,30 @@ function buildThinkingTimeExpression(
           slot('pro', 'astra'),
         ],
       ];
-      const DEFAULT_SLIDER_FAMILY = 'astra';
       // Preserve the legacy Pro-model + extended contract on unified pickers.
       const target = TARGET_MODEL_KIND === 'pro' && TARGET_LEVEL === 'extended' ? 'pro' : TARGET_LEVEL;
-      const layoutTargetIndex = (layout) => {
-        const candidates = layout.flatMap((candidate, index) =>
-          candidate.level === target &&
-          (!TARGET_MODEL_FAMILY || !candidate.family || candidate.family === TARGET_MODEL_FAMILY)
-            ? [index]
-            : []);
-        if (candidates.length <= 1) return candidates[0] ?? -1;
-        return candidates.find((index) => layout[index].family === DEFAULT_SLIDER_FAMILY) ?? -1;
+      const layoutTargetIndex = (layout, currentIndex) => {
+        const allLevel = layout.flatMap((candidate, idx) => (candidate.level === target ? [idx] : []));
+        if (allLevel.length === 0) return -1;
+        if (TARGET_MODEL_FAMILY) {
+          const matched = allLevel.filter(
+            (idx) => !layout[idx].family || layout[idx].family === TARGET_MODEL_FAMILY,
+          );
+          return matched.length === 1 ? matched[0] : -1;
+        }
+        if (allLevel.length === 1) return allLevel[0];
+        const observedFamily = layout[currentIndex]?.family ?? null;
+        if (!observedFamily) return null;
+        const matched = allLevel.filter(
+          (idx) => !layout[idx].family || layout[idx].family === observedFamily,
+        );
+        return matched.length === 1 ? matched[0] : null;
       };
-      const goalIn = (layouts) => Math.max(-1, ...layouts.map(layoutTargetIndex));
+      const goalIn = (layouts, currentIndex) => {
+        const goals = layouts.map((layout) => layoutTargetIndex(layout, currentIndex));
+        if (goals.includes(null)) return null;
+        return Math.max(-1, ...goals);
+      };
       const simpleView = () => {
         const legacyView = menu.querySelector?.('[data-model-selection-view="true"]');
         return legacyView?.querySelector?.('[data-testid="composer-model-picker-slider-simple-view"]') ??
@@ -1212,7 +1223,7 @@ function buildThinkingTimeExpression(
         const layouts = SLIDER_LAYOUTS.filter((layout) =>
           layout.length === Number(maximum) + 1 && layout[index]?.level === level);
         if (!layouts.length) return null;
-        return { control, label, index, level, maximum: Number(maximum), goal: goalIn(layouts) };
+        return { control, label, index, level, maximum: Number(maximum), goal: goalIn(layouts, index) };
       };
       let current = resolve();
       const finish = (result) => { closeOpenMenus(); return result; };
@@ -1271,6 +1282,7 @@ function buildThinkingTimeExpression(
         if (current.index === current.goal) {
           return finish({ status: presses ? 'switched' : 'already-selected', label: current.label });
         }
+        if (current.goal === null) return finish(failure('selection-unverified'));
         if (current.goal < 0) return restoreAndFail(start, current);
         if (presses >= maxPresses || performance.now() >= deadline) return finish(failure('selection-unverified'));
         if (isOptionDisabled(current.control)) return finish(failure('option-disabled', { label: current.label }));

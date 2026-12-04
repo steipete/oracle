@@ -3441,13 +3441,20 @@ describe("unified Intelligence picker with Advanced -> Effort submenu", () => {
       [RIGHT, RIGHT, LEFT, LEFT],
       1,
     ],
-    ...[null, "gpt-6-astra"].flatMap((model): SliderCase[] => [
-      ["6-tier Default", 5, "pro", model, "already-selected", "Pro", [], 5],
-      ["6-tier Default", 0, "pro", model, "switched", "Pro", Array(5).fill(RIGHT), 5],
-      ["6-tier Default", 4, "pro", model, "switched", "Pro", [RIGHT], 5],
-      ["6-tier Default", 0, "extended", model, "switched", "High", Array(4).fill(RIGHT), 4],
-      ["6-tier Default", 1, "standard", model, "switched", "Medium", [RIGHT, RIGHT], 3],
-    ]),
+    ["6-tier Default", 5, "pro", null, "already-selected", "Pro", [], 5],
+    ["6-tier Default", 0, "pro", null, "switched", "Pro", Array(5).fill(RIGHT), 5],
+    ["6-tier Default", 1, "pro", null, "switched", "Pro", Array(4).fill(RIGHT), 5],
+    ["6-tier Default", 4, "pro", null, "switched", "Pro", [RIGHT], 5],
+    ["6-tier Default", 1, "standard", null, "already-selected", "Medium", [], 1],
+    ["6-tier Default", 1, "extended", null, "switched", "High", [RIGHT], 2],
+    ["6-tier Default", 4, "standard", null, "switched", "Medium", [LEFT], 3],
+    ["6-tier Default", 0, "extended", null, "selection-unverified", "", [], 0],
+    ["6-tier Default", 0, "standard", null, "selection-unverified", "", [], 0],
+    ["6-tier Default", 5, "pro", "gpt-6-astra", "already-selected", "Pro", [], 5],
+    ["6-tier Default", 0, "pro", "gpt-6-astra", "switched", "Pro", Array(5).fill(RIGHT), 5],
+    ["6-tier Default", 4, "pro", "gpt-6-astra", "switched", "Pro", [RIGHT], 5],
+    ["6-tier Default", 0, "extended", "gpt-6-astra", "switched", "High", Array(4).fill(RIGHT), 4],
+    ["6-tier Default", 1, "standard", "gpt-6-astra", "switched", "Medium", [RIGHT, RIGHT], 3],
     ["6-tier Default", 0, "extended", "gpt-5.6-sol", "switched", "High", [RIGHT, RIGHT], 2],
     ["6-tier Default", 1, "standard", "gpt-5.6-sol", "already-selected", "Medium", [], 1],
     ["6-tier Default", 0, "pro", "gpt-5.6-sol", "option-disabled", "Pro", [], 0],
@@ -3457,7 +3464,7 @@ describe("unified Intelligence picker with Advanced -> Effort submenu", () => {
       const labels = SLIDER_LABELS[layout];
       const dom = useSemanticSlider(buildDirectSlider(index, labels, labels.length - 1));
       const result = await run(dom.documentStub, level, model);
-      expect(result).toMatchObject({ status, label });
+      expect(result).toMatchObject(label ? { status, label } : { status });
       if (status === "option-disabled" && layout === "4-tier Extra High") {
         expect(result).toMatchObject({ notice: expect.stringContaining("four-tier") });
       }
