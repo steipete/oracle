@@ -43,6 +43,8 @@ jobs:
       - run: pnpm run test:coverage
         if: matrix.os == 'ubuntu-latest' && matrix.node == 24
       - run: pnpm run build
+      - name: Prove built service bearer authorization
+        run: node scripts/bearer-auth-proof.mjs
       - name: Prove provider-native conversation evidence with recorded fixtures
         run: node scripts/provider-native-capture-proof.mjs
       - name: Prove browser transport reuse and idle process exit
@@ -125,3 +127,8 @@ jobs:
       - name: Run effort slider readiness proof
         if: matrix.suite == 'core'
         run: node scripts/effort-readiness-proof.mjs
+      - name: Run four- and six-tier Pro slider proofs
+        if: matrix.suite == 'core'
+        run: |
+          node scripts/effort-readiness-proof.mjs --pro-layout four
+          node scripts/effort-readiness-proof.mjs --pro-layout six

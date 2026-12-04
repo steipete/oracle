@@ -84,6 +84,40 @@ describe("ChatGPT UI warning error codes", () => {
     expect(classifyChatGptUiWarningText("Sign-in required")).toBe("auth_or_challenge");
   });
 
+  test.each([
+    "Searching developers.cloudflare.com",
+    "Searching developers.cloudflare.com Searching developers.cloudflare.com",
+    "Browsing https://developers.cloudflare.com/cloudflare-one/",
+  ])("keeps a Cloudflare search status nonfatal: %s", async (text) => {
+    expect(classifyChatGptUiWarningText(text)).toBeNull();
+    await expect(
+      throwChatGptUiWarningIfPresent({
+        Runtime: pageRuntime([new FakeElement("div", { role: "status" }, [], text)]),
+        logger: vi.fn() as never,
+        runtime: {},
+        stage: "assistant-wait",
+        waitTarget: "the assistant",
+      }),
+    ).resolves.toBeUndefined();
+  });
+
+  test("still rejects a challenge beside a Cloudflare search status", async () => {
+    await expect(
+      throwChatGptUiWarningIfPresent({
+        Runtime: pageRuntime([
+          new FakeElement("div", { role: "status" }, [], "Searching developers.cloudflare.com"),
+          alertWithRetry("cloudflare_challenge"),
+        ]),
+        logger: vi.fn() as never,
+        runtime: {},
+        stage: "assistant-wait",
+        waitTarget: "the assistant",
+      }),
+    ).rejects.toMatchObject({
+      details: { uiWarning: { type: "auth_or_challenge", message: "cloudflare_challenge Retry" } },
+    });
+  });
+
   test("leaves ordinary identifiers and prose unclassified", () => {
     for (const text of [
       "Rename user_id to account_id and keep request_body unchanged.",

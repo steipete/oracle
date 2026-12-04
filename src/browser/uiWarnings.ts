@@ -43,7 +43,6 @@ export function classifyChatGptUiWarningText(text: string): ChatGptUiWarningType
   if (
     /\bverify you are human\b/.test(normalized) ||
     /\bunusual activity\b/.test(normalized) ||
-    /\bcloudflare\b/.test(normalized) ||
     /\bchallenge\b/.test(normalized) ||
     /\blogin required\b/.test(normalized) ||
     /\bsign in\b/.test(normalized)

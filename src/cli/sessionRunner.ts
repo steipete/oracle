@@ -316,14 +316,12 @@ export async function performSessionRun({
       const longRunningModels = multiModels.filter(
         (model) => isKnownModel(model) && MODEL_CONFIGS[model]?.reasoning?.effort === "high",
       );
-      if (longRunningModels.length > 0) {
-        for (const model of longRunningModels) {
-          log("");
-          const headingLabel = `[${model}]`;
-          log(isTty ? kleur.bold(headingLabel) : headingLabel);
-          log(dim("This model can take up to 60 minutes (usually replies much faster)."));
-          log(dim("Press Ctrl+C to cancel."));
-        }
+      for (const model of longRunningModels) {
+        log("");
+        const headingLabel = `[${model}]`;
+        log(isTty ? kleur.bold(headingLabel) : headingLabel);
+        log(dim("This model can take up to 60 minutes (usually replies much faster)."));
+        log(dim("Press Ctrl+C to cancel."));
       }
 
       const shouldStreamInline = !muteStdout && process.stdout.isTTY;
