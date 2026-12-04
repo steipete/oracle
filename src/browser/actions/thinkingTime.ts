@@ -73,6 +73,13 @@ export class ThinkingTierUnavailableError extends BrowserAutomationError {
   }
 }
 
+export class ThinkingEffortRollbackError extends BrowserAutomationError {
+  constructor(message: string) {
+    super(message, { stage: "thinking-rollback-failed" });
+    this.name = "ThinkingEffortRollbackError";
+  }
+}
+
 function confirmedThinkingTarget(
   level: ThinkingTimeLevel,
   capitalizedLevel: string,
@@ -187,7 +194,9 @@ export async function ensureThinkingTime(
             : "";
       const message = `Thinking time: ${result.status.replaceAll("-", " ")}${kindHint} (requested ${capitalizedLevel})`;
       if (result.status === "selection-unverified" && result.stuckOnPro) {
-        throw new Error(`${message}; the slider stayed on Pro, refusing to submit on Pro.`);
+        throw new ThinkingEffortRollbackError(
+          `${message}; the slider stayed on Pro, refusing to submit on Pro.`,
+        );
       }
       if (strictProEffort) {
         const target = level === "pro" ? "Pro" : "Pro Extended";

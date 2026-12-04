@@ -1,12 +1,14 @@
 import { describe, expect, it } from "vitest";
 import type { ThinkingTimeLevel } from "../../src/oracle/types.js";
 import {
+  ThinkingEffortRollbackError,
   ThinkingTierUnavailableError,
   buildThinkingTimeExpressionForTest,
   ensureThinkingTime,
   ensureThinkingTimeIfAvailable,
   inferThinkingTargetModelKindForTest,
 } from "../../src/browser/actions/thinkingTime.js";
+import { withRetries } from "../../src/browser/utils.js";
 
 describe("browser thinking-time selection expression", () => {
   it("uses centralized menu selectors and normalized matching", () => {
@@ -3473,19 +3475,25 @@ describe("unified Intelligence picker with Advanced -> Effort submenu", () => {
     },
   );
 
-  it("fails closed when a non-Pro probe cannot leave Pro", async () => {
+  it("fails closed across browser retries when a non-Pro probe cannot leave Pro", async () => {
     const dom = buildDirectSlider(2, FOUR_TIER_PRO, 3);
     const move = dom.control.dispatchEvent;
     dom.control.dispatchEvent = (event: unknown) =>
       (event as { key?: string }).key === LEFT ? true : move(event);
+    let attempts = 0;
     const runtime = {
-      evaluate: async () => ({
-        result: { value: await run(dom.documentStub, "extra-high", "GPT-6") },
-      }),
+      evaluate: async () => {
+        attempts += 1;
+        return { result: { value: await run(dom.documentStub, "extra-high", "GPT-6") } };
+      },
     };
     await expect(
-      ensureThinkingTime(runtime as never, "extra-high", (() => {}) as never, "GPT-6"),
-    ).rejects.toThrow(/stayed on Pro/);
+      withRetries(
+        () => ensureThinkingTime(runtime as never, "extra-high", (() => {}) as never, "GPT-6"),
+        { retries: 2, delayMs: 0 },
+      ),
+    ).rejects.toThrow(ThinkingEffortRollbackError);
+    expect(attempts).toBe(1);
     expect(dom.thumb.getAttribute("aria-valuenow")).toBe("3");
   });
 
