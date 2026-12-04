@@ -1252,15 +1252,16 @@ function buildThinkingTimeExpression(
       };
       const restoreAndFail = async (origin, state) => {
         if (state.index === origin) return unavailable();
-        const wasOnPro = state.level === 'pro';
         const key = state.index > origin ? 'ArrowLeft' : 'ArrowRight';
         const until = performance.now() + MAX_WAIT_MS;
-        let restored = state;
-        for (let presses = Math.abs(state.index - origin); restored && restored.index !== origin && presses > 0; presses -= 1) {
-          restored = await press(restored, key, until);
+        let last = state;
+        for (let presses = Math.abs(state.index - origin); last.index !== origin && presses > 0; presses -= 1) {
+          const next = await press(last, key, until);
+          if (!next) break;
+          last = next;
         }
-        if (restored?.index === origin) return unavailable();
-        if (target !== 'pro' && (wasOnPro || restored?.level === 'pro')) {
+        if (last.index === origin) return unavailable();
+        if (target !== 'pro' && last.level === 'pro') {
           return finish(failure('selection-unverified', { stuckOnPro: true }));
         }
         return finish(failure('selection-unverified'));

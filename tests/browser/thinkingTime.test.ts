@@ -3482,6 +3482,25 @@ describe("unified Intelligence picker with Advanced -> Effort submenu", () => {
     expect(dom.thumb.getAttribute("aria-valuenow")).toBe("3");
   });
 
+  it("does not report stuckOnPro when rollback leaves Pro before stalling", async () => {
+    const dom = buildDirectSlider(0, FOUR_TIER_PRO, 3);
+    const move = dom.control.dispatchEvent;
+    let lefts = 0;
+    dom.control.dispatchEvent = (event: unknown) => {
+      if ((event as { key?: string }).key === LEFT && ++lefts > 1) return true;
+      return move(event);
+    };
+    const runtime = {
+      evaluate: async () => ({
+        result: { value: await run(dom.documentStub, "extra-high", "GPT-6") },
+      }),
+    };
+    await expect(
+      ensureThinkingTime(runtime as never, "extra-high", (() => {}) as never, "GPT-6"),
+    ).resolves.toMatchObject({ status: "unverified", verified: false });
+    expect(dom.thumb.getAttribute("aria-valuenow")).toBe("2");
+  });
+
   it.each([
     ["English", {}],
     [
