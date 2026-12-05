@@ -165,6 +165,7 @@ function buildArchiveConversationExpression(): string {
         .map((element) => ({ element, label: labelFor(element), rect: element.getBoundingClientRect() }))
         .filter(({ label }) =>
           label.includes('more') ||
+          label.includes('chat actions') ||
           label.includes('conversation options') ||
           label.includes('open menu') ||
           label.includes('więcej') ||
@@ -175,7 +176,9 @@ function buildArchiveConversationExpression(): string {
       const headerCandidates = labelled
         .filter(({ rect }) => rect.top < 180 && rect.right > window.innerWidth - 420)
         .sort((a, b) => b.rect.right - a.rect.right);
-      return (headerCandidates[0] ?? labelled[0])?.element ?? null;
+      // Only the header control belongs to the open chat. A labelled button elsewhere, such as
+      // the composer's "Add files and more" or a sidebar row's "Chat actions", opens another menu.
+      return headerCandidates[0]?.element ?? null;
     };
 	    const visibleMenuCandidates = () => {
 	      const menuRoots = Array.from(document.querySelectorAll('[role="menu"]'))

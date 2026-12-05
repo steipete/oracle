@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Browser: auto-archive opens the menu through the open chat's header control, now also when ChatGPT labels it Chat actions, and no longer falls back to another labelled button such as the composer's Add files and more.
 - Browser: recognize four-tier Pro and six-tier effort sliders, preserve the selected model family, roll back unavailable-tier probes, and stop retries when rollback cannot leave Pro; recognize composer triggers in plain forms across locales. Thanks @rszrszrsz.
 - Browser: keep search statuses naming Cloudflare nonfatal while preserving explicit authentication/challenge warnings. Thanks @OmerFarukOruc (#634).
 - Remote: compare bearer tokens in constant time across health, run submission, and artifact transfer. Thanks @ofri-peretz (#633).
