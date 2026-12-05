@@ -212,6 +212,7 @@ describe("archive expression locale label inventory", () => {
   test("conversation menu ('more options') labels are present", () => {
     for (const label of [
       "more",
+      "chat actions",
       "conversation options",
       "open menu",
       "więcej",
