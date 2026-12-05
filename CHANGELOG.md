@@ -2,11 +2,17 @@
 
 ## Unreleased
 
+## 0.24.0 - 2026-12-05
+
+**Highlights:** Support current Pro and effort sliders, preserve browser model selection, and include remote authentication and dependency security fixes.
+
 - Browser: recognize four-tier Pro and six-tier effort sliders, preserve the selected model family, roll back unavailable-tier probes, and stop retries when rollback cannot leave Pro; recognize composer triggers in plain forms across locales. Thanks @rszrszrsz.
 - Browser: keep search statuses naming Cloudflare nonfatal while preserving explicit authentication/challenge warnings. Thanks @OmerFarukOruc (#634).
 - Remote: compare bearer tokens in constant time across health, run submission, and artifact transfer. Thanks @ofri-peretz (#633).
 - Dependencies: refresh compatible provider, browser, and development packages, including cross-spawn and WebSocket security fixes; retain GenAI 2.x, Undici 7, Node 24, and the two-day release cooldown.
 - Refresh compatible cookie, rendering, OpenAI, Chrome protocol, lint, and test dependencies while retaining the Gemini API version and Node 24 runtime floor.
+
+[npm](https://www.npmjs.com/package/@steipete/oracle/v/0.24.0) · [Registry tarball](https://registry.npmjs.org/@steipete/oracle/-/oracle-0.24.0.tgz) · [Integrity metadata](https://registry.npmjs.org/@steipete%2foracle/0.24.0) · [CI proof](https://github.com/steipete/oracle/actions/runs/47446401294)
 
 ## 0.23.1 - 2026-11-15
 
