@@ -2,12 +2,18 @@
 
 ## Unreleased
 
+## 0.25.0 - 2026-12-05
+
+**Highlights:** Review with current OpenAI, Claude 5, and Gemini models, and verify browser model families and Max effort precisely.
+
 - Models: default to GPT-6.2 Astra, Claude Opus 5.5, and Gemini 4 Carbon; add current public GPT, Claude 5, and Gemini catalogs with pricing, budgets, effort validation, compatibility aliases, and retirement guidance.
 - Browser: match current ChatGPT Work model families and versions exactly, resolve `latest` to the current model, verify Max and Pro effort suffixes independently, and reject unverified new Gemini web routes instead of substituting a model.
 
 - Browser: recognize the open chat's header “Chat actions” menu for archiving and avoid falling back to composer or sidebar controls. Thanks @larsmartens (#639).
 - Browser: add opt-in `--browser-model-strategy strict` to reject missing model-label evidence before submission, including read-only verification on follow-ups. Thanks @postoso (#501).
 - Docs: explain attachment focus recovery, duplicate-session checks, browser response deadlines, and persistent-profile challenge recovery. Thanks @zianai and @hoyanhan (#498, #542).
+
+[npm](https://www.npmjs.com/package/@steipete/oracle/v/0.25.0) · [Registry tarball](https://registry.npmjs.org/@steipete/oracle/-/oracle-0.25.0.tgz) · [Integrity metadata](https://registry.npmjs.org/@steipete%2foracle/0.25.0) · [CI proof](https://github.com/steipete/oracle/actions/runs/47599033839)
 
 ## 0.24.0 - 2026-12-05
 
