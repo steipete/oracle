@@ -620,6 +620,11 @@ describe("buildBrowserConfig", () => {
 });
 
 describe("resolveBrowserModelLabel", () => {
+  test("resolves latest to the current model's exact public label", () => {
+    expect(resolveBrowserModelLabel("latest", "gpt-6.2-astra")).toBe("GPT-6.2 Astra");
+    expect(resolveBrowserModelLabel(" Latest ", "gpt-6.2-astra")).toBe("GPT-6.2 Astra");
+  });
+
   test("returns canonical ChatGPT label when CLI value matches API model", () => {
     expect(resolveBrowserModelLabel("gpt-5.5-pro", "gpt-5.5-pro")).toBe("GPT-5.5");
     expect(resolveBrowserModelLabel("gpt-5.5-instant", "gpt-5.5-instant")).toBe("GPT-5.5 Instant");
