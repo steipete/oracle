@@ -1,11 +1,12 @@
 import type { ModelName } from "./types.js";
 
-const MODEL_ID_MAP: Record<ModelName, string> = {
+const MODEL_ID_MAP: Partial<Record<ModelName, string>> = {
   "gpt-6-astra": "gpt-6-astra",
   "gemini-3.1-flash-lite": "gemini-3.1-flash-lite",
   "gemini-3.1-pro": "gemini-3.1-pro-preview",
   "gemini-3.5-flash": "gemini-3.5-flash",
-  "gemini-3-pro": "gemini-3-pro-preview",
+  // The original 3 Pro preview retired on March 9, 2026.
+  "gemini-3-pro": "gemini-3.1-pro-preview",
   "gpt-5.6": "gpt-5.6",
   "gpt-5.6-sol": "gpt-5.6-sol",
   "gpt-5.5": "gpt-5.5",

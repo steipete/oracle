@@ -2281,3 +2281,30 @@ describe("ensureModelSelection composer-pill wait", () => {
     ).rejects.toThrow(/Unable to locate the ChatGPT model selector button/);
   });
 });
+
+describe("current public Work model fixtures", () => {
+  it.each(["GPT-6.2 Astra", "GPT-6.2 Sol", "GPT-6.1 Sol", "GPT-6.1 Terra", "GPT-6 Luna"])(
+    "selects and verifies %s without substituting another family",
+    async (target) => {
+      const result = await evaluateMenuModelSelectionExpression(target, [
+        { label: "GPT-6.2 Astra", selectedButtonLabel: "6.2 Astra High" },
+        { label: "GPT-6.2 Sol", selectedButtonLabel: "6.2 Sol High" },
+        { label: "GPT-6.1 Sol", selectedButtonLabel: "6.1 Sol High" },
+        { label: "GPT-6.1 Terra", selectedButtonLabel: "6.1 Terra High" },
+        { label: "GPT-6 Luna", selectedButtonLabel: "6 Luna High" },
+      ]);
+      expect(result).toMatchObject({ status: "switched", label: target });
+      expect(() => assertResolvedModelSelectionForTest(target, target)).not.toThrow();
+      expect(() => assertResolvedModelSelectionForTest(target, "GPT-6.2 Wrong")).toThrow(
+        "exact model and version",
+      );
+    },
+  );
+  it("does not treat a generic effort label or other checked model as the requested model", () => {
+    expect(
+      evaluateImmediateModelSelectionExpression("GPT-6.2 Astra", "High", "", "", "GPT-6.2 Sol"),
+    ).not.toMatchObject({ status: "already-selected" });
+    expect(() => assertResolvedModelSelectionForTest("GPT-6.2 Astra", "GPT-6 Astra")).toThrow();
+    expect(() => assertResolvedModelSelectionForTest("GPT-6.2 Sol", "GPT-6.2 Astra")).toThrow();
+  });
+});

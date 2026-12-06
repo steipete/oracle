@@ -1,67 +1,17 @@
-# Anthropic (Claude) Integration Plan
+# Anthropic (Claude)
 
-Status: **shipped** (November 20, 2025)  
-Scope: API support for Claude 4.5 Sonnet and Claude 4.1 Opus in Oracle CLI.
+Oracle supports Claude through the Messages API. Set `ANTHROPIC_API_KEY` and use `--engine api`. The `claude` alias defaults to **Claude Opus 5.5**. `fable`, `opus`, `sonnet`, and `haiku` select `claude-fable-5-2`, `claude-opus-5-5`, `claude-sonnet-5-5`, and `claude-haiku-5-5` respectively. Public display names such as `"Claude Sonnet 5.5"` also work.
 
-## Models & Pricing (public list prices)
+```bash
+oracle --engine api --model claude --prompt "Review this design" --file docs/design.md
+oracle --engine api --model claude-sonnet-5-5 --reasoning-effort high --file "src/**/*.ts" --prompt "Find concurrency bugs"
+oracle --models gpt-6.2-astra,claude-opus-5-5 --prompt "Review this migration" --file migrations/0042.sql
+```
 
-- **claude-sonnet-4-6** (CLI alias: `claude-4.6-sonnet`) — 200k context, ~$3 / 1M input tokens, ~$15 / 1M output tokens.
-- **claude-opus-4-1** (CLI alias: `claude-4.1-opus`) — 200k context, ~$15 / 1M input tokens, ~$75 / 1M output tokens.
-- Prompt-caching premium (not modeled in CLI costs): cached input portion >200k is billed higher (Sonnet ~$6 / 1M; Opus ~$18.75 / 1M).
+Claude 5 supports 1M input and 128K output tokens. Oracle caps Haiku's input at 100K to stay in its lowest price tier. See the [current catalog](models.md) for prices and provider sources. Token counts from `@anthropic-ai/tokenizer` remain estimates; API usage is authoritative.
 
-## Requirements
+The adapter forwards system instructions, `--max-output`, and adaptive thinking with the selected `--reasoning-effort`. Fable/Sonnet default to high; Opus/Haiku use medium. Low, medium, high, xhigh, and max are accepted. `--reasoning-mode` belongs to OpenAI's Responses API and is rejected for Claude.
 
-- Environment: `ANTHROPIC_API_KEY` (required), `ANTHROPIC_BASE_URL` (optional; defaults to `https://api.anthropic.com`).
-- Engine: **API only**. Browser mode is blocked for Claude.
-- Tokenizer: `@anthropic-ai/tokenizer` (wrapped to accept Oracle’s array inputs). Estimates are approximate; rely on API `usage` for actual billing.
+Claude runs in the foreground. Responses-style background retrieval and web search are not implemented by Oracle's Claude adapter, even though the provider offers search tools. `--base-url` / `apiBaseUrl` and `ANTHROPIC_BASE_URL` can override its endpoint.
 
-## Planned CLI Behavior
-
-- Add models to `--model/--models`: `claude-4.6-sonnet`, `claude-4.1-opus`. Aliases: “sonnet”, “opus” map to those IDs.
-- Background runs: **disabled** for Claude (`supportsBackground=false`). Even if `--background` is set, the run streams normally and logs a note.
-- Search / tools: `web_search_preview` is ignored for Claude; `--search` is effectively off with a warning.
-- Base URL: `--base-url` / `apiBaseUrl` applies per provider; falls back to `ANTHROPIC_BASE_URL` for Claude, `OPENAI_BASE_URL` for GPT.
-- Cost display: uses the prices above; prompt-caching billing is not modeled (estimates are upper/lower bounds only).
-
-## Usage Examples
-
-- Single model (Sonnet):
-  ```bash
-  oracle --engine api --model claude-4.6-sonnet --prompt "Summarize the design doc" --file docs/design.md
-  ```
-- High-reasoning (Opus) with files report:
-  ```bash
-  oracle -m claude-4.1-opus --files-report --prompt "Analyze risk register" --file docs/risk.md
-  ```
-- Multi-model compare (GPT + Claude):
-  ```bash
-  oracle --models gpt-5.1-pro,claude-4.6-sonnet --prompt "Propose mitigation steps" --file docs/plan.md
-  ```
-  Background stays off for Claude; GPT may still use background.
-
-## Implementation Notes (for maintainers)
-
-- Types/config: Claude entries use `apiModel` mapping to Anthropic IDs (`claude-sonnet-4-6`, `claude-opus-4-1`); Opus stays in `ProModelName`; pricing + 200k inputLimit; Anthropic tokenizer wrapper; `supportsBackground=false`. Opus gets `reasoning: high`.
-- Client factory: branch on `claude*` to the Anthropic adapter (messages.stream/create); pass provider-specific `baseUrl`.
-- Env selection: `ANTHROPIC_API_KEY` and `ANTHROPIC_BASE_URL`; log masked key per provider.
-- Token estimates: wrapper flattens Oracle message arrays into text before calling `countTokens`.
-- Multi-model: shared `runOptions.background` is gated by per-model `supportsBackground`; Claude never enters the background polling path.
-- Docs to update alongside code: this file, `README.md` model list, `docs/configuration.md`, `docs/multimodel.md`.
-
-## Limitations / Caveats
-
-- Token estimates for Claude are approximate; API may still reject >200k inputs even if estimate passes.
-- Prompt-caching cost deltas are not reflected in CLI estimates.
-- No tool use/search for Claude in v1.
-
-## Troubleshooting
-
-- Missing key: “Missing ANTHROPIC_API_KEY…” — set the env var or pass `--api-key`.
-- Background ignored: expected; Claude does not support the Responses-style job API.
-- Search ignored: expected; Claude adapter currently drops `web_search_preview`.
-
-## Next Steps (post-v1)
-
-- Optional: add tool/use support with a provider-agnostic tool layer.
-- Add dated model-id mapping if Anthropic starts versioned IDs (similar to Gemini resolver) — currently aliases map to the undated IDs above.
-- Improve cost estimation if API exposes cached-token counters.
+The older `claude-4.6-sonnet` alias keeps selecting `claude-sonnet-4-6`. Opus 4.1 retired August 5, 2026 and Sonnet 4.5 retired November 30, 2026; use the current explicit models instead. An unknown explicit provider ID passes through rather than silently changing its version. Cached-token prices and tool charges are not part of the displayed cost estimate.

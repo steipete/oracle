@@ -1,6 +1,25 @@
 export type TokenizerFn = (input: unknown, options?: Record<string, unknown>) => number;
 
 export type KnownModelName =
+  | "gpt-6.2-astra"
+  | "gpt-6.2-sol"
+  | "gpt-6.1-sol"
+  | "gpt-6.1-terra"
+  | "gpt-6-sol"
+  | "gpt-6-luna"
+  | "gpt-5.6-terra"
+  | "gpt-5.6-luna"
+  | "claude-fable-5-2"
+  | "claude-opus-5-5"
+  | "claude-sonnet-5-5"
+  | "claude-haiku-5-5"
+  | "gemini-4-carbon"
+  | "gemini-4-neon"
+  | "gemini-4-hydrogen"
+  | "gemini-4-argon"
+  | "gemini-3.8-flash"
+  | "gemini-3.6-flash"
+  | "gemini-3.5-flash-lite"
   | "gpt-6-astra"
   | "gpt-5.6"
   | "gpt-5.6-sol"
@@ -38,7 +57,14 @@ export type ProModelName =
 export type ReasoningEffort = "none" | "low" | "medium" | "high" | "xhigh" | "max";
 export type ReasoningMode = "standard" | "pro";
 
-export type ThinkingTimeLevel = "light" | "standard" | "extended" | "extra-high" | "heavy" | "pro";
+export type ThinkingTimeLevel =
+  | "light"
+  | "standard"
+  | "extended"
+  | "extra-high"
+  | "heavy"
+  | "pro"
+  | "max";
 
 export type BrowserBundleFormat = "auto" | "text" | "zip";
 
@@ -72,6 +98,9 @@ export interface ModelConfig {
   openRouterId?: string;
   tokenizer: TokenizerFn;
   inputLimit: number;
+  maxOutputTokens?: number;
+  lifecycle?: "deprecated" | "retired";
+  retirementDate?: string;
   pricing?: {
     inputPerToken: number;
     outputPerToken: number;

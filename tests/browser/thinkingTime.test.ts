@@ -105,6 +105,7 @@ describe("browser thinking-time selection expression", () => {
       ],
       "extra-high": ["extra high", "sehr hoch", "非常に高い", "极高", "매우 높음"],
       heavy: ["heavy", "schwer", "重度", "加重"],
+      max: ["max"],
     };
     for (const [level, words] of Object.entries(levelWords)) {
       const expression = buildThinkingTimeExpressionForTest(level as ThinkingTimeLevel);
@@ -4556,4 +4557,13 @@ describe("thinking-effort selection evidence", () => {
       strictFailClosed: false,
     });
   });
+});
+
+it("requires confirmed evidence for the public Max tier", async () => {
+  const Runtime = {
+    evaluate: async () => ({ result: { value: { status: "option-not-found" } } }),
+  } as never;
+  await expect(ensureThinkingTime(Runtime, "max", () => {}, "GPT-6.2 Astra")).rejects.toThrow(
+    "refusing to submit without confirmed Max",
+  );
 });

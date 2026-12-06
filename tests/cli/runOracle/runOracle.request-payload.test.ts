@@ -149,7 +149,7 @@ describe("runOracle request payload", () => {
           log: () => {},
         },
       ),
-    ).rejects.toThrow("Use --model gpt-5.6-sol --reasoning-mode pro");
+    ).rejects.toThrow("Use --model gpt-6.2-astra --reasoning-mode pro");
     expect(client.lastRequest).toBeNull();
   });
 
@@ -212,7 +212,7 @@ describe("runOracle request payload", () => {
           log: () => {},
         },
       ),
-    ).rejects.toThrow("Use --model gpt-5.6-sol --reasoning-effort max");
+    ).rejects.toThrow("Use --model gpt-6.2-astra --reasoning-effort max");
     expect(client.lastRequest).toBeNull();
   });
   test("rejects reasoning effort none for GPT-6 Astra", async () => {

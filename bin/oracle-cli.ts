@@ -453,13 +453,13 @@ program
   .option("-s, --slug <words>", "Custom session slug (3-5 words).")
   .option(
     "-m, --model <model>",
-    "Model to target (gpt-5.5-pro default). GPT-5.6 aliases gpt-5.6 and gpt-5.6-sol work with the OpenAI API or ChatGPT browser. In browser mode, generic Pro aliases follow the current GPT-5.6 Sol target; use explicit gpt-5.5-pro to pin GPT-5.5. Retired GPT-5.2 base/Instant/Thinking aliases are API-only. Other API targets include gpt-5.1-codex, gpt-5.2, gpt-5.2-instant, Gemini, Claude, and custom model IDs.",
+    "Model to target (gpt-6.2-astra default). Current APIs include GPT-6.2 Astra/Sol, Claude 5, and Gemini 4. The claude alias selects claude-opus-5-5; gemini selects gemini-4-carbon. Explicit older IDs and custom provider IDs remain available. ChatGPT Work models require matching visible picker evidence; Gemini 4 currently requires API mode.",
     normalizeModelOption,
   )
   .addOption(
     new Option(
       "--models <models>",
-      'Comma-separated API model list to query in parallel (e.g., "gpt-5.5-pro,gemini-3-pro").',
+      'Comma-separated API model list to query in parallel (e.g., "gpt-6.2-astra,gemini-4-carbon").',
     )
       .argParser(collectModelList)
       .default([]),
@@ -467,13 +467,13 @@ program
   .addOption(
     new Option(
       "--reasoning-effort <effort>",
-      "Reasoning effort for GPT-6 Astra and GPT-5.6 API models (Astra requires low or higher).",
+      "Reasoning effort for GPT-6, GPT-5.6, and Claude 5 API models (Astra requires low or higher).",
     ).choices(["none", "low", "medium", "high", "xhigh", "max"]),
   )
   .addOption(
     new Option(
       "--reasoning-mode <mode>",
-      'Responses API reasoning execution mode for GPT-6 Astra and GPT-5.6 models ("standard" or "pro").',
+      'Responses API reasoning execution mode for GPT-6 and GPT-5.6 models ("standard" or "pro").',
     ).choices(["standard", "pro"]),
   )
   .addOption(

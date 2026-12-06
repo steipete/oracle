@@ -5,6 +5,10 @@ Responses API smoke suite. Run the browser steps whenever you touch Chrome
 automation (lifecycle, cookie sync, prompt injection, Markdown capture, etc.),
 and run the live API suite before shipping major transport changes.
 
+## Model-catalog proof without signed-in browsers
+
+For catalog-only updates, run `pnpm vitest run tests/oracle/current-models.test.ts tests/cli/runOracle/runOracle.current-models.test.ts tests/browser/modelSelection.test.ts tests/browser/thinkingTime.test.ts`. These use synthetic inputs and DOM fixtures. A bounded API smoke sends one short synthetic request each to the changed OpenAI, Claude, and Gemini defaults; record only model ID, result, and token usage. Do not run the signed-in browser suite for that task.
+
 ## Prerequisites
 
 - macOS with Chrome installed (default profile signed in to ChatGPT Pro).

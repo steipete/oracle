@@ -2001,7 +2001,7 @@ module.exports = () => ({
         (m: { model: string }) => m.model,
       );
       expect(selectedModels).toEqual(
-        expect.arrayContaining(["gpt-5.1", "gemini-3-pro", "claude-4.6-sonnet"]),
+        expect.arrayContaining(["gpt-5.1", "gemini-4-carbon", "claude-sonnet-5-5"]),
       );
       expect(metadata.status).toBe("completed");
 
