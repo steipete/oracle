@@ -183,7 +183,7 @@ export function resolveDefaultBrowserThinkingTime({
   modelStrategy?: BrowserModelStrategy;
 }): ThinkingTimeLevel | undefined {
   const strategy = normalizeBrowserModelStrategy(modelStrategy) ?? DEFAULT_MODEL_STRATEGY;
-  if (strategy !== "select") return undefined;
+  if (strategy !== "select" && strategy !== "strict") return undefined;
   const normalizedModel = normalizeChatGptModelForBrowser(model as ModelName);
   return isCurrentChatGptProAlias(requestedModel ?? model) ||
     isGpt6ProAlias(requestedModel ?? model) ||
@@ -373,7 +373,7 @@ export async function buildBrowserConfig(
 }
 
 function assertBrowserModelAvailable(model: ModelName, modelStrategy: BrowserModelStrategy): void {
-  if (modelStrategy !== "select") return;
+  if (modelStrategy !== "select" && modelStrategy !== "strict") return;
   const normalized = normalizeChatGptModelForBrowser(model);
   if (
     normalized !== "gpt-5.2" &&

@@ -3,6 +3,8 @@
 ## Unreleased
 
 - Browser: recognize the open chat's header “Chat actions” menu for archiving and avoid falling back to composer or sidebar controls. Thanks @larsmartens (#639).
+- Browser: add opt-in `--browser-model-strategy strict` to reject missing model-label evidence before submission, including read-only verification on follow-ups. Thanks @postoso (#501).
+- Docs: explain attachment focus recovery, duplicate-session checks, browser response deadlines, and persistent-profile challenge recovery. Thanks @zianai and @hoyanhan (#498, #542).
 
 ## 0.24.0 - 2026-12-05
 

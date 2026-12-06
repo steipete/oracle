@@ -247,7 +247,7 @@ describe("summarizeModelRunsForConsult", () => {
     expect(summarizedImages?.[0]).not.toHaveProperty("finalUrl");
   });
 
-  test.each(["current", "ignore"] as const)(
+  test.each(["strict", "current", "ignore"] as const)(
     "preserves Astra browser strategy %s from saved config or input",
     (modelStrategy) => {
       for (const explicit of [false, true]) {

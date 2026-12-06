@@ -1499,12 +1499,17 @@ async function runBrowserModeInternal(
     const updateConversationHint = conversationUrlMonitor.update;
     await captureRuntimeSnapshot();
     const modelStrategy = config.modelStrategy ?? DEFAULT_MODEL_STRATEGY;
-    if (config.desiredModel && modelStrategy !== "ignore" && !isResumingConversation) {
+    if (
+      config.desiredModel &&
+      modelStrategy !== "ignore" &&
+      (!isResumingConversation || modelStrategy === "strict")
+    ) {
       modelSelectionEvidence = await raceWithDisconnect(
         withRetries(
           () =>
             ensureModelSelection(Runtime, config.desiredModel as string, logger, modelStrategy, {
               implicitDefault: config.modelIsImplicitDefault,
+              observeOnly: isResumingConversation,
             }),
           {
             retries: 2,
@@ -1540,7 +1545,8 @@ async function runBrowserModeInternal(
     }
     const deepResearch = config.researchMode === "deep";
     if (shouldApplyThinkingTimeSelection(config)) {
-      const thinkingTargetModel = modelStrategy === "select" ? config.desiredModel : null;
+      const thinkingTargetModel =
+        modelStrategy === "select" || modelStrategy === "strict" ? config.desiredModel : null;
       thinkingSelectionEvidence = await raceWithDisconnect(
         withRetries(
           () => ensureThinkingTime(Runtime, config.thinkingTime, logger, thinkingTargetModel),
@@ -3069,11 +3075,16 @@ async function runRemoteBrowserMode(
     }
 
     const modelStrategy = config.modelStrategy ?? DEFAULT_MODEL_STRATEGY;
-    if (config.desiredModel && modelStrategy !== "ignore" && !config.resumeConversationUrl) {
+    if (
+      config.desiredModel &&
+      modelStrategy !== "ignore" &&
+      (!config.resumeConversationUrl || modelStrategy === "strict")
+    ) {
       modelSelectionEvidence = await withRetries(
         () =>
           ensureModelSelection(Runtime, config.desiredModel as string, logger, modelStrategy, {
             implicitDefault: config.modelIsImplicitDefault,
+            observeOnly: Boolean(config.resumeConversationUrl),
           }),
         {
           retries: 2,
@@ -3104,7 +3115,8 @@ async function runRemoteBrowserMode(
     }
     const deepResearch = config.researchMode === "deep";
     if (shouldApplyThinkingTimeSelection(config)) {
-      const thinkingTargetModel = modelStrategy === "select" ? config.desiredModel : null;
+      const thinkingTargetModel =
+        modelStrategy === "select" || modelStrategy === "strict" ? config.desiredModel : null;
       thinkingSelectionEvidence = await withRetries(
         () => ensureThinkingTime(Runtime, config.thinkingTime, logger, thinkingTargetModel),
         {
