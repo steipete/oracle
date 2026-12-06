@@ -2283,6 +2283,33 @@ describe("ensureModelSelection composer-pill wait", () => {
 });
 
 describe("current public Work model fixtures", () => {
+  it.each(["Max", "Pro"])("verifies named models with a %s effort suffix", async (effort) => {
+    const label = `6.2 Astra ${effort}`;
+    const result = evaluateImmediateModelSelectionExpression("GPT-6.2 Astra", label);
+    expect(result).toMatchObject({ status: "already-selected", label });
+    for (const strategy of ["select", "strict"] as const) {
+      const runtime = {
+        evaluate: vi.fn(async () => ({ result: { value: result } })),
+      } as unknown as Parameters<typeof ensureModelSelection>[0];
+      await expect(
+        ensureModelSelection(runtime, "GPT-6.2 Astra", () => {}, strategy),
+      ).resolves.toMatchObject({ verified: true, resolvedLabel: label });
+    }
+    expect(() => assertResolvedModelSelectionForTest("GPT-6.2 Sol", label)).toThrow();
+    expect(() => assertResolvedModelSelectionForTest("GPT-6.1 Astra", label)).toThrow();
+  });
+
+  it("keeps Pro as a distinct legacy model when verifying a read-only resume", async () => {
+    const runtime = {
+      evaluate: vi.fn(async () => ({
+        result: { value: { status: "already-selected", label: "GPT-5.5 Pro" } },
+      })),
+    } as unknown as Parameters<typeof ensureModelSelection>[0];
+    await expect(
+      ensureModelSelection(runtime, "GPT-5.5", () => {}, "strict", { observeOnly: true }),
+    ).rejects.toThrow("does not match");
+  });
+
   it.each(["GPT-6.2 Astra", "GPT-6.2 Sol", "GPT-6.1 Sol", "GPT-6.1 Terra", "GPT-6 Luna"])(
     "selects and verifies %s without substituting another family",
     async (target) => {

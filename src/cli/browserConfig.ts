@@ -482,6 +482,7 @@ export function resolveBrowserModelLabel(input: string | undefined, model: Model
   const normalizedInput = trimmed.toLowerCase();
   if (
     normalizedInput === model.toLowerCase() ||
+    (normalizedInput === "latest" && model === "gpt-6.2-astra") ||
     (isGpt6Alias(normalizedInput) && (model === "gpt-6-astra" || model === "gpt-6-pro")) ||
     (isGpt6ProAlias(normalizedInput) && model === "gpt-6-pro")
   ) {

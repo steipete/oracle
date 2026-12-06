@@ -167,7 +167,8 @@ function strictModelIdentity(label: string): string | null {
   const normalized = /^(?:latest|最新|최신)$/i.test(label.trim())
     ? "6"
     : normalizeResolvedModelLabel(label.toLowerCase())
-        .replace(/\s+(?:extra high|light|standard|medium|extended|high|heavy)$/, "")
+        .replace(/(\b6(?: \d+)? (?:astra|sol|terra|luna)) pro$/, "$1")
+        .replace(/\s+(?:extra high|light|standard|medium|extended|high|heavy|max)$/, "")
         .replace(/\b(?:chatgpt|gpt)\b/g, "")
         .trim();
   if (!normalized) return null;
