@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Browser: recognize the open chat's header “Chat actions” menu for archiving and avoid falling back to composer or sidebar controls. Thanks @larsmartens (#639).
+
 ## 0.24.0 - 2026-12-05
 
 **Highlights:** Support current Pro and effort sliders, preserve browser model selection, and include remote authentication and dependency security fixes.

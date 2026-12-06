@@ -1,3 +1,4 @@
+import vm from "node:vm";
 import { describe, expect, test, vi } from "vitest";
 import {
   archiveChatGptConversation,
@@ -6,6 +7,79 @@ import {
   isTemporaryChatgptUrl,
   resolveBrowserArchiveDecision,
 } from "../../src/browser/actions/archiveConversation.js";
+
+async function runArchiveMenuFixture(headerLabel?: string) {
+  const clicks: string[] = [];
+  const location = { href: "https://chatgpt.com/c/current" };
+  let menuOpen = false;
+  class Element {
+    constructor(
+      readonly textContent: string,
+      readonly top: number,
+      readonly right: number,
+    ) {}
+    getAttribute() {
+      return null;
+    }
+    getBoundingClientRect() {
+      return { top: this.top, right: this.right, left: this.right - 30, width: 30, height: 30 };
+    }
+    dispatchEvent(event: { type: string }) {
+      if (event.type !== "click") return true;
+      clicks.push(this.textContent);
+      if (this === header) menuOpen = true;
+      if (this === archive) location.href = "https://chatgpt.com/";
+      return true;
+    }
+    querySelectorAll() {
+      return [archive];
+    }
+  }
+  class Event {
+    constructor(readonly type: string) {}
+  }
+  const composer = new Element("Add files and more", 700, 1200);
+  const sidebar = new Element("Chat actions", 100, 200);
+  const legacySidebar = new Element("More", 300, 200);
+  const header = headerLabel ? new Element(headerLabel, 8, 1314) : undefined;
+  const archive = new Element("Archive", 50, 1300);
+  const menu = new Element("", 40, 1300);
+  const document = {
+    querySelectorAll(selector: string) {
+      if (selector === 'button,[role="button"]') {
+        return [composer, sidebar, legacySidebar, ...(header ? [header] : [])];
+      }
+      if (selector === '[role="menu"]') return menuOpen ? [menu] : [];
+      return [];
+    },
+    dispatchEvent() {},
+  };
+  const result = await vm.runInNewContext(buildArchiveConversationExpressionForTest(), {
+    document,
+    location,
+    window: { innerWidth: 1366 },
+    HTMLElement: Element,
+    MouseEvent: Event,
+    KeyboardEvent: Event,
+    getComputedStyle: () => ({ visibility: "visible", display: "block" }),
+    setTimeout: (callback: () => void) => callback(),
+  });
+  return { result, clicks };
+}
+
+describe("archive menu ownership", () => {
+  test.each(["Chat actions", "More"])("archives through the header %s control", async (label) => {
+    const { result, clicks } = await runArchiveMenuFixture(label);
+    expect(result.status).toBe("archived");
+    expect(clicks).toEqual([label, "Archive"]);
+  });
+
+  test("does not open composer or sidebar menus when the header control is absent", async () => {
+    const { result, clicks } = await runArchiveMenuFixture();
+    expect(result).toMatchObject({ status: "skipped", reason: "conversation-menu-not-found" });
+    expect(clicks).toEqual([]);
+  });
+});
 
 describe("browser conversation archive policy", () => {
   test("archives successful non-project one-shots in auto mode", () => {
@@ -212,6 +286,7 @@ describe("archive expression locale label inventory", () => {
   test("conversation menu ('more options') labels are present", () => {
     for (const label of [
       "more",
+      "chat actions",
       "conversation options",
       "open menu",
       "więcej",
