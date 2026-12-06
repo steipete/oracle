@@ -103,7 +103,7 @@ const consultInputShape = {
     .optional()
     .describe("Browser-only: set ChatGPT thinking time when supported by the chosen model."),
   browserModelStrategy: z
-    .enum(["select", "current", "ignore"])
+    .enum(["select", "strict", "current", "ignore"])
     .optional()
     .describe(
       "Browser-only: model picker strategy. Mirrors the CLI --browser-model-strategy flag.",

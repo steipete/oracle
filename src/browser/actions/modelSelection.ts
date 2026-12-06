@@ -37,7 +37,12 @@ export async function ensureModelSelection(
   desiredModel: string,
   logger: BrowserLogger,
   strategy: BrowserModelStrategy = "select",
-  options: { buttonWaitMs?: number; buttonPollMs?: number; implicitDefault?: boolean } = {},
+  options: {
+    buttonWaitMs?: number;
+    buttonPollMs?: number;
+    implicitDefault?: boolean;
+    observeOnly?: boolean;
+  } = {},
 ): Promise<BrowserModelSelectionEvidence> {
   const buttonWaitMs = options.buttonWaitMs ?? MODEL_BUTTON_WAIT_MS;
   const buttonPollMs = options.buttonPollMs ?? MODEL_BUTTON_POLL_MS;
@@ -47,7 +52,11 @@ export async function ensureModelSelection(
   let result: ModelSelectionResult;
   let announcedWait = false;
   for (;;) {
-    if (options.implicitDefault && strategy === "select") {
+    if (
+      options.implicitDefault &&
+      !options.observeOnly &&
+      (strategy === "select" || strategy === "strict")
+    ) {
       // Wait for observable selection before a default-driven switch, just as selection waits for the picker.
       const observed = await Runtime.evaluate({
         expression: buildModelSelectionExpression(desiredModel, "current"),
@@ -67,7 +76,10 @@ export async function ensureModelSelection(
     }
     deadline ??= Date.now() + Math.max(0, buttonWaitMs);
     const outcome = await Runtime.evaluate({
-      expression: buildModelSelectionExpression(desiredModel, strategy),
+      expression: buildModelSelectionExpression(
+        desiredModel,
+        options.observeOnly ? "current" : strategy,
+      ),
       awaitPromise: true,
       returnByValue: true,
     });
@@ -88,8 +100,24 @@ export async function ensureModelSelection(
     case "already-selected":
     case "switched": {
       const observedLabel = result.label?.trim() || null;
+      if (strategy === "strict" && observedLabel === null) {
+        throw new Error(
+          `Model picker could not confirm "${desiredModel}" because its label is unavailable; refusing to submit with --browser-model-strategy strict.`,
+        );
+      }
       if (strategy !== "current" && observedLabel !== null) {
         assertResolvedModelSelection(desiredModel, observedLabel);
+        if (strategy === "strict" && options.observeOnly) {
+          const requestedIdentity = strictModelIdentity(desiredModel);
+          if (
+            requestedIdentity === null ||
+            requestedIdentity !== strictModelIdentity(observedLabel)
+          ) {
+            throw new Error(
+              `Current model "${observedLabel}" does not match "${desiredModel}"; refusing to submit with --browser-model-strategy strict.`,
+            );
+          }
+        }
       }
       logger(`Model picker: ${observedLabel ?? "current model (label unavailable)"}`);
       return {
@@ -130,6 +158,22 @@ export async function ensureModelSelection(
       );
     }
   }
+}
+
+// A read-only resume has no matching picker action to establish identity. Keep
+// the version and variant, while allowing brand prefixes and reordered labels.
+// Effort suffixes are verified separately from the selected model.
+function strictModelIdentity(label: string): string | null {
+  const normalized = /^(?:latest|最新|최신)$/i.test(label.trim())
+    ? "6"
+    : normalizeResolvedModelLabel(label.toLowerCase())
+        .replace(/\s+(?:extra high|light|standard|medium|extended|high|heavy)$/, "")
+        .replace(/\b(?:chatgpt|gpt)\b/g, "")
+        .trim();
+  if (!normalized) return null;
+  const version = normalized.match(/\b\d+(?: \d+)*\b/)?.[0] ?? "";
+  const variants = normalized.replace(version, "").trim().split(/\s+/).filter(Boolean).sort();
+  return `${version}|${variants.join(" ")}`;
 }
 
 function isNewerModelLabel(current: string, target: string): boolean {

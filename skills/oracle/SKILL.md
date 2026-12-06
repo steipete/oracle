@@ -159,7 +159,7 @@ are essential to the question.
   or switch macOS Spaces; if it cannot be enabled, Oracle tries to bring
   Chrome forward before clicking. A reattach that falls back to relaunching
   Chrome can still activate it.
-- Use `--browser-model-strategy select|current|ignore` to control picker
+- Use `--browser-model-strategy select|strict|current|ignore` to control picker
   behavior.
 - Use `--browser-follow-up "<prompt>"` for another turn in the same browser
   conversation, or `--followup <sessionId|responseId>` for a stored run.

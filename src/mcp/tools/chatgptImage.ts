@@ -49,7 +49,7 @@ const chatGptImageInputShape = {
     .optional()
     .describe("Set ChatGPT thinking time when supported by the chosen model."),
   browserModelStrategy: z
-    .enum(["select", "current", "ignore"])
+    .enum(["select", "strict", "current", "ignore"])
     .optional()
     .describe("Model picker strategy. Mirrors the consult tool and CLI browser flag."),
   browserArchive: z

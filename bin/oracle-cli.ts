@@ -834,8 +834,8 @@ program
   .addOption(
     new Option(
       "--browser-model-strategy <mode>",
-      "ChatGPT model picker strategy: select (default) switches to the requested model, current keeps the active model, ignore skips the picker entirely.",
-    ).choices(["select", "current", "ignore"]),
+      "ChatGPT model picker strategy: select (default) switches models, strict also requires an observed model label, current keeps the active model, ignore skips the picker.",
+    ).choices(["select", "strict", "current", "ignore"]),
   )
   .addOption(
     new Option(

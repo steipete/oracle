@@ -29,7 +29,7 @@ export const consultInputSchema = z
     browserBundleFiles: z.boolean().optional(),
     browserBundleFormat: z.enum(["auto", "text", "zip"]).optional(),
     browserThinkingTime: browserThinkingTimeInputSchema.optional(),
-    browserModelStrategy: z.enum(["select", "current", "ignore"]).optional(),
+    browserModelStrategy: z.enum(["select", "strict", "current", "ignore"]).optional(),
     browserResearchMode: z.enum(["search", "deep"]).optional(),
     browserArchive: z.enum(["auto", "always", "never"]).optional(),
     browserFollowUps: z.array(z.string()).optional(),

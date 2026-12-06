@@ -1900,6 +1900,119 @@ describe("browser model selection matchers", () => {
     expect(logger).toHaveBeenCalledWith("Model picker: current model (label unavailable)");
   });
 
+  it.each(["already-selected", "switched"])(
+    "refuses an unlabeled %s result in strict mode",
+    async (status) => {
+      const runtime = { evaluate: vi.fn().mockResolvedValue({ result: { value: { status } } }) };
+      await expect(
+        ensureModelSelection(runtime as never, "GPT-6", (_message: string) => {}, "strict"),
+      ).rejects.toThrow(/label is unavailable; refusing to submit/);
+    },
+  );
+
+  it("verifies a strict selection and records its policy", async () => {
+    const runtime = {
+      evaluate: vi.fn().mockResolvedValue({
+        result: { value: { status: "switched", label: "GPT-6" } },
+      }),
+    };
+    await expect(
+      ensureModelSelection(runtime as never, "GPT-6", (_message: string) => {}, "strict"),
+    ).resolves.toMatchObject({ strategy: "strict", verified: true, resolvedLabel: "GPT-6" });
+  });
+
+  it("only observes the current model when resuming with strict mode", async () => {
+    const runtime = {
+      evaluate: vi.fn().mockResolvedValue({
+        result: { value: { status: "already-selected", label: "GPT-5.6 Sol" } },
+      }),
+    };
+    await expect(
+      ensureModelSelection(runtime as never, "GPT-6", (_message: string) => {}, "strict", {
+        observeOnly: true,
+      }),
+    ).rejects.toThrow(/requires GPT-6/);
+    expect(runtime.evaluate.mock.calls[0]?.[0]?.expression).toContain(
+      'const MODEL_STRATEGY = "current"',
+    );
+  });
+
+  it("does not probe or switch an implicit default on a strict resume", async () => {
+    const runtime = {
+      evaluate: vi.fn().mockResolvedValue({
+        result: { value: { status: "already-selected", label: "GPT-6" } },
+      }),
+    };
+    await expect(
+      ensureModelSelection(runtime as never, "GPT-6", (_message: string) => {}, "strict", {
+        observeOnly: true,
+        implicitDefault: true,
+      }),
+    ).resolves.toMatchObject({ verified: true });
+    expect(runtime.evaluate).toHaveBeenCalledOnce();
+    expect(runtime.evaluate.mock.calls[0]?.[0]?.expression).toContain(
+      'const MODEL_STRATEGY = "current"',
+    );
+  });
+
+  it("rejects a different model family when strictly resuming a Thinking conversation", async () => {
+    const runtime = {
+      evaluate: vi.fn().mockResolvedValue({
+        result: { value: { status: "already-selected", label: "6 High" } },
+      }),
+    };
+    await expect(
+      ensureModelSelection(runtime as never, "Thinking 5.5", (_message: string) => {}, "strict", {
+        observeOnly: true,
+      }),
+    ).rejects.toThrow(/does not match/);
+  });
+
+  it("accepts reordered model and variant labels on a strict resume", async () => {
+    const runtime = {
+      evaluate: vi.fn().mockResolvedValue({
+        result: { value: { status: "already-selected", label: "GPT-5.5 Thinking" } },
+      }),
+    };
+    await expect(
+      ensureModelSelection(runtime as never, "Thinking 5.5", (_message: string) => {}, "strict", {
+        observeOnly: true,
+      }),
+    ).resolves.toMatchObject({ verified: true });
+  });
+
+  it.each(["Light", "Standard", "Medium", "Extended", "High", "Extra-high", "Heavy"])(
+    "keeps the model identity separate from %s effort on a strict resume",
+    async (effort) => {
+      const runtime = {
+        evaluate: vi.fn().mockResolvedValue({
+          result: { value: { status: "already-selected", label: `Thinking 5.5 ${effort}` } },
+        }),
+      };
+      await expect(
+        ensureModelSelection(runtime as never, "Thinking 5.5", (_message: string) => {}, "strict", {
+          observeOnly: true,
+        }),
+      ).resolves.toMatchObject({ verified: true });
+    },
+  );
+
+  it.each(["Thinking 5.4 Heavy", "Instant 5.5 Heavy", "Pro 5.5 Extended"])(
+    "still rejects a different model with an effort suffix: %s",
+    async (label) => {
+      const runtime = {
+        evaluate: vi.fn().mockResolvedValue({
+          result: { value: { status: "already-selected", label } },
+        }),
+      };
+      await expect(
+        ensureModelSelection(runtime as never, "Thinking 5.5", (_message: string) => {}, "strict", {
+          observeOnly: true,
+        }),
+      ).rejects.toThrow(/does not match/);
+    },
+  );
+
   it("does not reject GPT-5.6 Sol when the picker reports success without a label", async () => {
     const runtime = {
       evaluate: vi.fn().mockResolvedValue({

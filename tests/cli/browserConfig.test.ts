@@ -173,6 +173,19 @@ describe("buildBrowserConfig", () => {
     expect(config.thinkingTime).toBeUndefined();
   });
 
+  test("strict selection keeps Pro defaults and rejects retired model targets", async () => {
+    await expect(
+      buildBrowserConfig({ model: "gpt-6-pro", browserModelStrategy: "strict" }),
+    ).resolves.toMatchObject({
+      modelStrategy: "strict",
+      desiredModel: "GPT-6",
+      thinkingTime: "pro",
+    });
+    await expect(
+      buildBrowserConfig({ model: "gpt-5.2", browserModelStrategy: "strict" }),
+    ).rejects.toThrow(/retired/);
+  });
+
   test("maps --copy-profile to copyProfileSource", async () => {
     const source = "/Users/me/Library/Application Support/Google/Chrome";
     const config = await buildBrowserConfig({ model: "gpt-5.5-pro", copyProfile: source });
