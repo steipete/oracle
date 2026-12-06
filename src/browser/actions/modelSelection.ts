@@ -162,10 +162,12 @@ export async function ensureModelSelection(
 
 // A read-only resume has no matching picker action to establish identity. Keep
 // the version and variant, while allowing brand prefixes and reordered labels.
+// Effort suffixes are verified separately from the selected model.
 function strictModelIdentity(label: string): string | null {
   const normalized = /^(?:latest|最新|최신)$/i.test(label.trim())
     ? "6"
     : normalizeResolvedModelLabel(label.toLowerCase())
+        .replace(/\s+(?:extra high|light|standard|medium|extended|high|heavy)$/, "")
         .replace(/\b(?:chatgpt|gpt)\b/g, "")
         .trim();
   if (!normalized) return null;

@@ -1981,6 +1981,38 @@ describe("browser model selection matchers", () => {
     ).resolves.toMatchObject({ verified: true });
   });
 
+  it.each(["Light", "Standard", "Medium", "Extended", "High", "Extra-high", "Heavy"])(
+    "keeps the model identity separate from %s effort on a strict resume",
+    async (effort) => {
+      const runtime = {
+        evaluate: vi.fn().mockResolvedValue({
+          result: { value: { status: "already-selected", label: `Thinking 5.5 ${effort}` } },
+        }),
+      };
+      await expect(
+        ensureModelSelection(runtime as never, "Thinking 5.5", (_message: string) => {}, "strict", {
+          observeOnly: true,
+        }),
+      ).resolves.toMatchObject({ verified: true });
+    },
+  );
+
+  it.each(["Thinking 5.4 Heavy", "Instant 5.5 Heavy", "Pro 5.5 Extended"])(
+    "still rejects a different model with an effort suffix: %s",
+    async (label) => {
+      const runtime = {
+        evaluate: vi.fn().mockResolvedValue({
+          result: { value: { status: "already-selected", label } },
+        }),
+      };
+      await expect(
+        ensureModelSelection(runtime as never, "Thinking 5.5", (_message: string) => {}, "strict", {
+          observeOnly: true,
+        }),
+      ).rejects.toThrow(/does not match/);
+    },
+  );
+
   it("does not reject GPT-5.6 Sol when the picker reports success without a label", async () => {
     const runtime = {
       evaluate: vi.fn().mockResolvedValue({
