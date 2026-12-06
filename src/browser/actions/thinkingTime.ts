@@ -134,6 +134,7 @@ export async function ensureThinkingTime(
   // own, independently of the legacy Pro-model + "extended" combination.
   const strictProEffort =
     level === "pro" ||
+    level === "max" ||
     ((targetModelKind === "pro" || observedModelKind === "pro") && level === "extended");
   const evidence = (
     status: BrowserThinkingSelectionStatus,
@@ -199,7 +200,7 @@ export async function ensureThinkingTime(
         );
       }
       if (strictProEffort) {
-        const target = level === "pro" ? "Pro" : "Pro Extended";
+        const target = level === "max" ? "Max" : level === "pro" ? "Pro" : "Pro Extended";
         throw new Error(`${message}; refusing to submit without confirmed ${target}.`);
       }
       // "selection-unverified" is the one status here that already dispatched a
@@ -216,7 +217,7 @@ export async function ensureThinkingTime(
       await logDomFailure(Runtime, logger, "thinking-time-unknown");
       logPickerDiagnostic(result, logger);
       if (strictProEffort) {
-        const target = level === "pro" ? "Pro" : "Pro Extended";
+        const target = level === "max" ? "Max" : level === "pro" ? "Pro" : "Pro Extended";
         throw new Error(
           `Thinking time: unknown outcome selecting ${capitalizedLevel}; refusing to submit without confirmed ${target}.`,
         );
@@ -348,6 +349,7 @@ function buildThinkingTimeExpression(
       extended: ['extended', 'high', 'hoch', 'erweitert', '高い', '扩展', '深度', '加强', '高', '높음'],
       'extra-high': ['extra high', 'sehr hoch', '非常に高い', '極高', '极高', '매우 높음'],
       heavy: ['heavy', 'schwer', '重度', '加重'],
+      max: ['max'],
     };
     // Pro is a tier you can request, but it is also a MODEL name, so it must never
     // be used to decide whether a control or a menu is an effort owner: a model pill
@@ -1132,7 +1134,7 @@ function buildThinkingTimeExpression(
     // owner announces the actual tier via aria-describedby; neither the pill nor
     // the slider's maximum position alone proves that Pro was selected.
     const selectDirectEffortSlider = async (menu) => {
-      const SLIDER_LEVELS = ['light', 'standard', 'extended', 'extra-high', 'pro'];
+      const SLIDER_LEVELS = ['light', 'standard', 'extended', 'extra-high', 'pro', 'max'];
       const slot = (level, family = null) => ({ level, family });
       const slots = (...levels) => levels.map((level) => slot(level));
       const SLIDER_LAYOUTS = [
@@ -1140,6 +1142,7 @@ function buildThinkingTimeExpression(
         slots('light', 'standard', 'extended', 'extra-high'),
         slots('light', 'standard', 'extended', 'pro'),
         slots('light', 'standard', 'extended', 'extra-high', 'pro'),
+        slots('light', 'standard', 'extended', 'extra-high', 'max'),
         [
           slot('light'),
           slot('standard', 'first'),

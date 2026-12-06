@@ -73,6 +73,23 @@ type ReasoningCapabilities = {
 // capability separate from GPT_5_6_API_MODELS so adding a model cannot
 // accidentally inherit a family's exact option set.
 const MODEL_REASONING_CAPABILITIES: ReadonlyMap<string, ReasoningCapabilities> = new Map([
+  ...[
+    "gpt-6.2-astra",
+    "gpt-6.2-sol",
+    "gpt-6.1-sol",
+    "gpt-6.1-terra",
+    "gpt-6-sol",
+    "gpt-6-luna",
+  ].map((model): [string, ReasoningCapabilities] => [
+    model,
+    { efforts: new Set(["low", "medium", "high", "xhigh", "max"]), modes: REASONING_MODES },
+  ]),
+  ...["claude-fable-5-2", "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"].map(
+    (model): [string, ReasoningCapabilities] => [
+      model,
+      { efforts: new Set(["low", "medium", "high", "xhigh", "max"]), modes: new Set() },
+    ],
+  ),
   [
     "gpt-6-astra",
     { efforts: new Set(["low", "medium", "high", "xhigh", "max"]), modes: REASONING_MODES },
@@ -154,12 +171,13 @@ function validateReasoningOptions(
       ? `Reasoning mode "${reasoningMode}"`
       : `Reasoning effort "${reasoningEffort}"`;
     const guidance = reasoningMode
-      ? `Use --model gpt-5.6-sol --reasoning-mode ${reasoningMode}.`
-      : `Use --model gpt-5.6-sol --reasoning-effort ${reasoningEffort}.`;
-    throw new PromptValidationError(
-      `${option} is available only for GPT-5.6 or GPT-6 Astra API models. ${guidance}`,
-      { model: options.model, reasoningEffort, reasoningMode },
-    );
+      ? `Use --model gpt-6.2-astra --reasoning-mode ${reasoningMode}.`
+      : `Use --model gpt-6.2-astra --reasoning-effort ${reasoningEffort}.`;
+    throw new PromptValidationError(`${option} is unavailable for ${options.model}. ${guidance}`, {
+      model: options.model,
+      reasoningEffort,
+      reasoningMode,
+    });
   }
   if (effectiveEffort && capabilities && !capabilities.efforts.has(effectiveEffort)) {
     throw new PromptValidationError(
@@ -291,6 +309,22 @@ export async function runOracle(
     openRouterApiKey: resolverOpenRouterApiKey,
     modelOverrides: options.modelOverrides,
   });
+  if (modelConfig.lifecycle === "retired") {
+    throw new PromptValidationError(
+      `${options.model} retired on ${modelConfig.retirementDate}. Select a current model explicitly.`,
+      { model: options.model },
+    );
+  }
+  if (
+    options.maxOutput &&
+    modelConfig.maxOutputTokens &&
+    options.maxOutput > modelConfig.maxOutputTokens
+  ) {
+    throw new PromptValidationError(
+      `${options.model} supports at most ${modelConfig.maxOutputTokens} output tokens.`,
+      { model: options.model, maxOutput: options.maxOutput },
+    );
+  }
   // Validate the resolved default as well as explicit flags. This catches a
   // model override such as Astra + reasoning.effort=none, while allowing an
   // explicit supported effort to replace an invalid bundled/overridden default.

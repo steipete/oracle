@@ -228,10 +228,10 @@ describe("resolveApiModel", () => {
     expect(resolveApiModel("GPT-5.1-CODEX")).toBe("gpt-5.1-codex");
     expect(resolveApiModel("claude-4.6-sonnet")).toBe("claude-4.6-sonnet");
     expect(resolveApiModel("Claude Opus 4.1")).toBe("claude-4.1-opus");
-    expect(resolveApiModel("sonnet")).toBe("claude-4.6-sonnet");
-    expect(resolveApiModel("opus")).toBe("claude-4.1-opus");
-    expect(resolveApiModel("CLAUDE")).toBe("claude-4.6-sonnet");
-    expect(resolveApiModel("Gemini")).toBe("gemini-3-pro");
+    expect(resolveApiModel("sonnet")).toBe("claude-sonnet-5-5");
+    expect(resolveApiModel("opus")).toBe("claude-opus-5-5");
+    expect(resolveApiModel("CLAUDE")).toBe("claude-opus-5-5");
+    expect(resolveApiModel("Gemini")).toBe("gemini-4-carbon");
     expect(resolveApiModel("Gemini 3.5 Flash")).toBe("gemini-3.5-flash");
     expect(resolveApiModel("Gemini 3.1 Flash-Lite")).toBe("gemini-3.1-flash-lite");
     expect(resolveApiModel("gemini-3.1-pro")).toBe("gemini-3.1-pro");
@@ -273,7 +273,7 @@ describe("resolveApiModel", () => {
   test("maps the documented GPT-6 aliases to the gpt-6-astra API model", () => {
     expect(resolveApiModel("gpt-6")).toBe("gpt-6-astra");
     expect(resolveApiModel("gpt-6-astra")).toBe("gpt-6-astra");
-    expect(resolveApiModel("latest")).toBe("gpt-6-astra");
+    expect(resolveApiModel("latest")).toBe("gpt-6.2-astra");
     expect(resolveApiModel("GPT-6 Astra")).toBe("gpt-6-astra");
   });
 
@@ -343,8 +343,8 @@ describe("inferModelFromLabel", () => {
     expect(inferModelFromLabel("gpt-6")).toBe("gpt-6-astra");
     expect(inferModelFromLabel("gpt-6-astra")).toBe("gpt-6-astra");
     expect(inferModelFromLabel("GPT-6 Astra")).toBe("gpt-6-astra");
-    expect(inferModelFromLabel("latest")).toBe("gpt-6-astra");
-    expect(inferModelFromLabel("Latest")).toBe("gpt-6-astra");
+    expect(inferModelFromLabel("latest")).toBe("gpt-6.2-astra");
+    expect(inferModelFromLabel("Latest")).toBe("gpt-6.2-astra");
     expect(inferModelFromLabel("gpt-6-pro")).toBe("gpt-6-pro");
     expect(inferModelFromLabel("GPT-6 Pro")).toBe("gpt-6-pro");
   });
@@ -360,9 +360,9 @@ describe("inferModelFromLabel", () => {
     expect(inferModelFromLabel("ChatGPT 5.5 Instant")).toBe("gpt-5.5-instant");
     expect(inferModelFromLabel("5.5 FAST")).toBe("gpt-5.5-instant");
     expect(inferModelFromLabel("GPT-5.5 Pro")).toBe("gpt-5.5-pro");
-    expect(inferModelFromLabel("Pro Extended")).toBe("gpt-5.5-pro");
-    // New ChatGPT UI (2026-05): bare "Pro" label maps to default (gpt-5.5-pro)
-    expect(inferModelFromLabel("Pro")).toBe("gpt-5.5-pro");
+    expect(inferModelFromLabel("Pro Extended")).toBe("gpt-6.2-astra");
+    // A versionless model alias follows the current default.
+    expect(inferModelFromLabel("Pro")).toBe("gpt-6.2-astra");
     expect(inferModelFromLabel("Thinking Heavy")).toBe("gpt-5.5");
   });
 
@@ -396,7 +396,7 @@ describe("inferModelFromLabel", () => {
   });
 
   test("falls back to pro when the label references pro", () => {
-    expect(inferModelFromLabel("ChatGPT Pro")).toBe("gpt-5.5-pro");
+    expect(inferModelFromLabel("ChatGPT Pro")).toBe("gpt-6.2-astra");
     expect(inferModelFromLabel("GPT-5.2 Pro")).toBe("gpt-5.2-pro");
     expect(inferModelFromLabel("GPT-5 Pro (Classic)")).toBe("gpt-5-pro");
   });
@@ -412,8 +412,8 @@ describe("inferModelFromLabel", () => {
     expect(inferModelFromLabel("Grok-4-1")).toBe("grok-4.1");
   });
 
-  test("falls back to gpt-5.5-pro when label empty and to gpt-5.2 for other ambiguous strings", () => {
-    expect(inferModelFromLabel("")).toBe("gpt-5.5-pro");
+  test("falls back to the default when label empty and to gpt-5.2 for other ambiguous strings", () => {
+    expect(inferModelFromLabel("")).toBe("gpt-6.2-astra");
     expect(inferModelFromLabel("something else")).toBe("gpt-5.2");
   });
 });

@@ -7,6 +7,8 @@ Oracle supports Gemini in two distinct ways:
 
 ## Usage (API)
 
+The `gemini` API alias now selects **Gemini 4 Carbon**. Explicit stable targets include `gemini-4-neon`, `gemini-4-hydrogen`, `gemini-3.8-flash`, `gemini-3.6-flash`, and `gemini-3.5-flash-lite`. See [models](models.md) for pricing and limits. New API IDs are rejected in web mode until their web routing is verified; use `--engine api`.
+
 1. **Get an API Key:** Obtain a key from [Google AI Studio](https://aistudio.google.com/).
 2. **Set Environment Variable:** Export the key as `GEMINI_API_KEY`.
    ```bash
@@ -18,7 +20,7 @@ Oracle supports Gemini in two distinct ways:
    ```
    Use an explicit current model ID:
    ```bash
-   oracle --engine api --model gemini-3.5-flash --prompt "..."
+   oracle --engine api --model gemini-4-neon --prompt "..."
    ```
    Gemini 3.1 Pro is also available; Oracle dispatches it to Google's preview model id:
    ```bash
@@ -26,7 +28,7 @@ Oracle supports Gemini in two distinct ways:
    ```
    For the lowest-cost current model:
    ```bash
-   oracle --engine api --model gemini-3.1-flash-lite --prompt "..."
+   oracle --engine api --model gemini-3.5-flash-lite --prompt "..."
    ```
 
 ## Usage (Gemini web / cookies)
@@ -80,7 +82,7 @@ Notes:
 ### Gemini API adapter
 
 - `src/oracle/gemini.ts` — adapter using `@google/genai` that returns a `ClientLike`.
-  - Model IDs: `gemini-3.1-flash-lite` and `gemini-3.5-flash` use their stable API IDs; `gemini-3.1-pro` maps to `gemini-3.1-pro-preview`; legacy `gemini-3-pro` maps to `gemini-3-pro-preview`.
+  - Model IDs: `gemini-3.1-flash-lite` and `gemini-3.5-flash` use their stable API IDs; `gemini-3.1-pro` maps to `gemini-3.1-pro-preview`; legacy `gemini-3-pro` maps to `gemini-3.1-pro-preview` because its original preview retired.
   - Request mapping: `OracleRequestBody` → Gemini request; `web_search_preview` maps to Gemini search tooling.
   - Response mapping: Gemini responses → `OracleResponse`.
   - Streaming: wraps Gemini’s async iterator as `ResponseStreamLike`.

@@ -1,5 +1,7 @@
 # OpenAI-Compatible Endpoints
 
+The default OpenAI model is `gpt-6.2-astra`. Use `gpt-6.2-sol` for lower-cost work, or `--reasoning-mode pro` for additional reasoning. GPT-6 rejects `--reasoning-effort none`. The [current catalog](models.md) lists verified public IDs, input budgets, output limits, and deprecations.
+
 Oracle uses the official OpenAI Node.js SDK, which allows it to connect to any API that adheres to the OpenAI API specification. This includes:
 
 - Official OpenAI API
@@ -39,8 +41,8 @@ Notes:
 Check provider readiness before an API run:
 
 ```bash
-oracle doctor --providers --models gpt-5.4,claude-4.6-sonnet,gemini-3-pro
-oracle --preflight --models gpt-5.4,gemini-3-pro
+oracle doctor --providers --models gpt-6.2-sol,claude-sonnet-5-5,gemini-4-carbon
+oracle --preflight --models gpt-6.2-sol,gemini-4-carbon
 oracle --route --model gpt-5.4
 ```
 
@@ -99,32 +101,33 @@ which cannot represent Responses API reasoning mode.
 Do not pass `--model gpt-5.6-pro` or `--model gpt-5.6-sol-pro`; Oracle rejects
 those fake slugs and points to `--reasoning-mode pro`.
 
-## GPT-6 Astra API
+## GPT-6.2 Astra API
 
 Use the exact API model ID and choose reasoning mode separately:
 
 ```bash
-oracle --engine api --model gpt-6-astra --reasoning-mode pro --reasoning-effort max -p "Review this architecture"
+oracle --engine api --model gpt-6.2-astra --reasoning-mode pro --reasoning-effort max -p "Review this architecture"
 ```
 
 Oracle supports Astra's `low`, `medium`, `high`, `xhigh`, and `max` efforts and
-rejects `none` before inference. The default effort is `xhigh`; Pro is enabled
+rejects `none` before inference. The default effort is `medium`; Pro is enabled
 only with `--reasoning-mode pro` and retains the long-running behavior above.
-The default model is unchanged. Browser selection maps this model to ChatGPT's
-`GPT-6` radio and also accepts legacy `Latest`, Japanese `最新`, and Korean `최신`
-labels on older layouts. `gpt-6-pro` additionally requests verified Pro effort.
-That Pro alias is browser-only: API calls use the exact model ID and reasoning mode above.
+This is Oracle's default model. Browser selection requires the exact
+`GPT-6.2 Astra` label. The older explicit `gpt-6-astra` remains available with
+its `xhigh` default and legacy `GPT-6` radio matching. `gpt-6-pro` selects that
+older browser model with verified Pro effort; API calls use an exact model ID
+and the reasoning mode above.
 The existing `current` and `ignore` strategies remain available: they retain the
 active ChatGPT model without verifying that it is Astra. CLI and MCP both honor
 these strategies, including saved MCP browser configuration.
 
 The default input budget is a conservative 272,000 tokens at the base-rate
-boundary, not the model's maximum capacity. Standard text estimates use $10 per
-million input tokens and $50 per million output tokens. Cache writes, tool fees,
+boundary, not the model's maximum capacity. Standard text estimates use $8 per
+million input tokens and $40 per million output tokens. Cache writes, tool fees,
 Pro execution, and inputs above the base-rate boundary can change actual billing;
 Oracle's basic estimate does not model those adjustments.
 
-References: [Astra model](https://developers.openai.com/api/docs/models/gpt-6-astra),
+References: [Astra model](https://developers.openai.com/api/docs/models/gpt-6.2-astra),
 [migration guidance](https://developers.openai.com/api/docs/guides/latest-model),
 and [API pricing](https://developers.openai.com/api/docs/pricing).
 

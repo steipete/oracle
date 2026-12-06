@@ -7,7 +7,9 @@ let countTokensGpt5Impl: TokenizerFn | undefined;
 let countTokensGpt5ProImpl: TokenizerFn | undefined;
 let countTokensAnthropicImpl: ((input: string) => number) | undefined;
 
-export const DEFAULT_MODEL: ModelName = "gpt-5.5-pro";
+export const DEFAULT_MODEL: ModelName = "gpt-6.2-astra";
+export const DEFAULT_CLAUDE_MODEL: ModelName = "claude-opus-5-5";
+export const DEFAULT_GEMINI_MODEL: ModelName = "gemini-4-carbon";
 export const PRO_MODELS = new Set<ProModelName>([
   "gpt-5.5-pro",
   "gpt-5.4-pro",
@@ -45,7 +47,78 @@ const countTokensAnthropic: TokenizerFn = (input: unknown): number => {
 // supported limit at the base-rate boundary until cost estimation supports tiers.
 const GPT_5_6_BASE_RATE_INPUT_LIMIT = 272_000;
 
+function openAiReasoningModel(model: ModelName, input: number, output: number): ModelConfig {
+  return {
+    model,
+    provider: "openai",
+    tokenizer: countTokensGpt5,
+    // Stay within the short-context price tier. Provider maximum input is 922K.
+    inputLimit: 272_000,
+    maxOutputTokens: 128_000,
+    pricing: { inputPerToken: input / 1_000_000, outputPerToken: output / 1_000_000 },
+    reasoning: { effort: "medium" },
+    searchToolType: "web_search",
+  };
+}
+
+function claudeModel(model: ModelName, input: number, output: number): ModelConfig {
+  return {
+    model,
+    provider: "anthropic",
+    tokenizer: countTokensAnthropic,
+    inputLimit: model === "claude-haiku-5-5" ? 100_000 : 1_000_000,
+    maxOutputTokens: 128_000,
+    pricing: { inputPerToken: input / 1_000_000, outputPerToken: output / 1_000_000 },
+    reasoning: {
+      effort: model === "claude-fable-5-2" || model === "claude-sonnet-5-5" ? "high" : "medium",
+    },
+    supportsBackground: false,
+    supportsSearch: false,
+  };
+}
+
+function geminiModel(model: ModelName, input: number, output: number): ModelConfig {
+  return {
+    model,
+    provider: "google",
+    tokenizer: countTokensGpt5,
+    // Gemini 4 shares its window between input and output; reserve the sync output maximum.
+    inputLimit: model.startsWith("gemini-4-") ? 983_040 : 1_048_576,
+    maxOutputTokens: 65_536,
+    pricing: { inputPerToken: input / 1_000_000, outputPerToken: output / 1_000_000 },
+    reasoning: null,
+    supportsBackground: false,
+    supportsSearch: true,
+  };
+}
+
+// Google's published promotional rates end on January 1, 2027.
+const geminiFlashRate = Date.now() < Date.UTC(2027, 0, 1) ? 0.75 : 1.5;
+
 export const MODEL_CONFIGS: Record<KnownModelName, ModelConfig> = {
+  "gpt-6.2-astra": openAiReasoningModel("gpt-6.2-astra", 8, 40),
+  "gpt-6.2-sol": openAiReasoningModel("gpt-6.2-sol", 2, 10),
+  "gpt-6.1-sol": openAiReasoningModel("gpt-6.1-sol", 2, 10),
+  "gpt-6.1-terra": openAiReasoningModel("gpt-6.1-terra", 1, 5),
+  "gpt-6-sol": openAiReasoningModel("gpt-6-sol", 2, 10),
+  "gpt-6-luna": openAiReasoningModel("gpt-6-luna", 0.1, 0.5),
+  "gpt-5.6-terra": openAiReasoningModel("gpt-5.6-terra", 2, 12),
+  "gpt-5.6-luna": openAiReasoningModel("gpt-5.6-luna", 0.2, 1.2),
+  "claude-fable-5-2": claudeModel("claude-fable-5-2", 8, 40),
+  "claude-opus-5-5": claudeModel("claude-opus-5-5", 4, 20),
+  "claude-sonnet-5-5": claudeModel("claude-sonnet-5-5", 2, 10),
+  "claude-haiku-5-5": claudeModel("claude-haiku-5-5", 0.1, 0.5),
+  "gemini-4-carbon": geminiModel("gemini-4-carbon", 4, 20),
+  "gemini-4-neon": geminiModel("gemini-4-neon", 3, 15),
+  "gemini-4-hydrogen": geminiModel("gemini-4-hydrogen", 1.5, 7.5),
+  "gemini-4-argon": {
+    ...geminiModel("gemini-4-argon", 4, 20),
+    lifecycle: "deprecated",
+    retirementDate: "2026-12-15",
+  },
+  "gemini-3.8-flash": geminiModel("gemini-3.8-flash", geminiFlashRate, geminiFlashRate * 5),
+  "gemini-3.6-flash": geminiModel("gemini-3.6-flash", geminiFlashRate, geminiFlashRate * 5),
+  "gemini-3.5-flash-lite": geminiModel("gemini-3.5-flash-lite", 0.3, 2.5),
   "gpt-6-astra": {
     model: "gpt-6-astra",
     provider: "openai",
@@ -53,6 +126,7 @@ export const MODEL_CONFIGS: Record<KnownModelName, ModelConfig> = {
     // Conservative base-rate budget, not Astra's maximum context window.
     // https://developers.openai.com/api/docs/models/gpt-6-astra
     inputLimit: 272_000,
+    maxOutputTokens: 128_000,
     pricing: {
       inputPerToken: 10 / 1_000_000,
       outputPerToken: 50 / 1_000_000,
@@ -62,6 +136,7 @@ export const MODEL_CONFIGS: Record<KnownModelName, ModelConfig> = {
   },
   "gpt-5.6": {
     model: "gpt-5.6",
+    apiModel: "gpt-5.6-sol",
     provider: "openai",
     tokenizer: countTokensGpt5 as TokenizerFn,
     inputLimit: GPT_5_6_BASE_RATE_INPUT_LIMIT,
@@ -126,6 +201,8 @@ export const MODEL_CONFIGS: Record<KnownModelName, ModelConfig> = {
       outputPerToken: 120 / 1_000_000,
     },
     reasoning: null,
+    lifecycle: "deprecated",
+    retirementDate: "2026-12-11",
   },
   "gpt-5.1": {
     model: "gpt-5.1",
@@ -137,6 +214,8 @@ export const MODEL_CONFIGS: Record<KnownModelName, ModelConfig> = {
       outputPerToken: 10 / 1_000_000,
     },
     reasoning: { effort: "high" },
+    lifecycle: "deprecated",
+    retirementDate: "2027-04-01",
   },
   "gpt-5.1-codex": {
     model: "gpt-5.1-codex",
@@ -225,8 +304,8 @@ export const MODEL_CONFIGS: Record<KnownModelName, ModelConfig> = {
     tokenizer: countTokensGpt5Pro as TokenizerFn,
     inputLimit: 1_048_576,
     pricing: {
-      inputPerToken: 1.5 / 1_000_000,
-      outputPerToken: 9 / 1_000_000,
+      inputPerToken: geminiFlashRate / 1_000_000,
+      outputPerToken: (geminiFlashRate * 5) / 1_000_000,
     },
     reasoning: null,
     supportsBackground: false,
@@ -263,7 +342,8 @@ export const MODEL_CONFIGS: Record<KnownModelName, ModelConfig> = {
     apiModel: "claude-sonnet-4-6",
     provider: "anthropic",
     tokenizer: countTokensAnthropic,
-    inputLimit: 200000,
+    inputLimit: 1_000_000,
+    maxOutputTokens: 128_000,
     pricing: {
       inputPerToken: 3 / 1_000_000,
       outputPerToken: 15 / 1_000_000,
@@ -285,6 +365,8 @@ export const MODEL_CONFIGS: Record<KnownModelName, ModelConfig> = {
     reasoning: { effort: "high" },
     supportsBackground: false,
     supportsSearch: false,
+    lifecycle: "retired",
+    retirementDate: "2026-08-05",
   },
   "grok-4.1": {
     model: "grok-4.1",

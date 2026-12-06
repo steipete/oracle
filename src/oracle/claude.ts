@@ -23,18 +23,20 @@ async function callClaude({
   model,
   prompt,
   endpoint,
+  body,
   stream = false,
 }: {
   apiKey: string;
   model: string;
   prompt: string;
   endpoint?: string;
+  body: OracleRequestBody;
   stream?: boolean;
 }): Promise<Response> {
   const url = endpoint?.trim() || DEFAULT_CLAUDE_ENDPOINT;
   const payload: Record<string, unknown> = {
     model,
-    max_tokens: 2048,
+    max_tokens: body.max_output_tokens ?? 2048,
     messages: [
       {
         role: "user",
@@ -43,6 +45,11 @@ async function callClaude({
     ],
     stream,
   };
+  if (body.instructions) payload.system = body.instructions;
+  if (/^claude-(?:fable-5-2|opus-5-5|sonnet-5-5|haiku-5-5)$/.test(model)) {
+    payload.thinking = { type: "adaptive" };
+    if (body.reasoning?.effort) payload.output_config = { effort: body.reasoning.effort };
+  }
 
   return fetch(url, {
     method: "POST",
@@ -113,6 +120,7 @@ export function createClaudeClient(
       prompt,
       stream: false,
       endpoint: baseUrl,
+      body,
     });
     const parsed = await parseClaudeResponse(resp);
     const iterator = async function* (): AsyncGenerator<ResponseStreamEvent> {
@@ -135,6 +143,7 @@ export function createClaudeClient(
       prompt,
       stream: false,
       endpoint: baseUrl,
+      body,
     });
     return parseClaudeResponse(resp);
   };

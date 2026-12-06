@@ -15,6 +15,7 @@ import type {
   ResponseOutputItem,
 } from "./types.js";
 import { resolveGeminiModelId } from "./geminiModels.js";
+import { DEFAULT_GEMINI_MODEL } from "./config.js";
 export { resolveGeminiModelId } from "./geminiModels.js";
 
 // Gemini reports thinking tokens outside candidatesTokenCount but bills them at the output rate.
@@ -34,7 +35,7 @@ function adaptGeminiUsage(
 
 export function createGeminiClient(
   apiKey: string,
-  modelName: ModelName = "gemini-3-pro",
+  modelName: ModelName = DEFAULT_GEMINI_MODEL,
   resolvedModelId?: string,
 ): ClientLike {
   const modelId = resolvedModelId ?? resolveGeminiModelId(modelName);

@@ -1,0 +1,130 @@
+import { describe, expect, it, vi, afterEach } from "vitest";
+import {
+  DEFAULT_MODEL,
+  DEFAULT_CLAUDE_MODEL,
+  DEFAULT_GEMINI_MODEL,
+  MODEL_CONFIGS,
+} from "../../src/oracle/config.js";
+import { resolveApiModel, inferModelFromLabel } from "../../src/cli/options.js";
+import { resolveModelConfig } from "../../src/oracle/modelResolver.js";
+import { resolveGeminiModelId } from "../../src/oracle/geminiModels.js";
+import { resolveGeminiWebModel } from "../../src/gemini-web/models.js";
+import { createClaudeClient } from "../../src/oracle/claude.js";
+import { buildRequestBody } from "../../src/oracle/request.js";
+import { normalizeThinkingTimeLevel } from "../../src/oracle/thinkingTime.js";
+
+const currentModels = [
+  "gpt-6.2-astra",
+  "gpt-6.2-sol",
+  "gpt-6.1-sol",
+  "gpt-6.1-terra",
+  "gpt-6-sol",
+  "gpt-6-luna",
+  "gpt-5.6-terra",
+  "gpt-5.6-luna",
+  "claude-fable-5-2",
+  "claude-opus-5-5",
+  "claude-sonnet-5-5",
+  "claude-haiku-5-5",
+  "gemini-4-carbon",
+  "gemini-4-neon",
+  "gemini-4-hydrogen",
+  "gemini-4-argon",
+  "gemini-3.8-flash",
+  "gemini-3.6-flash",
+  "gemini-3.5-flash-lite",
+];
+
+describe("current public model catalog", () => {
+  afterEach(() => vi.unstubAllGlobals());
+  it("uses current defaults and public display-name aliases", () => {
+    expect(DEFAULT_MODEL).toBe("gpt-6.2-astra");
+    expect(resolveApiModel("latest")).toBe(DEFAULT_MODEL);
+    expect(resolveApiModel("claude")).toBe(DEFAULT_CLAUDE_MODEL);
+    expect(resolveApiModel("gemini")).toBe(DEFAULT_GEMINI_MODEL);
+    expect(resolveApiModel("Claude Sonnet 5.5")).toBe("claude-sonnet-5-5");
+    expect(resolveApiModel("GPT-6.2 Sol")).toBe("gpt-6.2-sol");
+    expect(inferModelFromLabel("GPT-6.2 Astra")).toBe(DEFAULT_MODEL);
+    expect(resolveApiModel("haiku")).toBe("claude-haiku-5-5");
+    expect(resolveApiModel("opus")).toBe("claude-opus-5-5");
+    expect(normalizeThinkingTimeLevel("max")).toBe("max");
+  });
+  it.each(currentModels)("resolves %s locally and preserves the on-wire ID", async (model) => {
+    const fetcher = vi.fn(() => {
+      throw new Error("Unexpected catalog call");
+    });
+    expect(resolveApiModel(model)).toBe(model);
+    const config = await resolveModelConfig(model, { fetcher });
+    expect(fetcher).not.toHaveBeenCalled();
+    const body = buildRequestBody({
+      modelConfig: config,
+      systemPrompt: "Synthetic",
+      userPrompt: "OK",
+      searchEnabled: false,
+    });
+    expect(body.model).toBe(model);
+    expect(config.inputLimit).toBeGreaterThan(0);
+    expect(config.maxOutputTokens).toBeGreaterThan(0);
+  });
+  it("retains explicit served and custom IDs instead of applying a fuzzy family alias", () => {
+    expect(resolveApiModel("claude-sonnet-4-6")).toBe("claude-4.6-sonnet");
+    expect(resolveApiModel("claude-opus-4-6")).toBe("claude-opus-4-6");
+    expect(resolveApiModel("claude-custom-example")).toBe("claude-custom-example");
+    expect(resolveApiModel("gemini-4-custom")).toBe("gemini-4-custom");
+    expect(resolveGeminiModelId("gemini-3-pro")).toBe("gemini-3.1-pro-preview");
+    expect(MODEL_CONFIGS["gpt-5.6"].apiModel).toBe("gpt-5.6-sol");
+  });
+  it("keeps budgets within supported price tiers and records retirement", () => {
+    expect(MODEL_CONFIGS["gpt-6.2-astra"].pricing).toEqual({
+      inputPerToken: 8e-6,
+      outputPerToken: 40e-6,
+    });
+    expect(MODEL_CONFIGS["gpt-6.2-astra"].inputLimit).toBe(272_000);
+    expect(MODEL_CONFIGS["claude-haiku-5-5"].inputLimit).toBe(100_000);
+    expect(
+      MODEL_CONFIGS["gemini-4-carbon"].inputLimit +
+        MODEL_CONFIGS["gemini-4-carbon"].maxOutputTokens!,
+    ).toBe(1_048_576);
+    expect(MODEL_CONFIGS["claude-4.1-opus"].lifecycle).toBe("retired");
+    expect(MODEL_CONFIGS["gemini-4-argon"].retirementDate).toBe("2026-12-15");
+  });
+  it.each(["gemini-4-carbon", "gemini-4-neon", "gemini-4-hydrogen", "gemini-3.8-flash"])(
+    "refuses an unverified web route for %s",
+    (model) => {
+      expect(() => resolveGeminiWebModel(model)).toThrow("Use --engine api");
+    },
+  );
+  it("forwards Claude adaptive effort, system instructions and the output budget", async () => {
+    const fetcher = vi.fn<typeof fetch>(async () =>
+      Response.json({
+        id: "synthetic",
+        content: [
+          { type: "thinking", thinking: "internal" },
+          { type: "text", text: "OK" },
+        ],
+        usage: { input_tokens: 2, output_tokens: 3 },
+      }),
+    );
+    vi.stubGlobal("fetch", fetcher);
+    const config = MODEL_CONFIGS["claude-opus-5-5"];
+    const body = buildRequestBody({
+      modelConfig: config,
+      systemPrompt: "Synthetic system",
+      userPrompt: "OK",
+      searchEnabled: false,
+      maxOutputTokens: 123,
+      reasoningEffort: "max",
+    });
+    const result = await createClaudeClient("synthetic-key", config.model).responses.create(body);
+    const payload = JSON.parse(fetcher.mock.calls[0]![1]!.body as string);
+    expect(payload).toMatchObject({
+      model: config.model,
+      system: "Synthetic system",
+      max_tokens: 123,
+      thinking: { type: "adaptive" },
+      output_config: { effort: "max" },
+    });
+    expect(result.output_text).toEqual(["OK"]);
+    expect(result.usage?.total_tokens).toBe(5);
+  });
+});

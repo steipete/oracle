@@ -16,6 +16,7 @@ import type {
 } from "../browser/types.js";
 import type { CookieParam } from "../browser/types.js";
 import { getOracleHomeDir } from "../oracleHome.js";
+import { MODEL_CONFIGS } from "../oracle/config.js";
 
 const DEFAULT_BROWSER_TIMEOUT_MS = 1_200_000;
 const DEFAULT_BROWSER_INPUT_TIMEOUT_MS = 60_000;
@@ -33,6 +34,11 @@ const CURRENT_CHATGPT_PRO_ALIASES = new Set([
 // Ordered array: most specific models first to ensure correct selection.
 // The browser label is passed to the model picker which fuzzy-matches against ChatGPT's UI.
 const BROWSER_MODEL_LABELS: [ModelName, string][] = [
+  ["gpt-6.2-astra", "GPT-6.2 Astra"],
+  ["gpt-6.2-sol", "GPT-6.2 Sol"],
+  ["gpt-6.1-sol", "GPT-6.1 Sol"],
+  ["gpt-6.1-terra", "GPT-6.1 Terra"],
+  ["gpt-6-luna", "GPT-6 Luna"],
   // Most specific first (e.g., "gpt-5.2-thinking" before "gpt-5.2")
   // GPT-6 (Astra) is a model radio; GPT-6 Pro selects that radio with Pro power.
   // The picker also recognizes the legacy Latest labels for older layouts.
@@ -114,6 +120,7 @@ export interface BrowserFlagOptions {
 
 export function normalizeChatGptModelForBrowser(model: ModelName): ModelName {
   const normalized = model.toLowerCase() as ModelName;
+  if (normalized === "latest") return "gpt-6.2-astra";
   // Browser-only alias: gpt-6-pro keeps its name so the Pro tier default survives (label "GPT-6").
   if (isGpt6ProAlias(normalized)) {
     return "gpt-6-pro" as ModelName;
@@ -460,6 +467,9 @@ export function mapModelToBrowserLabel(model: ModelName): string {
     if (key === normalized) {
       return label;
     }
+  }
+  if (normalized.startsWith("gpt-") && Object.hasOwn(MODEL_CONFIGS, normalized)) {
+    throw new Error(`${normalized} has no verified ChatGPT browser label. Use --engine api.`);
   }
   return DEFAULT_MODEL_TARGET;
 }

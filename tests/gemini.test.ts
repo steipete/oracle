@@ -53,7 +53,7 @@ describe("Gemini Client", () => {
   });
 
   it("maps 3-pro through resolver", () => {
-    expect(resolveGeminiModelId("gemini-3-pro")).toBe("gemini-3-pro-preview");
+    expect(resolveGeminiModelId("gemini-3-pro")).toBe("gemini-3.1-pro-preview");
   });
 
   it("maps 3.1-pro through resolver", () => {
@@ -97,7 +97,7 @@ describe("Gemini Client", () => {
     const result = await client.responses.create(requestBody);
 
     expect(mockGenerateContent).toHaveBeenCalledWith({
-      model: "gemini-3-pro-preview",
+      model: "gemini-4-carbon",
       contents: [
         {
           role: "user",
