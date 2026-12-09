@@ -156,3 +156,5 @@ See [Browser Mode](browser-mode.md) for usage.
 - [Configuration](configuration.md) — `~/.oracle/config.json` and project `.oracle/config.json` defaults.
 
 Provider-native evidence: `--browser-capture-provider-native` saves the full ChatGPT conversation record and independent text digests with session artifacts. It is opt-in; `--no-browser-capture-provider-native` overrides a saved preference. See [provider-native evidence](browser-mode.md#provider-native-conversation-evidence) for retained data, fidelity, and fallback behavior.
+
+- `--gemini-browser-mode auto|http|dom`: choose the local Gemini browser transport. `dom` is an experimental, text-only opt-in for Extended Thinking or Deep Think; unsupported operations and selection failures abort without HTTP fallback. See [Gemini](gemini.md#opt-in-thinking-dom-transport).

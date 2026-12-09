@@ -317,6 +317,7 @@ export interface StoredRunOptions {
   aspectRatio?: string;
   geminiShowThoughts?: boolean;
   geminiAllowModelFallback?: boolean;
+  geminiBrowserMode?: "auto" | "http" | "dom";
 }
 
 export interface SessionMetadata {
@@ -803,6 +804,7 @@ export async function initializeSession(
       aspectRatio: options.aspectRatio,
       geminiShowThoughts: options.geminiShowThoughts,
       geminiAllowModelFallback: options.geminiAllowModelFallback,
+      geminiBrowserMode: options.geminiBrowserMode,
     },
   };
   await ensureDir(modelsDir(sessionId));

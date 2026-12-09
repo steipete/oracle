@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Gemini: add explicit local `--gemini-browser-mode dom` for text-only Extended Thinking and verify thinking-mode titles, accessible labels, and subtitles without HTTP fallback. Thanks @Gerry9000 (#511).
+
 ## 0.25.0 - 2026-12-05
 
 **Highlights:** Review with current OpenAI, Claude 5, and Gemini models, and verify browser model families and Max effort precisely.

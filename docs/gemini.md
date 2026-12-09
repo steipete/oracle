@@ -101,3 +101,17 @@ Notes:
 - Unit/regression: `pnpm vitest run tests/gemini.test.ts tests/gemini-web`
 - Live (API): `ORACLE_LIVE_TEST=1 pnpm vitest run tests/live/gemini-live.test.ts`
 - Live (Gemini web/cookies): `ORACLE_LIVE_TEST=1 pnpm vitest run tests/live/gemini-web-live.test.ts`
+
+## Opt-in thinking DOM transport
+
+The local browser executor supports `--gemini-browser-mode auto|http|dom`. Omitting it (or `auto`) preserves the existing routing: ordinary Gemini models use HTTP, while text-only Deep Think uses DOM. `http` explicitly selects the cookie client. HTTP errors never trigger DOM fallback.
+
+For experimental, text-only Extended Thinking UI automation, use:
+
+```bash
+oracle --engine browser --model gemini-3.1-pro --gemini-browser-mode dom -p "Review this design"
+```
+
+Explicit DOM mode supports only `gemini-3.1-pro` (including its legacy Pro aliases) and `gemini-3-deep-think`. It requires a uniquely matching, visible, enabled mode control and a matching active mode before sending the prompt. Titles, accessible labels, test IDs, and the descriptions “Complex Problem Solving” and “Max Parallel Reasoning” are recognized. Missing, ambiguous, or wrong-mode evidence aborts; Oracle does not switch to HTTP. This observes UI mode labels, not backend model identity.
+
+DOM mode rejects file attachments, image generation/editing, and `--remote-host`; use an explicit HTTP run for those operations. Text inlined into the prompt is supported. The transport choice is saved with sessions and reused by restart. The new Extended Thinking route is qualified against synthetic fixtures only; signed-in Gemini layouts and account eligibility have not been live-qualified. Keep using HTTP unless you deliberately opt into this experimental route.

@@ -329,3 +329,18 @@ describe("browser provider routing", () => {
     await expect(execute({ prompt: "fixture" })).rejects.toThrow(/Remote Gemini image/);
   });
 });
+
+test("rejects explicit Gemini transport on remote hosts before connecting", async () => {
+  await expect(
+    resolveBrowserExecutor(
+      { model: "gemini-3.1-pro", geminiBrowserMode: "dom" },
+      { host: "127.0.0.1:1" },
+    ),
+  ).rejects.toThrow("local Chrome only");
+});
+test("passes explicit Gemini transport to the local executor", async () => {
+  await resolveBrowserExecutor({ model: "gemini-3.1-pro", geminiBrowserMode: "dom" });
+  expect(providers.createGemini).toHaveBeenCalledWith(
+    expect.objectContaining({ browserMode: "dom" }),
+  );
+});

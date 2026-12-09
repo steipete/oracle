@@ -1,5 +1,6 @@
 export interface GeminiWebOptions {
   allowModelFallback?: boolean;
+  browserMode?: "auto" | "http" | "dom";
   youtube?: string;
   generateImage?: string;
   editImage?: string;

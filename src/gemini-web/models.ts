@@ -80,6 +80,7 @@ export function getGeminiWebModelSelection(model: GeminiWebModelId): {
 export function resolveGeminiWebModel(
   desiredModel: string | null | undefined,
   log?: BrowserLogger,
+  options: { allowFallback?: boolean } = {},
 ): GeminiWebModelId {
   const desired = typeof desiredModel === "string" ? desiredModel.trim() : "";
   if (!desired) return DEFAULT_GEMINI_WEB_MODEL;
@@ -115,6 +116,9 @@ export function resolveGeminiWebModel(
     case "gemini-2.5-flash":
       return "gemini-3.1-flash-lite";
     default:
+      if (options.allowFallback === false) {
+        throw new Error(`Unsupported Gemini model for explicit DOM transport: "${desired}".`);
+      }
       if (normalized.startsWith("gemini-") || normalized.includes("gemini")) {
         log?.(
           `[gemini-web] Unsupported Gemini web model "${desired}". Falling back to ${DEFAULT_GEMINI_WEB_MODEL}.`,

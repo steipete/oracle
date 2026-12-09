@@ -182,6 +182,7 @@ interface CliOptions extends OptionValues {
   aspect?: string;
   geminiShowThoughts?: boolean;
   geminiFallback?: boolean;
+  geminiBrowserMode?: "auto" | "http" | "dom";
   copyMarkdown?: boolean;
   copy?: boolean;
   verbose?: boolean;
@@ -954,6 +955,12 @@ program
       "Display Gemini thinking process (Gemini web/cookie mode only).",
     ).default(false),
   )
+  .addOption(
+    new Option(
+      "--gemini-browser-mode <mode>",
+      "Gemini browser transport: auto preserves existing routing; http forces the cookie client; dom explicitly opts into experimental text-only thinking UI automation (local Chrome only).",
+    ).choices(["auto", "http", "dom"]),
+  )
   .option(
     "--no-gemini-fallback",
     "Fail if the requested Gemini web model is unavailable instead of using Flash-Lite.",
@@ -1486,6 +1493,7 @@ function buildRunOptions(
     aspectRatio: overrides.aspectRatio ?? options.aspect,
     geminiShowThoughts: overrides.geminiShowThoughts ?? options.geminiShowThoughts,
     geminiAllowModelFallback: overrides.geminiAllowModelFallback ?? options.geminiFallback,
+    geminiBrowserMode: overrides.geminiBrowserMode ?? options.geminiBrowserMode,
     outputPath: overrides.outputPath ?? options.output,
     browserFollowUps: overrides.browserFollowUps ?? options.browserFollowUp ?? [],
     background: overrides.background ?? undefined,
@@ -1795,6 +1803,7 @@ function buildRunOptionsFromMetadata(metadata: SessionMetadata): RunOracleOption
     aspectRatio: stored.aspectRatio,
     geminiShowThoughts: stored.geminiShowThoughts,
     geminiAllowModelFallback: stored.geminiAllowModelFallback,
+    geminiBrowserMode: stored.geminiBrowserMode,
     outputPath: stored.outputPath,
     browserFollowUps: stored.browserFollowUps,
     background: stored.background,
@@ -2091,6 +2100,9 @@ async function runRootCommand(options: CliOptions): Promise<void> {
   }
   const resolvedModel: ModelName =
     normalizedMultiModels[0] ?? (isGemini ? resolveApiModel(cliModelArg) : resolvedModelCandidate);
+  if (options.geminiBrowserMode && (engine !== "browser" || !isGemini)) {
+    throw new Error("--gemini-browser-mode requires --engine browser and a Gemini model.");
+  }
   // A user-config apiModel override (known models only) wins over Gemini alias
   // remapping and the bundled apiModel, so it becomes the on-wire request id.
   const apiModelOverrides = engine === "api" ? userConfig.modelOverrides : undefined;
