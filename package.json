@@ -1,6 +1,6 @@
 {
   "name": "@steipete/oracle",
-  "version": "0.25.0",
+  "version": "0.26.0",
   "description": "CLI and MCP server for reviews with current OpenAI, Claude, and Gemini models through provider APIs or supported browser sessions.",
   "keywords": [],
   "homepage": "https://askoracle.sh",

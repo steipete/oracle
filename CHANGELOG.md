@@ -2,9 +2,15 @@
 
 ## Unreleased
 
+## 0.26.0 - 2026-12-09
+
+**Highlights:** Use GPT-6 Pro by default for browser runs and opt into Gemini Extended Thinking through the local DOM transport.
+
 - Browser: default omitted CLI/MCP model requests to GPT-6 Pro, preserve the API default and explicit/saved model or effort preferences, and explain how to recover when Pro is unavailable. Thanks @jamesyc (#512).
 
 - Gemini: add explicit local `--gemini-browser-mode dom` for text-only Extended Thinking and verify thinking-mode titles, accessible labels, and subtitles without HTTP fallback. Thanks @Gerry9000 (#511).
+
+[npm](https://www.npmjs.com/package/@steipete/oracle/v/0.26.0) · [Registry tarball](https://registry.npmjs.org/@steipete/oracle/-/oracle-0.26.0.tgz) · [Integrity metadata](https://registry.npmjs.org/@steipete%2foracle/0.26.0) · [CI proof](https://github.com/steipete/oracle/actions/runs/48219705675)
 
 ## 0.25.0 - 2026-12-05
 
