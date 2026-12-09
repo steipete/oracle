@@ -47,7 +47,7 @@ describe("resolveRunOptionsFromConfig", () => {
     expect(runOptions.model).toBe("gemini-3.1-pro");
   });
 
-  it("defaults to gpt-5.5-pro when model not provided", () => {
+  it("retains the API default when model is not provided", () => {
     const { runOptions } = resolveRunOptionsFromConfig({
       prompt: basePrompt,
     });

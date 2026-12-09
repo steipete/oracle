@@ -44,7 +44,7 @@ import {
   dedupePathInputs,
 } from "../src/cli/options.js";
 import { copyToClipboard } from "../src/cli/clipboard.js";
-import { isGpt6ProAlias } from "../src/cli/browserConfig.js";
+import { DEFAULT_BROWSER_MODEL, isGpt6ProAlias } from "../src/cli/browserConfig.js";
 import { buildMarkdownBundle } from "../src/cli/markdownBundle.js";
 import {
   detachedCancellationExitCode,
@@ -454,7 +454,7 @@ program
   .option("-s, --slug <words>", "Custom session slug (3-5 words).")
   .option(
     "-m, --model <model>",
-    "Model to target (gpt-6.2-astra default). Current APIs include GPT-6.2 Astra/Sol, Claude 5, and Gemini 4. The claude alias selects claude-opus-5-5; gemini selects gemini-4-carbon. Explicit older IDs and custom provider IDs remain available. ChatGPT Work models require matching visible picker evidence; Gemini 4 currently requires API mode.",
+    "Model to target (browser default: gpt-6-pro; API default follows the current model catalog). Explicit model IDs and provider aliases remain available. Browser models require matching visible picker evidence; see oracle docs models.",
     normalizeModelOption,
   )
   .addOption(
@@ -2058,7 +2058,8 @@ async function runRootCommand(options: CliOptions): Promise<void> {
     ? Array.from(new Set(options.models!.map((entry) => resolveApiModel(entry))))
     : [];
   const cliModelArg =
-    normalizeModelOption(options.model) || (multiModelProvided ? "" : DEFAULT_MODEL);
+    normalizeModelOption(options.model) ||
+    (multiModelProvided ? "" : engine === "browser" ? DEFAULT_BROWSER_MODEL : DEFAULT_MODEL);
   const resolvedModelCandidate: ModelName = multiModelProvided
     ? normalizedMultiModels[0]
     : engine === "browser"

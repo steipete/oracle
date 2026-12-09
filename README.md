@@ -69,7 +69,7 @@ Oracle chooses API mode when an OpenAI key is available and browser mode otherwi
 | Browser | You want Oracle to use a signed-in ChatGPT or Gemini browser session.       | Install Chrome and complete the one-time login flow. |
 | Render  | You want to inspect, copy, or paste the bundle yourself.                    | No account or key is required.                       |
 
-API mode supports OpenAI, Azure OpenAI, Anthropic, Gemini, xAI, OpenRouter, and compatible endpoints. The default is GPT-6.2 Astra; `--model claude` selects Claude Opus 5.5 and `--model gemini` selects Gemini 4 Carbon. See the [current model catalog](docs/models.md) for explicit IDs, prices, limits, browser availability, and retirements. Browser mode uses Chrome automation for ChatGPT and a cookie-based Gemini client. See [browser mode](docs/browser-mode.md) and [provider endpoints](docs/openai-endpoints.md) for setup and limits.
+API mode supports OpenAI, Azure OpenAI, Anthropic, Gemini, xAI, OpenRouter, and compatible endpoints. The API default is GPT-6.2 Astra; `--model claude` selects Claude Opus 5.5 and `--model gemini` selects Gemini 4 Carbon. See the [current model catalog](docs/models.md) for explicit IDs, prices, limits, browser availability, and retirements. With no explicit or saved model, browser mode requests GPT-6 Pro. Browser mode uses Chrome automation for ChatGPT and a cookie-based Gemini client. See [browser mode](docs/browser-mode.md) and [provider endpoints](docs/openai-endpoints.md) for setup and limits.
 
 ## Control the context
 

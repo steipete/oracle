@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Browser: default omitted CLI/MCP model requests to GPT-6 Pro, preserve the API default and explicit/saved model or effort preferences, and explain how to recover when Pro is unavailable. Thanks @jamesyc (#512).
+
 - Gemini: add explicit local `--gemini-browser-mode dom` for text-only Extended Thinking and verify thinking-mode titles, accessible labels, and subtitles without HTTP fallback. Thanks @Gerry9000 (#511).
 
 ## 0.25.0 - 2026-12-05

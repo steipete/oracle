@@ -4051,7 +4051,7 @@ describe("unified Intelligence picker with Advanced -> Effort submenu", () => {
       };
       await expect(
         ensureThinkingTime(runtime as never, "pro", (() => {}) as never, "gpt-5.6-sol"),
-      ).rejects.toThrow(/refusing to submit without confirmed Pro\.$/);
+      ).rejects.toThrow(/refusing to submit without confirmed Pro\./);
     }
   });
 
@@ -4382,7 +4382,7 @@ describe("unified Intelligence picker with Advanced -> Effort submenu", () => {
       name: "ThinkingTierUnavailableError",
       category: "browser-automation",
       message:
-        "Thinking time: Pro is unavailable on this account (Limit reached. Try again after Aug 16, 2026.); refusing to submit without confirmed Pro.",
+        "Thinking time: Pro is unavailable on this account (Limit reached. Try again after Aug 16, 2026.); refusing to submit without confirmed Pro. Choose an available --model or --browser-thinking-time, or use --browser-model-strategy current to keep the browser selection.",
       requestedLevel: "pro",
       requestedLabel: "Pro",
       optionLabel: "Pro",

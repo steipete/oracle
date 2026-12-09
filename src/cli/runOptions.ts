@@ -13,7 +13,11 @@ import { resolveGeminiModelId } from "../oracle/gemini.js";
 import { resolveBrowserProvider } from "../browser/provider.js";
 import { resolveOverriddenApiModel } from "../oracle/modelResolver.js";
 import { PromptValidationError } from "../oracle/errors.js";
-import { normalizeChatGptModelForBrowser, isGpt6ProAlias } from "./browserConfig.js";
+import {
+  DEFAULT_BROWSER_MODEL,
+  normalizeChatGptModelForBrowser,
+  isGpt6ProAlias,
+} from "./browserConfig.js";
 import { resolveConfiguredMaxFileSizeBytes } from "./fileSize.js";
 import { isAzureOpenAICandidateModel } from "../oracle/providerRouting.js";
 
@@ -120,7 +124,12 @@ export function resolveRunOptionsFromConfig({
     }
   }
   // Browser runs use ChatGPT picker labels/aliases; API runs must keep API model ids intact.
-  const resolvedModel = fixedEngine === "browser" ? browserModel : apiModel;
+  const resolvedModel =
+    fixedEngine === "browser"
+      ? normalizeModelOption(model ?? userConfig?.model)
+        ? browserModel
+        : DEFAULT_BROWSER_MODEL
+      : apiModel;
   const promptWithSuffix =
     userConfig?.promptSuffix && userConfig.promptSuffix.trim().length > 0
       ? `${prompt.trim()}\n${userConfig.promptSuffix}`

@@ -18,6 +18,8 @@ import type { CookieParam } from "../browser/types.js";
 import { getOracleHomeDir } from "../oracleHome.js";
 import { MODEL_CONFIGS } from "../oracle/config.js";
 
+export const DEFAULT_BROWSER_MODEL: ModelName = "gpt-6-pro";
+
 const DEFAULT_BROWSER_TIMEOUT_MS = 1_200_000;
 const DEFAULT_BROWSER_INPUT_TIMEOUT_MS = 60_000;
 const DEFAULT_BROWSER_ATTACHMENT_TIMEOUT_MS = 45_000;
