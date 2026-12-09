@@ -1,6 +1,6 @@
 # Browser Mode
 
-The default requested model is now **GPT-6.2 Astra**. Current named Work models are matched by full family and version using synthetic picker fixtures. If the active Chat surface does not expose the requested model, use Work or API mode; Oracle does not substitute another family. See the [current catalog](models.md). `--browser-thinking-time max` requests the public Max tier and requires confirmed effort evidence.
+When neither the command nor saved configuration specifies a model, browser mode requests **GPT-6 Pro** (`gpt-6-pro`): the GPT-6 model with verified Pro effort. The API default is unchanged. Explicit models, saved model/effort preferences, and `current`/`ignore` strategies take precedence. If Pro is unavailable, Oracle refuses to submit; choose an available `--model` or `--browser-thinking-time`, or use `--browser-model-strategy current` to retain the browser selection. Current named Work models are matched by full family and version using synthetic picker fixtures. If the active Chat surface does not expose the requested model, use Work or API mode; Oracle does not substitute another family. See the [current catalog](models.md). `--browser-thinking-time max` requests the public Max tier and requires confirmed effort evidence.
 
 Oracle’s `--engine browser` supports three different execution paths:
 
@@ -46,7 +46,7 @@ oracle --engine browser \
 You can pass the same payload inline (`--browser-inline-cookies '<json or base64>'`) or via env (`ORACLE_BROWSER_COOKIES_JSON`, `ORACLE_BROWSER_COOKIES_FILE`). Cloudflare cookies (`cf_clearance`, `__cf_bm`, etc.) are only needed when you hit a challenge.
 
 When no model is supplied on the command line or in configuration, Oracle keeps
-the GPT-6.2 Astra default. If the visible ChatGPT selection is a newer model,
+the GPT-6 Pro browser default. If the visible ChatGPT selection is a newer model,
 Oracle prints a model-selection warning before switching and submitting the
 prompt. Pass `--model` to choose explicitly, or `--browser-model-strategy current`
 to retain ChatGPT's selection. Explicit models, saved model preferences, and

@@ -23,6 +23,8 @@ import {
   buildChatModeProbeExpressionForTest,
   navigateToPromptReadyWithFallback,
 } from "../dist/src/browser/actions/navigation.js";
+import { resolveRunOptionsFromConfig } from "../dist/src/cli/runOptions.js";
+import { buildBrowserConfig } from "../dist/src/cli/browserConfig.js";
 import { ensureModelSelection } from "../dist/src/browser/actions/modelSelection.js";
 import { submitPrompt } from "../dist/src/browser/actions/promptComposer.js";
 
@@ -135,6 +137,32 @@ try {
   const model = await ensureModelSelection(Runtime, "GPT-5.5", logger);
   assert.equal(model.status, "switched");
   assert.equal(model.resolvedLabel, "GPT-5.5");
+
+  const implicit = resolveRunOptionsFromConfig({
+    prompt: "Synthetic default",
+    engine: "browser",
+    env: {},
+  });
+  const implicitConfig = await buildBrowserConfig({ model: implicit.runOptions.model });
+  assert.equal(implicitConfig.thinkingTime, "pro");
+  await setHtml(
+    '<button id="picker" aria-label="Select ChatGPT model" aria-haspopup="menu">GPT-5.6 Sol</button><div role="menu" aria-labelledby="picker"><div data-model-picker-view="simple"><button role="menuitem" data-model-picker-view-toggle="true">Select model</button></div><div id="models" data-model-picker-view="models" style="display:none"><button role="menuitemradio" aria-checked="false">GPT-6</button><button role="menuitemradio" aria-checked="true">GPT-5.6 Sol</button></div></div>',
+  );
+  await evaluate(
+    `document.querySelector('[data-model-picker-view-toggle]').onclick = () => { document.querySelector('#models').style.display = ''; }; document.querySelectorAll('[role="menuitemradio"]').forEach(button => button.onclick = () => { document.querySelectorAll('[role="menuitemradio"]').forEach(row => row.setAttribute('aria-checked', String(row === button))); document.querySelector('#picker').textContent = button.textContent; })`,
+  );
+  const implicitSelection = await ensureModelSelection(
+    Runtime,
+    implicitConfig.desiredModel,
+    logger,
+  );
+  assert.equal(implicitSelection.resolvedLabel, "GPT-6");
+  assert.equal(
+    await evaluate(
+      `document.querySelector('[role="menuitemradio"][aria-checked="true"]').textContent`,
+    ),
+    "GPT-6",
+  );
 
   for (const corrupt of [null, "content", "blank-lines"]) {
     await setHtml(

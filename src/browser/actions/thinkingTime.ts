@@ -55,7 +55,9 @@ export class ThinkingTierUnavailableError extends BrowserAutomationError {
     notice: string | null,
     confirmedTarget: string,
   ) {
-    const message = `Thinking time: ${optionLabel ?? requestedLabel} is unavailable on this account (${notice ?? "no reason given"}); refusing to submit without confirmed ${confirmedTarget}.`;
+    const guidance =
+      " Choose an available --model or --browser-thinking-time, or use --browser-model-strategy current to keep the browser selection.";
+    const message = `Thinking time: ${optionLabel ?? requestedLabel} is unavailable on this account (${notice ?? "no reason given"}); refusing to submit without confirmed ${confirmedTarget}.${guidance}`;
     super(message, {
       stage: "thinking-tier-unavailable",
       requestedLevel,

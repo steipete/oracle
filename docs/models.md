@@ -1,6 +1,6 @@
 # Current model catalog
 
-Verified against the providers' official catalogs and documentation on December 5, 2026. Oracle defaults to **GPT-6.2 Astra** (`gpt-6.2-astra`) for demanding reviews. The API aliases `claude` and `gemini` select **Claude Opus 5.5** and **Gemini 4 Carbon**. Explicit IDs keep their selected version; unknown provider IDs pass through.
+Verified against the providers' official catalogs and documentation on December 5, 2026. Oracle API mode defaults to **GPT-6.2 Astra** (`gpt-6.2-astra`) for demanding reviews. The API aliases `claude` and `gemini` select **Claude Opus 5.5** and **Gemini 4 Carbon**. Explicit IDs keep their selected version; unknown provider IDs pass through.
 
 | API model                              | Oracle input budget | Maximum output |                          USD / million input / output tokens |
 | -------------------------------------- | ------------------: | -------------: | -----------------------------------------------------------: |
