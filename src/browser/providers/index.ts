@@ -1,5 +1,5 @@
 export { chatgptDomProvider } from "./chatgptDomProvider.js";
 export {
-  geminiDeepThinkDomProvider,
-  GEMINI_DEEP_THINK_SELECTORS,
-} from "./geminiDeepThinkDomProvider.js";
+  geminiThinkingDomProvider,
+  GEMINI_THINKING_SELECTORS,
+} from "./geminiThinkingDomProvider.js";

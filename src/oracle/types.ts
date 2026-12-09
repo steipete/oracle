@@ -252,6 +252,7 @@ export interface RunOracleOptions {
   aspectRatio?: string;
   geminiShowThoughts?: boolean;
   geminiAllowModelFallback?: boolean;
+  geminiBrowserMode?: "auto" | "http" | "dom";
   /**
    * Browser-only: submit these prompts sequentially after the initial answer in
    * the same ChatGPT conversation.

@@ -14,6 +14,7 @@ export type BrowserExecutorOptions = Pick<
   | "aspectRatio"
   | "geminiShowThoughts"
   | "geminiAllowModelFallback"
+  | "geminiBrowserMode"
 >;
 
 export async function resolveBrowserExecutor(
@@ -24,7 +25,15 @@ export async function resolveBrowserExecutor(
   if (!provider) {
     throw new Error(`Unsupported browser model: ${options.model}. Use a GPT or Gemini model.`);
   }
+  if (options.geminiBrowserMode && options.geminiBrowserMode !== "auto" && provider !== "gemini") {
+    throw new Error("Explicit Gemini browser transport requires a Gemini model.");
+  }
   if (remote) {
+    if (options.geminiBrowserMode && options.geminiBrowserMode !== "auto") {
+      throw new Error(
+        "Explicit Gemini browser transport is supported with local Chrome only; omit --remote-host.",
+      );
+    }
     const { createRemoteBrowserExecutor } = await import("../remote/client.js");
     return createRemoteBrowserExecutor({ ...remote, runOptions: options });
   }
@@ -38,6 +47,7 @@ export async function resolveBrowserExecutor(
       aspectRatio: options.aspectRatio,
       showThoughts: options.geminiShowThoughts,
       allowModelFallback: options.geminiAllowModelFallback,
+      browserMode: options.geminiBrowserMode,
     });
   }
   return (await import("../browserMode.js")).runBrowserMode;

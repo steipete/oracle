@@ -115,6 +115,9 @@ jobs:
       - name: Run built CLI attachment context proof
         if: matrix.suite == 'attachment-context'
         run: node scripts/attachment-cli-proof.mjs
+      - name: Run synthetic Gemini thinking mode proof
+        if: matrix.suite == 'core'
+        run: node scripts/gemini-thinking-proof.mjs
       - name: Run recorded ChatGPT layout proof
         if: matrix.suite == 'core'
         run: node scripts/chatgpt-layout-proof.mjs
