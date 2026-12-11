@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Browser: find the effort slider's Power row when ChatGPT nests it inside the `[data-model-picker-power-slider]` container, so effort selection on that layout verifies again instead of failing `selection unverified` (which made Pro runs refuse before submit).
+
 ## 0.26.0 - 2026-12-09
 
 **Highlights:** Use GPT-6 Pro by default for browser runs and opt into Gemini Extended Thinking through the local DOM transport.
