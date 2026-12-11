@@ -3238,6 +3238,34 @@ describe("unified Intelligence picker with Advanced -> Effort submenu", () => {
     });
   });
 
+  function buildNestedPowerRowPicker(currentIndex: number) {
+    // ChatGPT now wraps the Power menuitem in the power-slider container, so the
+    // container is the row's ancestor instead of its descendant.
+    const dom = buildCurrentAstraPicker(currentIndex);
+    const simple = dom.menu.children[0]!;
+    dom.control.children.splice(0, dom.control.children.length, dom.thumb);
+    const wrapper = new Node("", { "data-model-picker-power-slider": "" }, [dom.control]);
+    simple.children.splice(0, simple.children.length, wrapper);
+    return dom;
+  }
+
+  it("finds the Power row nested inside the power-slider container", async () => {
+    const pro = buildNestedPowerRowPicker(4);
+    await expect(run(pro.documentStub, "pro", "GPT-6")).resolves.toEqual({
+      status: "already-selected",
+      label: "Pro",
+    });
+    expect(pro.keys).toHaveLength(0);
+
+    const medium = buildNestedPowerRowPicker(1);
+    await expect(run(medium.documentStub, "pro", "GPT-6")).resolves.toEqual({
+      status: "switched",
+      label: "Pro",
+    });
+    expect(medium.thumb.getAttribute("aria-valuenow")).toBe("4");
+    expect(medium.keys).toContain("ArrowRight");
+  });
+
   it("verifies Extra High already selected on the four-tier slider", async () => {
     const dom = buildDirectSlider(3, undefined, 3);
     dom.announcement.textContent = "Extra High, 4 of 4";
