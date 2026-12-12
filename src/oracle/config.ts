@@ -51,7 +51,7 @@ function openAiReasoningModel(
   model: ModelName,
   input: number,
   output: number,
-  cachedInput?: number,
+  cache?: { read: number; write: number },
 ): ModelConfig {
   return {
     model,
@@ -63,7 +63,10 @@ function openAiReasoningModel(
     pricing: {
       inputPerToken: input / 1_000_000,
       outputPerToken: output / 1_000_000,
-      ...(cachedInput != null ? { cachedInputPerToken: cachedInput / 1_000_000 } : {}),
+      ...(cache && {
+        cachedInputPerToken: cache.read / 1_000_000,
+        cacheWritePerToken: cache.write / 1_000_000,
+      }),
     },
     reasoning: { effort: "medium" },
     searchToolType: "web_search",
@@ -105,7 +108,7 @@ function geminiModel(model: ModelName, input: number, output: number): ModelConf
 const geminiFlashRate = Date.now() < Date.UTC(2027, 0, 1) ? 0.75 : 1.5;
 
 export const MODEL_CONFIGS: Record<KnownModelName, ModelConfig> = {
-  "gpt-6.3-astra": openAiReasoningModel("gpt-6.3-astra", 8, 40, 0.4),
+  "gpt-6.3-astra": openAiReasoningModel("gpt-6.3-astra", 8, 40, { read: 0.4, write: 10 }),
   "gpt-6.2-astra": openAiReasoningModel("gpt-6.2-astra", 8, 40),
   "gpt-6.2-sol": openAiReasoningModel("gpt-6.2-sol", 2, 10),
   "gpt-6.1-sol": openAiReasoningModel("gpt-6.1-sol", 2, 10),

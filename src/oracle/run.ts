@@ -814,12 +814,17 @@ export async function runOracle(
     inputTokens,
     Math.max(0, usage.input_tokens_details?.cached_tokens ?? 0),
   );
+  const cacheCreationInputTokens = Math.min(
+    inputTokens - cachedInputTokens,
+    Math.max(0, usage.input_tokens_details?.cache_write_tokens ?? 0),
+  );
   const cost = pricing
     ? estimateUsdCost({
         usage: {
           inputTokens,
-          uncachedInputTokens: inputTokens - cachedInputTokens,
+          uncachedInputTokens: inputTokens - cachedInputTokens - cacheCreationInputTokens,
           cachedInputTokens,
+          cacheCreationInputTokens,
           outputTokens,
           reasoningTokens,
           totalTokens,
@@ -827,6 +832,7 @@ export async function runOracle(
         pricing: {
           inputUsdPerToken: pricing.inputPerToken,
           cachedInputUsdPerToken: pricing.cachedInputPerToken,
+          cacheCreationInputUsdPerToken: pricing.cacheWritePerToken,
           outputUsdPerToken: pricing.outputPerToken,
         },
       })?.totalUsd

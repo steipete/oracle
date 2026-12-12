@@ -105,6 +105,7 @@ export interface ModelConfig {
   pricing?: {
     inputPerToken: number;
     cachedInputPerToken?: number;
+    cacheWritePerToken?: number;
     outputPerToken: number;
   } | null;
   reasoning: { effort: ReasoningEffort } | null;
@@ -379,7 +380,7 @@ export interface OracleResponse {
   incomplete_details?: { reason?: string };
   usage?: {
     input_tokens?: number;
-    input_tokens_details?: { cached_tokens?: number };
+    input_tokens_details?: { cached_tokens?: number; cache_write_tokens?: number };
     output_tokens?: number;
     reasoning_tokens?: number;
     output_tokens_details?: { reasoning_tokens?: number };

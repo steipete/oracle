@@ -124,8 +124,10 @@ these strategies, including saved MCP browser configuration.
 
 The default input budget is a conservative 272,000 tokens at the base-rate
 boundary, not the model's maximum capacity. Standard text estimates use $8 per
-million input tokens ($0.40 for reported GPT-6.3 Astra cache hits) and $40 per million output tokens. Cache writes, tool fees,
-Pro execution, and inputs above the base-rate boundary can change actual billing;
+million ordinary input tokens and $40 per million output tokens. For GPT-6.3 Astra,
+Oracle prices reported cache reads at $0.40 and default 30-minute writes at $10
+per million tokens instead of charging the ordinary input rate. Extended cache
+retention, tool fees, Pro execution, and inputs above the base-rate boundary can change actual billing;
 Oracle's basic estimate does not model those adjustments.
 
 References: [Astra model](https://developers.openai.com/api/docs/models/gpt-6.3-astra),

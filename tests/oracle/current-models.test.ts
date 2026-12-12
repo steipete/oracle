@@ -89,7 +89,12 @@ describe("current public model catalog", () => {
       inputLimit: 272_000,
       maxOutputTokens: 128_000,
       reasoning: { effort: "medium" },
-      pricing: { inputPerToken: 8e-6, cachedInputPerToken: 0.4 / 1_000_000, outputPerToken: 40e-6 },
+      pricing: {
+        inputPerToken: 8e-6,
+        cachedInputPerToken: 0.4 / 1_000_000,
+        cacheWritePerToken: 10e-6,
+        outputPerToken: 40e-6,
+      },
     });
     expect(MODEL_CONFIGS["gpt-6.2-astra"].pricing).toEqual({
       inputPerToken: 8e-6,

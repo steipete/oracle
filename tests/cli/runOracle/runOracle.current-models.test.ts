@@ -59,9 +59,12 @@ describe("current model reasoning validation", () => {
     );
     expect(clientFactory).not.toHaveBeenCalled();
   });
-  test("prices cached Astra 6.3 input once and preserves total usage", async () => {
+  test("prices Astra 6.3 cache reads and writes once and preserves total usage", async () => {
     const response = buildResponse();
-    Object.assign(response.usage, { input_tokens_details: { cached_tokens: 8 }, total_tokens: 15 });
+    Object.assign(response.usage, {
+      input_tokens_details: { cached_tokens: 5, cache_write_tokens: 3 },
+      total_tokens: 15,
+    });
     const client = new MockClient(new MockStream([], response));
     const result = await runOracle(
       {
@@ -76,7 +79,7 @@ describe("current model reasoning validation", () => {
     expect(result.mode).toBe("live");
     if (result.mode === "live") {
       expect(result.usage.inputTokens).toBe(10);
-      expect(result.usage.cost).toBeCloseTo((2 * 8 + 8 * 0.4 + 5 * 40) / 1_000_000, 10);
+      expect(result.usage.cost).toBeCloseTo((2 * 8 + 5 * 0.4 + 3 * 10 + 5 * 40) / 1_000_000, 10);
     }
   });
   test("keeps OpenAI mode independent from effort and refuses it for Claude", async () => {
