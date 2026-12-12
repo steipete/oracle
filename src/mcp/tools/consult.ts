@@ -376,7 +376,8 @@ export function buildConsultBrowserConfig({
     (isGpt6ProAlias(inputModel) ? defaultThinkingTime : undefined) ??
     configuredThinkingTime ??
     defaultThinkingTime;
-  assertBrowserThinkingTarget(runModel, thinkingTime, modelStrategy);
+  const desiredModel = desiredModelLabel || mapModelToBrowserLabel(runModel);
+  assertBrowserThinkingTarget(desiredModel, thinkingTime, modelStrategy);
 
   return {
     ...configuredBrowser,
@@ -398,7 +399,7 @@ export function buildConsultBrowserConfig({
     modelStrategy,
     researchMode: browserResearchMode ?? configuredBrowser.researchMode,
     archiveConversations: browserArchive ?? configuredBrowser.archiveConversations,
-    desiredModel: desiredModelLabel || mapModelToBrowserLabel(runModel),
+    desiredModel,
     modelIsImplicitDefault: !inputModel && !userConfig.model && !browserModelLabel,
   };
 }

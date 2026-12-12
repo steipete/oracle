@@ -168,7 +168,7 @@ export function normalizeChatGptModelForBrowser(model: ModelName): ModelName {
 }
 
 // Documented spellings only: gpt-6, gpt-6-astra, gpt-6-pro (plus their label forms such as
-// "GPT-6 Pro") and "latest" map to ChatGPT's "GPT-6" model. Any other gpt-6-* id (gpt-6-codex,
+// "GPT-6 Pro") map to ChatGPT's "GPT-6" model. Any other gpt-6-* id (gpt-6-codex,
 // gpt-6-custom, ...) is not an alias and must pass through unchanged for custom/OpenRouter use.
 const GPT6_ALIAS_PATTERN = /^gpt[-_ ]?6(?:[-_ ](?:astra|pro))?$/;
 const GPT6_PRO_ALIAS_PATTERN = /^gpt[-_ ]?6[-_ ]pro$/;
@@ -207,12 +207,12 @@ export function resolveDefaultBrowserThinkingTime({
 }
 
 export function assertBrowserThinkingTarget(
-  model: ModelName,
+  desiredModel: string | undefined,
   level?: ThinkingTimeLevel,
   strategy: BrowserModelStrategy = DEFAULT_MODEL_STRATEGY,
 ): void {
   if (strategy === "select" || strategy === "strict") {
-    assertSupportedThinkingLevel(normalizeChatGptModelForBrowser(model), level);
+    assertSupportedThinkingLevel(desiredModel, level);
   }
 }
 
@@ -254,8 +254,11 @@ export async function buildBrowserConfig(
       requestedModel: options.browserRequestedModel,
       modelStrategy,
     });
-  assertBrowserThinkingTarget(options.model, thinkingTime, modelStrategy);
   assertBrowserModelAvailable(options.model, modelStrategy);
+  const desiredModel = shouldUseOverride
+    ? desiredModelOverride
+    : mapModelToBrowserLabel(options.model);
+  assertBrowserThinkingTarget(desiredModel, thinkingTime, modelStrategy);
   const cookieNames = parseCookieNames(
     options.browserCookieNames ?? process.env.ORACLE_BROWSER_COOKIE_NAMES,
   );
@@ -284,12 +287,6 @@ export async function buildBrowserConfig(
   });
   const rawUrl = options.chatgptUrl ?? options.browserUrl;
   const url = rawUrl ? normalizeChatgptUrl(rawUrl, CHATGPT_URL) : undefined;
-
-  const desiredModel = isChatGptModel
-    ? mapModelToBrowserLabel(options.model)
-    : shouldUseOverride
-      ? desiredModelOverride
-      : mapModelToBrowserLabel(options.model);
 
   return {
     chromeProfile: options.copyProfile

@@ -10,6 +10,15 @@ import {
 } from "../../src/cli/browserConfig.js";
 
 describe("buildBrowserConfig", () => {
+  test("validates the resolved picker label for custom models", async () => {
+    const options = { model: "custom", browserThinkingTime: "pro" as const };
+    await expect(
+      buildBrowserConfig({ ...options, browserModelLabel: "GPT-6.3 Astra" }),
+    ).rejects.toThrow(/GPT-6\.3 Astra does not support pro/);
+    await expect(
+      buildBrowserConfig({ ...options, browserModelLabel: "GPT-6" }),
+    ).resolves.toMatchObject({ desiredModel: "GPT-6", thinkingTime: "pro" });
+  });
   test.each(["current", "ignore"] as const)(
     "keeps explicit effort for the active picker with %s",
     async (browserModelStrategy) => {

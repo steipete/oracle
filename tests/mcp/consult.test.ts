@@ -433,6 +433,22 @@ describe("summarizeModelRunsForConsult", () => {
     },
   );
 
+  test("validates the resolved picker label for custom models", () => {
+    const request = {
+      userConfig: {},
+      env: {},
+      runModel: "custom",
+      browserThinkingTime: "heavy" as const,
+    };
+    expect(() =>
+      buildConsultBrowserConfig({ ...request, browserModelLabel: "GPT-6.3 Astra" }),
+    ).toThrow(/GPT-6\.3 Astra does not support heavy/);
+    expect(buildConsultBrowserConfig({ ...request, browserModelLabel: "GPT-6" })).toMatchObject({
+      desiredModel: "GPT-6",
+      thinkingTime: "heavy",
+    });
+  });
+
   test.each(["pro", "heavy"] as const)("rejects saved %s on GPT-6.3 Astra", (thinkingTime) => {
     expect(() =>
       buildConsultBrowserConfig({
