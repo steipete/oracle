@@ -2,8 +2,15 @@
 
 ## Unreleased
 
+## 0.27.0 - 2026-12-12
+
+**Highlights:** Oracle now uses GPT-6.3 Astra by default for API runs and accounts for cache reads and writes in cost estimates. Browser runs still default to GPT-6 Pro.
+
 - OpenAI: default API runs and `latest` to GPT-6.3 Astra, account for cached input, and verify the exact ChatGPT Work model. GPT-6 Pro remains the browser default; use GPT-6.2 Astra for API Pro mode.
+
 - Dependencies: refresh compatible provider, cookie, token accounting, browser-test, and development packages plus setup-node, retaining Node 24, the Gemini API version, and the two-day release cooldown.
+
+[npm](https://www.npmjs.com/package/@steipete/oracle/v/0.27.0) · [Registry tarball](https://registry.npmjs.org/@steipete/oracle/-/oracle-0.27.0.tgz) · [Integrity metadata](https://registry.npmjs.org/@steipete%2foracle/0.27.0) · [CI proof](https://github.com/steipete/oracle/actions/runs/49031972889)
 
 ## 0.26.0 - 2026-12-09
 
