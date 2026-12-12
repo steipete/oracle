@@ -7,7 +7,7 @@ let countTokensGpt5Impl: TokenizerFn | undefined;
 let countTokensGpt5ProImpl: TokenizerFn | undefined;
 let countTokensAnthropicImpl: ((input: string) => number) | undefined;
 
-export const DEFAULT_MODEL: ModelName = "gpt-6.2-astra";
+export const DEFAULT_MODEL: ModelName = "gpt-6.3-astra";
 export const DEFAULT_CLAUDE_MODEL: ModelName = "claude-opus-5-5";
 export const DEFAULT_GEMINI_MODEL: ModelName = "gemini-4-carbon";
 export const PRO_MODELS = new Set<ProModelName>([
@@ -47,7 +47,12 @@ const countTokensAnthropic: TokenizerFn = (input: unknown): number => {
 // supported limit at the base-rate boundary until cost estimation supports tiers.
 const GPT_5_6_BASE_RATE_INPUT_LIMIT = 272_000;
 
-function openAiReasoningModel(model: ModelName, input: number, output: number): ModelConfig {
+function openAiReasoningModel(
+  model: ModelName,
+  input: number,
+  output: number,
+  cache?: { read: number; write: number },
+): ModelConfig {
   return {
     model,
     provider: "openai",
@@ -55,7 +60,14 @@ function openAiReasoningModel(model: ModelName, input: number, output: number): 
     // Stay within the short-context price tier. Provider maximum input is 922K.
     inputLimit: 272_000,
     maxOutputTokens: 128_000,
-    pricing: { inputPerToken: input / 1_000_000, outputPerToken: output / 1_000_000 },
+    pricing: {
+      inputPerToken: input / 1_000_000,
+      outputPerToken: output / 1_000_000,
+      ...(cache && {
+        cachedInputPerToken: cache.read / 1_000_000,
+        cacheWritePerToken: cache.write / 1_000_000,
+      }),
+    },
     reasoning: { effort: "medium" },
     searchToolType: "web_search",
   };
@@ -96,6 +108,7 @@ function geminiModel(model: ModelName, input: number, output: number): ModelConf
 const geminiFlashRate = Date.now() < Date.UTC(2027, 0, 1) ? 0.75 : 1.5;
 
 export const MODEL_CONFIGS: Record<KnownModelName, ModelConfig> = {
+  "gpt-6.3-astra": openAiReasoningModel("gpt-6.3-astra", 8, 40, { read: 0.4, write: 10 }),
   "gpt-6.2-astra": openAiReasoningModel("gpt-6.2-astra", 8, 40),
   "gpt-6.2-sol": openAiReasoningModel("gpt-6.2-sol", 2, 10),
   "gpt-6.1-sol": openAiReasoningModel("gpt-6.1-sol", 2, 10),

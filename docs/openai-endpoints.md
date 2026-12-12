@@ -1,6 +1,6 @@
 # OpenAI-Compatible Endpoints
 
-The default OpenAI model is `gpt-6.2-astra`. Use `gpt-6.2-sol` for lower-cost work, or `--reasoning-mode pro` for additional reasoning. GPT-6 rejects `--reasoning-effort none`. The [current catalog](models.md) lists verified public IDs, input budgets, output limits, and deprecations.
+The default OpenAI model is `gpt-6.3-astra`. Use `gpt-6.2-sol` for lower-cost work, or `--model gpt-6.2-astra --reasoning-mode pro` for Pro. GPT-6 rejects `--reasoning-effort none`. The [current catalog](models.md) lists verified public IDs, input budgets, output limits, and deprecations.
 
 Oracle uses the official OpenAI Node.js SDK, which allows it to connect to any API that adheres to the OpenAI API specification. This includes:
 
@@ -101,19 +101,20 @@ which cannot represent Responses API reasoning mode.
 Do not pass `--model gpt-5.6-pro` or `--model gpt-5.6-sol-pro`; Oracle rejects
 those fake slugs and points to `--reasoning-mode pro`.
 
-## GPT-6.2 Astra API
+## GPT-6.3 Astra API
 
-Use the exact API model ID and choose reasoning mode separately:
+Use `--reasoning-effort max` for the highest effort on the default model. For Pro, pin the previous version:
 
 ```bash
+oracle --engine api --model gpt-6.3-astra --reasoning-effort max -p "Review this architecture"
 oracle --engine api --model gpt-6.2-astra --reasoning-mode pro --reasoning-effort max -p "Review this architecture"
 ```
 
 Oracle supports Astra's `low`, `medium`, `high`, `xhigh`, and `max` efforts and
-rejects `none` before inference. The default effort is `medium`; Pro is enabled
-only with `--reasoning-mode pro` and retains the long-running behavior above.
-This is Oracle's default model. Browser selection requires the exact
-`GPT-6.2 Astra` label. The older explicit `gpt-6-astra` remains available with
+rejects `none` before inference. The default effort is `medium`. GPT-6.3 Astra
+does not support Pro mode or the Ultrafast service tier. Browser selection
+requires the exact `GPT-6.3 Astra` label and rejects Pro and Heavy.
+The older explicit `gpt-6-astra` remains available with
 its `xhigh` default and legacy `GPT-6` radio matching. `gpt-6-pro` selects that
 older browser model with verified Pro effort; API calls use an exact model ID
 and the reasoning mode above.
@@ -123,11 +124,13 @@ these strategies, including saved MCP browser configuration.
 
 The default input budget is a conservative 272,000 tokens at the base-rate
 boundary, not the model's maximum capacity. Standard text estimates use $8 per
-million input tokens and $40 per million output tokens. Cache writes, tool fees,
-Pro execution, and inputs above the base-rate boundary can change actual billing;
+million ordinary input tokens and $40 per million output tokens. For GPT-6.3 Astra,
+Oracle prices reported cache reads at $0.40 and default 30-minute writes at $10
+per million tokens instead of charging the ordinary input rate. Extended cache
+retention, tool fees, Pro execution, and inputs above the base-rate boundary can change actual billing;
 Oracle's basic estimate does not model those adjustments.
 
-References: [Astra model](https://developers.openai.com/api/docs/models/gpt-6.2-astra),
+References: [Astra model](https://developers.openai.com/api/docs/models/gpt-6.3-astra),
 [migration guidance](https://developers.openai.com/api/docs/guides/latest-model),
 and [API pricing](https://developers.openai.com/api/docs/pricing).
 

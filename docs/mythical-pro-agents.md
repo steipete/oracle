@@ -11,7 +11,7 @@ See the [current catalog](models.md) for verified IDs, prices, limits, and retir
 
 | Model                     | Engine              | ID                                       | Role                           |
 | ------------------------- | ------------------- | ---------------------------------------- | ------------------------------ |
-| GPT-6.2 Astra             | API or ChatGPT Work | `gpt-6.2-astra` (default)                | Demanding review and reasoning |
+| GPT-6.3 Astra             | API or ChatGPT Work | `gpt-6.3-astra` (default)                | Demanding review and reasoning |
 | GPT-6.2 Sol               | API or ChatGPT Work | `gpt-6.2-sol`                            | Everyday work at lower cost    |
 | Gemini 4 Carbon           | API                 | `gemini-4-carbon`                        | Complex reasoning              |
 | Gemini 4 Neon / Hydrogen  | API                 | `gemini-4-neon` / `gemini-4-hydrogen`    | Faster Gemini work             |
@@ -24,12 +24,12 @@ Plus any **OpenRouter** id — e.g. `minimax/minimax-m2`, `openai/gpt-4o-mini`, 
 
 ## When to reach for which
 
-### GPT-6.2 Astra (default)
+### GPT-6.3 Astra (default)
 
-Choose Astra for demanding architecture reviews and complex bugs. API reasoning effort defaults to medium; increase it deliberately or use `--reasoning-mode pro` when the extra work is justified. Browser availability depends on the active Chat/Work surface.
+Choose Astra for demanding architecture reviews and complex bugs. API reasoning effort defaults to medium; increase it with `--reasoning-effort max`. For Pro, use `--model gpt-6.2-astra --reasoning-mode pro` in API mode. Browser availability depends on the active Chat/Work surface.
 
 ```bash
-oracle --engine browser --model gpt-6.2-astra \
+oracle --engine browser --model gpt-6.3-astra \
   -p "Plan the auth migration end-to-end" \
   --file "src/auth/**" --file "docs/auth.md"
 ```
@@ -59,7 +59,7 @@ When the answer matters, ask three:
 
 ```bash
 oracle -p "Will this migration corrupt user data under concurrent writes?" \
-  --models gpt-6.2-astra,gemini-4-carbon,claude-opus-5-5 \
+  --models gpt-6.3-astra,gemini-4-carbon,claude-opus-5-5 \
   --file "migrations/0042_user_schema.sql" \
   --file "src/db/**"
 ```
@@ -71,7 +71,7 @@ Oracle aggregates per-model cost in the run summary. See [Multi-model](multimode
 Browser mode can flip ChatGPT into Deep Research mode for cited reports:
 
 ```bash
-oracle --engine browser --model gpt-6.2-astra \
+oracle --engine browser --model gpt-6.3-astra \
   --browser-research deep \
   -p "Survey approaches for embedded vector search in a Rust app, with citations"
 ```
@@ -91,7 +91,7 @@ Pro / Thinking models in browser mode accept a `--browser-thinking-time` knob:
 | `heavy`      | Matching Heavy row; otherwise keep the current tier |
 
 ```bash
-oracle --engine browser --model gpt-6.2-astra \
+oracle --engine browser --model gpt-6.3-astra \
   --browser-thinking-time extended \
   -p "Refactor this hot path" --file "src/render/**"
 ```

@@ -414,6 +414,51 @@ describe("summarizeModelRunsForConsult", () => {
     });
   });
 
+  test.each(["current", "ignore"] as const)(
+    "keeps saved and per-call effort for the active picker with %s",
+    (modelStrategy) => {
+      const request = {
+        userConfig: { browser: { thinkingTime: "heavy" as const, modelStrategy } },
+        env: {},
+        runModel: "gpt-6.3-astra" as const,
+        inputModel: "latest",
+      };
+      expect(buildConsultBrowserConfig(request).thinkingTime).toBe("heavy");
+      expect(
+        buildConsultBrowserConfig({ ...request, browserThinkingTime: "pro" }).thinkingTime,
+      ).toBe("pro");
+      expect(() =>
+        buildConsultBrowserConfig({ ...request, browserModelStrategy: "strict" }),
+      ).toThrow(/GPT-6\.3 Astra does not support/);
+    },
+  );
+
+  test("validates the resolved picker label for custom models", () => {
+    const request = {
+      userConfig: {},
+      env: {},
+      runModel: "custom",
+      browserThinkingTime: "heavy" as const,
+    };
+    expect(() =>
+      buildConsultBrowserConfig({ ...request, browserModelLabel: "GPT-6.3 Astra" }),
+    ).toThrow(/GPT-6\.3 Astra does not support heavy/);
+    expect(buildConsultBrowserConfig({ ...request, browserModelLabel: "GPT-6" })).toMatchObject({
+      desiredModel: "GPT-6",
+      thinkingTime: "heavy",
+    });
+  });
+
+  test.each(["pro", "heavy"] as const)("rejects saved %s on GPT-6.3 Astra", (thinkingTime) => {
+    expect(() =>
+      buildConsultBrowserConfig({
+        userConfig: { browser: { thinkingTime } },
+        env: {},
+        runModel: "gpt-6.3-astra",
+      }),
+    ).toThrow(/GPT-6\.3 Astra does not support/);
+  });
+
   test("supports gpt-6-pro through MCP browser consult config", () => {
     const config = buildConsultBrowserConfig({
       userConfig: {},

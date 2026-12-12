@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- OpenAI: default API runs and `latest` to GPT-6.3 Astra, account for cached input, and verify the exact ChatGPT Work model. GPT-6 Pro remains the browser default; use GPT-6.2 Astra for API Pro mode.
 - Dependencies: refresh compatible provider, cookie, token accounting, browser-test, and development packages plus setup-node, retaining Node 24, the Gemini API version, and the two-day release cooldown.
 
 ## 0.26.0 - 2026-12-09

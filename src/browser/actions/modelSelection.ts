@@ -334,7 +334,7 @@ function buildModelSelectionExpression(
     const hasToken = (value, token) => normalizeText(value).split(' ').includes(token);
     // Normalize every candidate token to keep fuzzy matching deterministic.
     const normalizedTarget = normalizeText(PRIMARY_LABEL);
-    const targetIsNamedGpt6 = /^gpt 6(?: [12])? (?:astra|sol|terra|luna)$/.test(normalizedTarget);
+    const targetIsNamedGpt6 = /^gpt 6(?: [123])? (?:astra|sol|terra|luna)$/.test(normalizedTarget);
     const namedGpt6Identity = (value) => normalizeText(value)
       .replace(/^(?:chatgpt |gpt )/, '')
       .replace(/ (?:extra high|light|standard|medium|extended|high|heavy|max|pro)$/, '');

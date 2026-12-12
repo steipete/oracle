@@ -1,5 +1,6 @@
 import type { ChromeClient, BrowserLogger } from "../types.js";
 import type { ThinkingTimeLevel } from "../../oracle/types.js";
+import { assertSupportedThinkingLevel } from "../../oracle/thinkingTime.js";
 import type {
   BrowserThinkingSelectionEvidence,
   BrowserThinkingSelectionStatus,
@@ -127,6 +128,7 @@ export async function ensureThinkingTime(
   logger: BrowserLogger,
   desiredModel?: string | null,
 ): Promise<BrowserThinkingSelectionEvidence> {
+  assertSupportedThinkingLevel(desiredModel, level);
   const result = await evaluateThinkingTimeSelection(Runtime, level, desiredModel);
   const capitalizedLevel = level.charAt(0).toUpperCase() + level.slice(1);
   const targetModelKind = inferThinkingTargetModelKind(desiredModel);
@@ -245,6 +247,7 @@ export async function ensureThinkingTimeIfAvailable(
   logger: BrowserLogger,
   desiredModel?: string | null,
 ): Promise<boolean> {
+  assertSupportedThinkingLevel(desiredModel, level);
   try {
     const result = await evaluateThinkingTimeSelection(Runtime, level, desiredModel);
     const capitalizedLevel = level.charAt(0).toUpperCase() + level.slice(1);

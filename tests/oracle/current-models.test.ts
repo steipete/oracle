@@ -14,6 +14,7 @@ import { buildRequestBody } from "../../src/oracle/request.js";
 import { normalizeThinkingTimeLevel } from "../../src/oracle/thinkingTime.js";
 
 const currentModels = [
+  "gpt-6.3-astra",
   "gpt-6.2-astra",
   "gpt-6.2-sol",
   "gpt-6.1-sol",
@@ -38,17 +39,26 @@ const currentModels = [
 describe("current public model catalog", () => {
   afterEach(() => vi.unstubAllGlobals());
   it("uses current defaults and public display-name aliases", () => {
-    expect(DEFAULT_MODEL).toBe("gpt-6.2-astra");
+    expect(DEFAULT_MODEL).toBe("gpt-6.3-astra");
     expect(resolveApiModel("latest")).toBe(DEFAULT_MODEL);
     expect(resolveApiModel("claude")).toBe(DEFAULT_CLAUDE_MODEL);
     expect(resolveApiModel("gemini")).toBe(DEFAULT_GEMINI_MODEL);
     expect(resolveApiModel("Claude Sonnet 5.5")).toBe("claude-sonnet-5-5");
     expect(resolveApiModel("GPT-6.2 Sol")).toBe("gpt-6.2-sol");
-    expect(inferModelFromLabel("GPT-6.2 Astra")).toBe(DEFAULT_MODEL);
+    expect(resolveApiModel("GPT-6.3 Astra")).toBe(DEFAULT_MODEL);
+    expect(inferModelFromLabel("GPT-6.3 Astra")).toBe(DEFAULT_MODEL);
+    expect(inferModelFromLabel("GPT-6.2 Astra")).toBe("gpt-6.2-astra");
     expect(resolveApiModel("haiku")).toBe("claude-haiku-5-5");
     expect(resolveApiModel("opus")).toBe("claude-opus-5-5");
     expect(normalizeThinkingTimeLevel("max")).toBe("max");
   });
+  it.each(["GPT-6.3 Astra Pro", "gpt-6.3-astra-heavy", "gpt-6.3-astra-ultrafast"])(
+    "rejects unsupported variant %s instead of falling back",
+    (label) => {
+      expect(() => resolveApiModel(label)).toThrow("GPT-6.3 Astra does not support");
+      expect(() => inferModelFromLabel(label)).toThrow("GPT-6.3 Astra does not support");
+    },
+  );
   it.each(currentModels)("resolves %s locally and preserves the on-wire ID", async (model) => {
     const fetcher = vi.fn(() => {
       throw new Error("Unexpected catalog call");
@@ -75,6 +85,17 @@ describe("current public model catalog", () => {
     expect(MODEL_CONFIGS["gpt-5.6"].apiModel).toBe("gpt-5.6-sol");
   });
   it("keeps budgets within supported price tiers and records retirement", () => {
+    expect(MODEL_CONFIGS["gpt-6.3-astra"]).toMatchObject({
+      inputLimit: 272_000,
+      maxOutputTokens: 128_000,
+      reasoning: { effort: "medium" },
+      pricing: {
+        inputPerToken: 8e-6,
+        cachedInputPerToken: 0.4 / 1_000_000,
+        cacheWritePerToken: 10e-6,
+        outputPerToken: 40e-6,
+      },
+    });
     expect(MODEL_CONFIGS["gpt-6.2-astra"].pricing).toEqual({
       inputPerToken: 8e-6,
       outputPerToken: 40e-6,

@@ -273,7 +273,7 @@ describe("resolveApiModel", () => {
   test("maps the documented GPT-6 aliases to the gpt-6-astra API model", () => {
     expect(resolveApiModel("gpt-6")).toBe("gpt-6-astra");
     expect(resolveApiModel("gpt-6-astra")).toBe("gpt-6-astra");
-    expect(resolveApiModel("latest")).toBe("gpt-6.2-astra");
+    expect(resolveApiModel("latest")).toBe("gpt-6.3-astra");
     expect(resolveApiModel("GPT-6 Astra")).toBe("gpt-6-astra");
   });
 
@@ -343,8 +343,8 @@ describe("inferModelFromLabel", () => {
     expect(inferModelFromLabel("gpt-6")).toBe("gpt-6-astra");
     expect(inferModelFromLabel("gpt-6-astra")).toBe("gpt-6-astra");
     expect(inferModelFromLabel("GPT-6 Astra")).toBe("gpt-6-astra");
-    expect(inferModelFromLabel("latest")).toBe("gpt-6.2-astra");
-    expect(inferModelFromLabel("Latest")).toBe("gpt-6.2-astra");
+    expect(inferModelFromLabel("latest")).toBe("gpt-6.3-astra");
+    expect(inferModelFromLabel("Latest")).toBe("gpt-6.3-astra");
     expect(inferModelFromLabel("gpt-6-pro")).toBe("gpt-6-pro");
     expect(inferModelFromLabel("GPT-6 Pro")).toBe("gpt-6-pro");
   });
@@ -361,8 +361,8 @@ describe("inferModelFromLabel", () => {
     expect(inferModelFromLabel("5.5 FAST")).toBe("gpt-5.5-instant");
     expect(inferModelFromLabel("GPT-5.5 Pro")).toBe("gpt-5.5-pro");
     expect(inferModelFromLabel("Pro Extended")).toBe("gpt-6.2-astra");
-    // A versionless model alias follows the current default.
     expect(inferModelFromLabel("Pro")).toBe("gpt-6.2-astra");
+    expect(resolveApiModel("Pro")).toBe("gpt-6.2-astra");
     expect(inferModelFromLabel("Thinking Heavy")).toBe("gpt-5.5");
   });
 
@@ -413,7 +413,7 @@ describe("inferModelFromLabel", () => {
   });
 
   test("falls back to the default when label empty and to gpt-5.2 for other ambiguous strings", () => {
-    expect(inferModelFromLabel("")).toBe("gpt-6.2-astra");
+    expect(inferModelFromLabel("")).toBe("gpt-6.3-astra");
     expect(inferModelFromLabel("something else")).toBe("gpt-5.2");
   });
 });
