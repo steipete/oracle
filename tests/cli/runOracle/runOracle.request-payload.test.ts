@@ -212,7 +212,7 @@ describe("runOracle request payload", () => {
           log: () => {},
         },
       ),
-    ).rejects.toThrow("Use --model gpt-6.2-astra --reasoning-effort max");
+    ).rejects.toThrow("Use --model gpt-6.3-astra --reasoning-effort max");
     expect(client.lastRequest).toBeNull();
   });
   test("rejects reasoning effort none for GPT-6 Astra", async () => {

@@ -1,9 +1,10 @@
 # Current model catalog
 
-Verified against the providers' official catalogs and documentation on December 5, 2026. Oracle API mode defaults to **GPT-6.2 Astra** (`gpt-6.2-astra`) for demanding reviews. The API aliases `claude` and `gemini` select **Claude Opus 5.5** and **Gemini 4 Carbon**. Explicit IDs keep their selected version; unknown provider IDs pass through.
+Oracle API mode and `latest` default to **GPT-6.3 Astra** (`gpt-6.3-astra`), verified against OpenAI's documentation and live catalog on December 12, 2026. The API aliases `claude` and `gemini` select **Claude Opus 5.5** and **Gemini 4 Carbon**. Explicit IDs keep their selected version; unknown provider IDs pass through.
 
 | API model                              | Oracle input budget | Maximum output |                          USD / million input / output tokens |
 | -------------------------------------- | ------------------: | -------------: | -----------------------------------------------------------: |
+| `gpt-6.3-astra`                        |             272,000 |        128,000 |                                                       8 / 40 |
 | `gpt-6.2-astra`                        |             272,000 |        128,000 |                                                       8 / 40 |
 | `gpt-6.2-sol`                          |             272,000 |        128,000 |                                                       2 / 10 |
 | `gpt-6-astra`                          |             272,000 |        128,000 |                                                      10 / 50 |
@@ -23,9 +24,9 @@ Verified against the providers' official catalogs and documentation on December 
 | `gemini-3.8-flash`, `gemini-3.6-flash` |           1,048,576 |         65,536 | 0.75 / 3.75 through December 31, 2026; 1.50 / 7.50 afterward |
 | `gemini-3.5-flash-lite`                |           1,048,576 |         65,536 |                                                  0.30 / 2.50 |
 
-The current GPT models have a 1,050,000-token context and 922,000-token maximum input. Oracle deliberately stays at the 272K base-price boundary: longer prompts double input rates and multiply output rates by 1.5. Claude Haiku 5.5 supports 1M input, but above 100K the whole request costs $0.50 / $2.50; Oracle's budget stays below that boundary. Gemini 4 shares a 1,048,576-token window between input and output; Oracle reserves the synchronous output limit. Long-decode output is not implemented. `--max-input` can override budgets, so estimates are not quotes for higher tiers. Caching, search, and other tool charges are not included.
+The current GPT models have a 1,050,000-token context and 922,000-token maximum input. Oracle deliberately stays at the 272K base-price boundary: longer prompts double input rates and multiply output rates by 1.5. Claude Haiku 5.5 supports 1M input, but above 100K the whole request costs $0.50 / $2.50; Oracle's budget stays below that boundary. Gemini 4 shares a 1,048,576-token window between input and output; Oracle reserves the synchronous output limit. Long-decode output is not implemented. `--max-input` can override budgets, so estimates are not quotes for higher tiers. Live estimates include reported GPT-6.3 Astra cache hits at $0.40 per million tokens, but not search or other tool charges.
 
-GPT-6 models support `--reasoning-effort low|medium|high|xhigh|max` and `--reasoning-mode standard|pro`. `none` is rejected before dispatch. New GPT catalog entries use `medium`; the existing GPT-6 Astra entry retains its `xhigh` preference. Claude 5 uses adaptive thinking and supports the same effort range, but no OpenAI reasoning mode. Fable and Sonnet default to `high`; Opus and Haiku default to `medium`. Gemini uses its provider-default thinking settings.
+GPT-6 models support `--reasoning-effort low|medium|high|xhigh|max`. `none` is rejected before dispatch. GPT-6.3 Astra uses standard reasoning only; for Pro use `--model gpt-6.2-astra --reasoning-mode pro`. New GPT catalog entries use `medium`; the existing GPT-6 Astra entry retains its `xhigh` preference. Claude 5 uses adaptive thinking and supports the same effort range, but no OpenAI reasoning mode. Fable and Sonnet default to `high`; Opus and Haiku default to `medium`. Gemini uses its provider-default thinking settings.
 
 ## Compatibility and retirement
 
@@ -39,7 +40,7 @@ Older served IDs remain available. `claude-4.6-sonnet` still selects `claude-son
 
 ## Browser model evidence
 
-ChatGPT Work exposes GPT-6.2 Astra/Sol, GPT-6.1 Sol/Terra, and GPT-6 Luna. Oracle matches their full public names, verifies the version and family independently from effort, and never accepts another family as a substitute. On a Chat surface that lacks the requested Work model, switch to Work yourself or use API mode. `--browser-model-strategy strict` also rejects missing label evidence. The existing GPT-6 and legacy picker fixtures remain supported.
+Oracle recognizes GPT-6.3 Astra, GPT-6.2 Astra/Sol, GPT-6.1 Sol/Terra, and GPT-6 Luna in ChatGPT Work. Oracle matches their full public names, verifies the version and family independently from effort, and never accepts another family as a substitute. On a Chat surface that lacks the requested Work model, switch to Work yourself or use API mode. `--browser-model-strategy strict` also rejects missing label evidence. The existing GPT-6 and legacy picker fixtures remain supported.
 
 `--browser-thinking-time max` selects the public Max tier. Max and Pro requests require confirmed effort evidence. Ultra is a distinct multi-agent feature and has no Oracle alias.
 

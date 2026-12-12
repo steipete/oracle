@@ -43,6 +43,6 @@ describe("Astra API model resolution", () => {
     expect(request.model).toBe("gpt-6-astra");
     expect(request.reasoning).toEqual({ effort: "xhigh" });
     expect(request.tools).toEqual([{ type: "web_search" }]);
-    expect(DEFAULT_MODEL).toBe("gpt-6.2-astra");
+    expect(DEFAULT_MODEL).toBe("gpt-6.3-astra");
   });
 });

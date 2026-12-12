@@ -14,7 +14,7 @@ import type {
   RunOracleResult,
   ModelName,
 } from "./types.js";
-import { DEFAULT_SYSTEM_PROMPT, TOKENIZER_OPTIONS } from "./config.js";
+import { DEFAULT_MODEL, DEFAULT_SYSTEM_PROMPT, TOKENIZER_OPTIONS } from "./config.js";
 import { readFiles } from "./files.js";
 import { buildPrompt, buildRequestBody } from "./request.js";
 import { estimateRequestTokens } from "./tokenEstimate.js";
@@ -73,6 +73,10 @@ type ReasoningCapabilities = {
 // capability separate from GPT_5_6_API_MODELS so adding a model cannot
 // accidentally inherit a family's exact option set.
 const MODEL_REASONING_CAPABILITIES: ReadonlyMap<string, ReasoningCapabilities> = new Map([
+  [
+    "gpt-6.3-astra",
+    { efforts: new Set(["low", "medium", "high", "xhigh", "max"]), modes: new Set(["standard"]) },
+  ],
   ...[
     "gpt-6.2-astra",
     "gpt-6.2-sol",
@@ -172,7 +176,7 @@ function validateReasoningOptions(
       : `Reasoning effort "${reasoningEffort}"`;
     const guidance = reasoningMode
       ? `Use --model gpt-6.2-astra --reasoning-mode ${reasoningMode}.`
-      : `Use --model gpt-6.2-astra --reasoning-effort ${reasoningEffort}.`;
+      : `Use --model ${DEFAULT_MODEL} --reasoning-effort ${reasoningEffort}.`;
     throw new PromptValidationError(`${option} is unavailable for ${options.model}. ${guidance}`, {
       model: options.model,
       reasoningEffort,
@@ -187,7 +191,7 @@ function validateReasoningOptions(
   }
   if (reasoningMode && capabilities && !capabilities.modes.has(reasoningMode)) {
     throw new PromptValidationError(
-      `Reasoning mode "${reasoningMode}" is not supported for ${options.model}. Expected standard or pro.`,
+      `Reasoning mode "${reasoningMode}" is not supported for ${options.model}.`,
       { model: options.model, reasoningEffort, reasoningMode },
     );
   }
@@ -793,11 +797,23 @@ export async function runOracle(
   const outputTokens = (usage.output_tokens ?? 0) + (reasoningOutsideOutput ? reasoningTokens : 0);
   const totalTokens = usage.total_tokens ?? inputTokens + outputTokens;
   const pricing = modelConfig.pricing ?? undefined;
+  const cachedInputTokens = Math.min(
+    inputTokens,
+    Math.max(0, usage.input_tokens_details?.cached_tokens ?? 0),
+  );
   const cost = pricing
     ? estimateUsdCost({
-        usage: { inputTokens, outputTokens, reasoningTokens, totalTokens },
+        usage: {
+          inputTokens,
+          uncachedInputTokens: inputTokens - cachedInputTokens,
+          cachedInputTokens,
+          outputTokens,
+          reasoningTokens,
+          totalTokens,
+        },
         pricing: {
           inputUsdPerToken: pricing.inputPerToken,
+          cachedInputUsdPerToken: pricing.cachedInputPerToken,
           outputUsdPerToken: pricing.outputPerToken,
         },
       })?.totalUsd

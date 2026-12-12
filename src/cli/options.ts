@@ -241,6 +241,11 @@ function resolveCurrentModelAlias(normalized: string): ModelName | undefined {
   if (aliases[normalized]) return aliases[normalized];
   // Public display labels only; explicit unknown provider IDs must pass through.
   const slug = normalized.replace(/\s+/g, "-");
+  if (/^gpt-6\.3-astra-(?:pro|heavy|ultrafast)$/.test(slug)) {
+    throw new InvalidArgumentError(
+      "GPT-6.3 Astra does not support Pro, Heavy, or Ultrafast. Use gpt-6.3-astra.",
+    );
+  }
   if (Object.hasOwn(MODEL_CONFIGS, slug)) return slug;
   const claudeLabel = slug.match(/^claude-(fable|opus|sonnet|haiku)-(\d+)\.(\d+)$/);
   if (claudeLabel) {
@@ -249,6 +254,8 @@ function resolveCurrentModelAlias(normalized: string): ModelName | undefined {
   }
   return undefined;
 }
+
+const PRO_LABEL_FALLBACK: ModelName = "gpt-6.2-astra";
 
 export function resolveApiModel(modelValue: string): ModelName {
   const normalized = normalizeModelOption(modelValue).toLowerCase();
@@ -345,7 +352,7 @@ export function resolveApiModel(modelValue: string): ModelName {
     return "gemini-3-pro";
   }
   if (normalized.includes("pro")) {
-    return DEFAULT_MODEL;
+    return PRO_LABEL_FALLBACK;
   }
   // Passthrough for custom/OpenRouter model IDs.
   return normalized as ModelName;
@@ -490,7 +497,7 @@ export function inferModelFromLabel(modelValue: string): ModelName {
     return "gpt-5.1-pro";
   }
   if (normalized.includes("pro")) {
-    return DEFAULT_MODEL;
+    return PRO_LABEL_FALLBACK;
   }
   if (normalized.includes("5.1") || normalized.includes("5_1")) {
     return "gpt-5.1";

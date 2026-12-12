@@ -3,6 +3,7 @@ import { runOracle } from "@src/oracle.ts";
 import { MockClient, MockStream, buildResponse } from "./helpers.ts";
 
 const models = [
+  "gpt-6.3-astra",
   "gpt-6.2-astra",
   "gpt-6.2-sol",
   "gpt-6.1-sol",
@@ -45,6 +46,36 @@ describe("current model reasoning validation", () => {
       ).rejects.toThrow(message);
     }
     expect(factory).not.toHaveBeenCalled();
+  });
+  test("rejects Astra 6.3 Pro before creating a client", async () => {
+    const clientFactory = vi.fn();
+    await expect(
+      runOracle(
+        { model: "gpt-6.3-astra", prompt: "Synthetic invalid mode", reasoningMode: "pro" },
+        { apiKey: "synthetic", clientFactory, log: () => {} },
+      ),
+    ).rejects.toThrow('Reasoning mode "pro" is not supported for gpt-6.3-astra');
+    expect(clientFactory).not.toHaveBeenCalled();
+  });
+  test("prices cached Astra 6.3 input once and preserves total usage", async () => {
+    const response = buildResponse();
+    Object.assign(response.usage, { input_tokens_details: { cached_tokens: 8 }, total_tokens: 15 });
+    const client = new MockClient(new MockStream([], response));
+    const result = await runOracle(
+      {
+        model: "gpt-6.3-astra",
+        prompt: "Synthetic standard mode",
+        reasoningMode: "standard",
+        background: false,
+      },
+      { apiKey: "synthetic", client, log: () => {} },
+    );
+    expect(client.lastRequest?.reasoning).toEqual({ mode: "standard", effort: "medium" });
+    expect(result.mode).toBe("live");
+    if (result.mode === "live") {
+      expect(result.usage.inputTokens).toBe(10);
+      expect(result.usage.cost).toBeCloseTo((2 * 8 + 8 * 0.4 + 5 * 40) / 1_000_000, 10);
+    }
   });
   test("keeps OpenAI mode independent from effort and refuses it for Claude", async () => {
     const client = new MockClient(new MockStream([], buildResponse()));

@@ -1,6 +1,7 @@
 export type TokenizerFn = (input: unknown, options?: Record<string, unknown>) => number;
 
 export type KnownModelName =
+  | "gpt-6.3-astra"
   | "gpt-6.2-astra"
   | "gpt-6.2-sol"
   | "gpt-6.1-sol"
@@ -103,6 +104,7 @@ export interface ModelConfig {
   retirementDate?: string;
   pricing?: {
     inputPerToken: number;
+    cachedInputPerToken?: number;
     outputPerToken: number;
   } | null;
   reasoning: { effort: ReasoningEffort } | null;
@@ -377,6 +379,7 @@ export interface OracleResponse {
   incomplete_details?: { reason?: string };
   usage?: {
     input_tokens?: number;
+    input_tokens_details?: { cached_tokens?: number };
     output_tokens?: number;
     reasoning_tokens?: number;
     output_tokens_details?: { reasoning_tokens?: number };

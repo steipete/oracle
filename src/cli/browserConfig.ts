@@ -3,7 +3,10 @@ import path from "node:path";
 import chalk from "chalk";
 import type { BrowserSessionConfig } from "../sessionStore.js";
 import type { ModelName, ThinkingTimeLevel } from "../oracle/types.js";
-import { normalizeThinkingTimeLevel } from "../oracle/thinkingTime.js";
+import {
+  assertSupportedThinkingLevel,
+  normalizeThinkingTimeLevel,
+} from "../oracle/thinkingTime.js";
 import { CHATGPT_URL, DEFAULT_MODEL_STRATEGY, DEFAULT_MODEL_TARGET } from "../browser/constants.js";
 import { normalizeChatgptUrl } from "../browser/utils.js";
 import { parseDuration } from "../duration.js";
@@ -16,7 +19,7 @@ import type {
 } from "../browser/types.js";
 import type { CookieParam } from "../browser/types.js";
 import { getOracleHomeDir } from "../oracleHome.js";
-import { MODEL_CONFIGS } from "../oracle/config.js";
+import { DEFAULT_MODEL, MODEL_CONFIGS } from "../oracle/config.js";
 
 export const DEFAULT_BROWSER_MODEL: ModelName = "gpt-6-pro";
 
@@ -36,6 +39,7 @@ const CURRENT_CHATGPT_PRO_ALIASES = new Set([
 // Ordered array: most specific models first to ensure correct selection.
 // The browser label is passed to the model picker which fuzzy-matches against ChatGPT's UI.
 const BROWSER_MODEL_LABELS: [ModelName, string][] = [
+  ["gpt-6.3-astra", "GPT-6.3 Astra"],
   ["gpt-6.2-astra", "GPT-6.2 Astra"],
   ["gpt-6.2-sol", "GPT-6.2 Sol"],
   ["gpt-6.1-sol", "GPT-6.1 Sol"],
@@ -122,7 +126,7 @@ export interface BrowserFlagOptions {
 
 export function normalizeChatGptModelForBrowser(model: ModelName): ModelName {
   const normalized = model.toLowerCase() as ModelName;
-  if (normalized === "latest") return "gpt-6.2-astra";
+  if (normalized === "latest") return DEFAULT_MODEL;
   // Browser-only alias: gpt-6-pro keeps its name so the Pro tier default survives (label "GPT-6").
   if (isGpt6ProAlias(normalized)) {
     return "gpt-6-pro" as ModelName;
@@ -240,6 +244,7 @@ export async function buildBrowserConfig(
       requestedModel: options.browserRequestedModel,
       modelStrategy,
     });
+  assertSupportedThinkingLevel(normalizeChatGptModelForBrowser(options.model), thinkingTime);
   assertBrowserModelAvailable(options.model, modelStrategy);
   const cookieNames = parseCookieNames(
     options.browserCookieNames ?? process.env.ORACLE_BROWSER_COOKIE_NAMES,
@@ -484,7 +489,7 @@ export function resolveBrowserModelLabel(input: string | undefined, model: Model
   const normalizedInput = trimmed.toLowerCase();
   if (
     normalizedInput === model.toLowerCase() ||
-    (normalizedInput === "latest" && model === "gpt-6.2-astra") ||
+    (normalizedInput === "latest" && model === DEFAULT_MODEL) ||
     (isGpt6Alias(normalizedInput) && (model === "gpt-6-astra" || model === "gpt-6-pro")) ||
     (isGpt6ProAlias(normalizedInput) && model === "gpt-6-pro")
   ) {

@@ -11,6 +11,7 @@ import chalk from "chalk";
 import type { SessionMetadata, SessionMode, BrowserSessionConfig } from "../src/sessionStore.js";
 import { sessionStore, pruneOldSessions } from "../src/sessionStore.js";
 import { DEFAULT_MODEL, MODEL_CONFIGS } from "../src/oracle/config.js";
+import { assertSupportedThinkingLevel } from "../src/oracle/thinkingTime.js";
 import { isKnownModel, resolveOverriddenApiModel } from "../src/oracle/modelResolver.js";
 import type {
   ApiProviderMode,
@@ -460,7 +461,7 @@ program
   .addOption(
     new Option(
       "--models <models>",
-      'Comma-separated API model list to query in parallel (e.g., "gpt-6.2-astra,gemini-4-carbon").',
+      'Comma-separated API model list to query in parallel (e.g., "gpt-6.3-astra,gemini-4-carbon").',
     )
       .argParser(collectModelList)
       .default([]),
@@ -474,7 +475,7 @@ program
   .addOption(
     new Option(
       "--reasoning-mode <mode>",
-      'Responses API reasoning execution mode for GPT-6 and GPT-5.6 models ("standard" or "pro").',
+      'Responses API reasoning mode ("standard" or "pro"). GPT-6.3 Astra supports standard only.',
     ).choices(["standard", "pro"]),
   )
   .addOption(
@@ -2260,6 +2261,12 @@ async function runRootCommand(options: CliOptions): Promise<void> {
     }
   }
   const activeModel = resolvedOptions.model;
+  for (const model of normalizedMultiModels.length ? normalizedMultiModels : [activeModel]) {
+    assertSupportedThinkingLevel(model, resolvedOptions.reasoningMode);
+  }
+  if (engine === "browser") {
+    assertSupportedThinkingLevel(activeModel, options.browserThinkingTime);
+  }
   if (options.writeArtifacts && engine !== "browser") {
     throw new Error("--write-artifacts requires --engine browser.");
   }

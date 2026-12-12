@@ -414,6 +414,16 @@ describe("summarizeModelRunsForConsult", () => {
     });
   });
 
+  test.each(["pro", "heavy"] as const)("rejects saved %s on GPT-6.3 Astra", (thinkingTime) => {
+    expect(() =>
+      buildConsultBrowserConfig({
+        userConfig: { browser: { thinkingTime } },
+        env: {},
+        runModel: "gpt-6.3-astra",
+      }),
+    ).toThrow(/GPT-6\.3 Astra does not support/);
+  });
+
   test("supports gpt-6-pro through MCP browser consult config", () => {
     const config = buildConsultBrowserConfig({
       userConfig: {},

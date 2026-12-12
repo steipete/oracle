@@ -28,6 +28,20 @@ export const THINKING_TIME_INPUT_VALUES = [
 
 export type ThinkingTimeInput = (typeof THINKING_TIME_INPUT_VALUES)[number];
 
+export function assertSupportedThinkingLevel(
+  model: string | null | undefined,
+  level?: string | null,
+): void {
+  if (
+    model?.trim().toLowerCase().replace(/\s+/g, "-") === "gpt-6.3-astra" &&
+    (level === "pro" || level === "heavy")
+  ) {
+    throw new Error(
+      `GPT-6.3 Astra does not support ${level}. Use standard or select a different model.`,
+    );
+  }
+}
+
 export function normalizeThinkingTimeLevel(
   value: string | null | undefined,
 ): ThinkingTimeLevel | null {

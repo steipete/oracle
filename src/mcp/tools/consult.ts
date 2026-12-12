@@ -39,7 +39,10 @@ import {
   resolveDefaultBrowserThinkingTime,
 } from "../../cli/browserConfig.js";
 import type { BrowserModelStrategy } from "../../browser/types.js";
-import { normalizeThinkingTimeLevel } from "../../oracle/thinkingTime.js";
+import {
+  assertSupportedThinkingLevel,
+  normalizeThinkingTimeLevel,
+} from "../../oracle/thinkingTime.js";
 import type { ThinkingTimeLevel } from "../../oracle/types.js";
 import { launchDetachedSession } from "../../cli/detachedSession.js";
 import { buildSessionLifecycle } from "../../cli/sessionLifecycle.js";
@@ -370,6 +373,12 @@ export function buildConsultBrowserConfig({
     requestedModel: inputModel,
     modelStrategy,
   });
+  const thinkingTime =
+    browserThinkingTime ??
+    (isGpt6ProAlias(inputModel) ? defaultThinkingTime : undefined) ??
+    configuredThinkingTime ??
+    defaultThinkingTime;
+  assertSupportedThinkingLevel(runModel, thinkingTime);
 
   return {
     ...configuredBrowser,
@@ -387,11 +396,7 @@ export function buildConsultBrowserConfig({
     manualLoginProfileDir: manualLogin
       ? ((envProfileDir || configuredBrowser.manualLoginProfileDir) ?? null)
       : null,
-    thinkingTime:
-      browserThinkingTime ??
-      (isGpt6ProAlias(inputModel) ? defaultThinkingTime : undefined) ??
-      configuredThinkingTime ??
-      defaultThinkingTime,
+    thinkingTime,
     modelStrategy,
     researchMode: browserResearchMode ?? configuredBrowser.researchMode,
     archiveConversations: browserArchive ?? configuredBrowser.archiveConversations,
