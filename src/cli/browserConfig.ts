@@ -206,6 +206,16 @@ export function resolveDefaultBrowserThinkingTime({
     : undefined;
 }
 
+export function assertBrowserThinkingTarget(
+  model: ModelName,
+  level?: ThinkingTimeLevel,
+  strategy: BrowserModelStrategy = DEFAULT_MODEL_STRATEGY,
+): void {
+  if (strategy === "select" || strategy === "strict") {
+    assertSupportedThinkingLevel(normalizeChatGptModelForBrowser(model), level);
+  }
+}
+
 export async function buildBrowserConfig(
   options: BrowserFlagOptions,
 ): Promise<BrowserSessionConfig> {
@@ -244,7 +254,7 @@ export async function buildBrowserConfig(
       requestedModel: options.browserRequestedModel,
       modelStrategy,
     });
-  assertSupportedThinkingLevel(normalizeChatGptModelForBrowser(options.model), thinkingTime);
+  assertBrowserThinkingTarget(options.model, thinkingTime, modelStrategy);
   assertBrowserModelAvailable(options.model, modelStrategy);
   const cookieNames = parseCookieNames(
     options.browserCookieNames ?? process.env.ORACLE_BROWSER_COOKIE_NAMES,

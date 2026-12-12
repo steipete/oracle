@@ -10,6 +10,19 @@ import {
 } from "../../src/cli/browserConfig.js";
 
 describe("buildBrowserConfig", () => {
+  test.each(["current", "ignore"] as const)(
+    "keeps explicit effort for the active picker with %s",
+    async (browserModelStrategy) => {
+      await expect(
+        buildBrowserConfig({
+          model: "gpt-6.3-astra",
+          browserRequestedModel: "latest",
+          browserModelStrategy,
+          browserThinkingTime: "pro",
+        }),
+      ).resolves.toMatchObject({ thinkingTime: "pro", modelStrategy: browserModelStrategy });
+    },
+  );
   test.each(["pro", "heavy"] as const)(
     "rejects %s for GPT-6.3 Astra",
     async (browserThinkingTime) => {

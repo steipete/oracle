@@ -54,7 +54,9 @@ describe("current model reasoning validation", () => {
         { model: "gpt-6.3-astra", prompt: "Synthetic invalid mode", reasoningMode: "pro" },
         { apiKey: "synthetic", clientFactory, log: () => {} },
       ),
-    ).rejects.toThrow('Reasoning mode "pro" is not supported for gpt-6.3-astra');
+    ).rejects.toThrow(
+      'Reasoning mode "pro" is not supported for gpt-6.3-astra. Use --model gpt-6.2-astra --reasoning-mode pro',
+    );
     expect(clientFactory).not.toHaveBeenCalled();
   });
   test("prices cached Astra 6.3 input once and preserves total usage", async () => {

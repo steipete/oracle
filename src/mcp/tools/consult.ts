@@ -33,16 +33,14 @@ import { applyConsultPreset } from "../consultPresets.js";
 import { loadUserConfig, type UserConfig } from "../../config.js";
 import { resolveNotificationSettings } from "../../cli/notifier.js";
 import {
+  assertBrowserThinkingTarget,
   isGpt6ProAlias,
   mapModelToBrowserLabel,
   resolveBrowserModelLabel,
   resolveDefaultBrowserThinkingTime,
 } from "../../cli/browserConfig.js";
 import type { BrowserModelStrategy } from "../../browser/types.js";
-import {
-  assertSupportedThinkingLevel,
-  normalizeThinkingTimeLevel,
-} from "../../oracle/thinkingTime.js";
+import { normalizeThinkingTimeLevel } from "../../oracle/thinkingTime.js";
 import type { ThinkingTimeLevel } from "../../oracle/types.js";
 import { launchDetachedSession } from "../../cli/detachedSession.js";
 import { buildSessionLifecycle } from "../../cli/sessionLifecycle.js";
@@ -378,7 +376,7 @@ export function buildConsultBrowserConfig({
     (isGpt6ProAlias(inputModel) ? defaultThinkingTime : undefined) ??
     configuredThinkingTime ??
     defaultThinkingTime;
-  assertSupportedThinkingLevel(runModel, thinkingTime);
+  assertBrowserThinkingTarget(runModel, thinkingTime, modelStrategy);
 
   return {
     ...configuredBrowser,

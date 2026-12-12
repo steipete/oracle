@@ -147,6 +147,24 @@ function runtimeKeySource({
   return optionsApiKey ? "apiKey option" : route.keySource;
 }
 
+export function assertSupportedReasoningMode(
+  model: ModelName,
+  reasoningMode: NonNullable<RunOracleOptions["reasoningMode"]>,
+  reasoningEffort?: RunOracleOptions["reasoningEffort"],
+): void {
+  const capabilities = MODEL_REASONING_CAPABILITIES.get(model);
+  if (capabilities && !capabilities.modes.has(reasoningMode)) {
+    const guidance =
+      model === "gpt-6.3-astra" && reasoningMode === "pro"
+        ? " Use --model gpt-6.2-astra --reasoning-mode pro to keep Pro."
+        : "";
+    throw new PromptValidationError(
+      `Reasoning mode "${reasoningMode}" is not supported for ${model}.${guidance}`,
+      { model, reasoningEffort, reasoningMode },
+    );
+  }
+}
+
 function validateReasoningOptions(
   options: RunOracleOptions,
   route: ResolvedProviderRoute,
@@ -189,12 +207,7 @@ function validateReasoningOptions(
       { model: options.model, reasoningEffort: effectiveEffort, reasoningMode },
     );
   }
-  if (reasoningMode && capabilities && !capabilities.modes.has(reasoningMode)) {
-    throw new PromptValidationError(
-      `Reasoning mode "${reasoningMode}" is not supported for ${options.model}.`,
-      { model: options.model, reasoningEffort, reasoningMode },
-    );
-  }
+  if (reasoningMode) assertSupportedReasoningMode(options.model, reasoningMode, reasoningEffort);
   if (
     reasoningMode &&
     !route.isAzureOpenAI &&

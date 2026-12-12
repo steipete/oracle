@@ -11,7 +11,6 @@ import chalk from "chalk";
 import type { SessionMetadata, SessionMode, BrowserSessionConfig } from "../src/sessionStore.js";
 import { sessionStore, pruneOldSessions } from "../src/sessionStore.js";
 import { DEFAULT_MODEL, MODEL_CONFIGS } from "../src/oracle/config.js";
-import { assertSupportedThinkingLevel } from "../src/oracle/thinkingTime.js";
 import { isKnownModel, resolveOverriddenApiModel } from "../src/oracle/modelResolver.js";
 import type {
   ApiProviderMode,
@@ -2261,12 +2260,6 @@ async function runRootCommand(options: CliOptions): Promise<void> {
     }
   }
   const activeModel = resolvedOptions.model;
-  for (const model of normalizedMultiModels.length ? normalizedMultiModels : [activeModel]) {
-    assertSupportedThinkingLevel(model, resolvedOptions.reasoningMode);
-  }
-  if (engine === "browser") {
-    assertSupportedThinkingLevel(activeModel, options.browserThinkingTime);
-  }
   if (options.writeArtifacts && engine !== "browser") {
     throw new Error("--write-artifacts requires --engine browser.");
   }
@@ -2275,6 +2268,12 @@ async function runRootCommand(options: CliOptions): Promise<void> {
   }
   if (options.reasoningMode && engine !== "api") {
     throw new Error("--reasoning-mode requires --engine api.");
+  }
+  if (resolvedOptions.reasoningMode && engine === "api") {
+    const { assertSupportedReasoningMode } = await import("../src/oracle/run.js");
+    for (const model of normalizedMultiModels.length ? normalizedMultiModels : [activeModel]) {
+      assertSupportedReasoningMode(model, resolvedOptions.reasoningMode);
+    }
   }
   if (options.reasoningEffort && engine !== "api") {
     throw new Error("--reasoning-effort requires --engine api.");
