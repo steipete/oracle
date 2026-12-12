@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Dependencies: refresh compatible provider, cookie, token accounting, browser-test, and development packages plus setup-node, retaining Node 24, the Gemini API version, and the two-day release cooldown.
+
 ## 0.26.0 - 2026-12-09
 
 **Highlights:** Use GPT-6 Pro by default for browser runs and opt into Gemini Extended Thinking through the local DOM transport.
