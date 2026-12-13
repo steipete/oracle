@@ -67,7 +67,7 @@ Notes:
 - Current explicit IDs are `gemini-3.1-flash-lite`, `gemini-3.5-flash`, and `gemini-3.1-pro`.
 - Legacy `gemini-3-pro`, `gemini-2.5-pro`, and `gemini-2.5-flash` browser names remain accepted and map to current Gemini web models.
 - If your logged-in Gemini account can’t access the requested model, Oracle auto-falls back to Gemini 3.1 Flash-Lite and logs the fallback in verbose mode.
-- Pass `--no-gemini-fallback` to fail instead when the requested web model is unavailable.
+- Pass `--no-gemini-fallback` to fail instead when the requested web model is unavailable or is not a known Gemini web model (without it, an unknown name maps to the default Pro model).
 - Gemini web requests accept response headers up to 64 KiB automatically, including Google's large security and reporting policies; no Node options are required. These requests honor `HTTP_PROXY`, `HTTPS_PROXY`, and `NO_PROXY` (including lowercase equivalents) and Node's TLS trust configuration.
 - This path runs fully in Node/TypeScript (no Python/venv dependency).
 - Local MCP consultations and detached workers use the same Gemini executor as the CLI and preserve the session's saved Gemini options. The explicit model key takes precedence over ChatGPT picker labels.

@@ -395,6 +395,32 @@ describe("browser thinking-time selection expression", () => {
     ).rejects.toThrow(/refusing to submit without confirmed Pro Extended/);
   });
 
+  it("fails closed for an unconfirmed non-Pro tier under strict model strategy", async () => {
+    for (const value of [
+      { status: "selection-unverified", modelKind: "thinking" },
+      { status: "option-disabled", label: "Extra High", notice: null },
+      undefined,
+    ]) {
+      const runtime = { evaluate: async () => ({ result: { value } }) };
+      await expect(
+        ensureThinkingTime(runtime as never, "extra-high", (() => {}) as never, "gpt-6", {
+          strict: true,
+        }),
+      ).rejects.toThrow(/Extra-high/);
+    }
+  });
+
+  it("returns strict evidence when the requested non-Pro tier is confirmed", async () => {
+    const runtime = {
+      evaluate: async () => ({ result: { value: { status: "switched", label: "Extra High" } } }),
+    };
+    await expect(
+      ensureThinkingTime(runtime as never, "extra-high", (() => {}) as never, "gpt-6", {
+        strict: true,
+      }),
+    ).resolves.toMatchObject({ verified: true, strictFailClosed: true });
+  });
+
   it("keeps thinking effort best-effort when no target model kind is provided", async () => {
     const runtime = {
       evaluate: async () => ({

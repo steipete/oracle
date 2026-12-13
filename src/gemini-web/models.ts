@@ -117,7 +117,9 @@ export function resolveGeminiWebModel(
       return "gemini-3.1-flash-lite";
     default:
       if (options.allowFallback === false) {
-        throw new Error(`Unsupported Gemini model for explicit DOM transport: "${desired}".`);
+        throw new Error(
+          `Unsupported Gemini web model "${desired}"; fallback is disabled (DOM transport or --no-gemini-fallback).`,
+        );
       }
       if (normalized.startsWith("gemini-") || normalized.includes("gemini")) {
         log?.(

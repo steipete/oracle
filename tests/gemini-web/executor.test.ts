@@ -401,7 +401,7 @@ describe("gemini-web executor", () => {
     const { createGeminiWebExecutor } = await import("../../src/gemini-web/executor.js");
     await expect(
       createGeminiWebExecutor({ browserMode: "dom" })({ prompt: "hello", model: "gemini-unknown" }),
-    ).rejects.toThrow("Unsupported Gemini model for explicit DOM");
+    ).rejects.toThrow("Unsupported Gemini web model");
     expect(launchChrome).not.toHaveBeenCalled();
     expect(getCookies).not.toHaveBeenCalled();
     expect(runGeminiWebWithFallback).not.toHaveBeenCalled();

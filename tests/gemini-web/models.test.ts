@@ -46,6 +46,12 @@ describe("Gemini web model mapping", () => {
     expect(resolveGeminiWebModel(input)).toBe(expected);
   });
 
+  it("refuses unsupported Gemini names when fallback is disabled", () => {
+    expect(() =>
+      resolveGeminiWebModel("gemini-future", undefined, { allowFallback: false }),
+    ).toThrow(/fallback is disabled/);
+  });
+
   it("logs unsupported Gemini names and falls back to current Pro", () => {
     const log = vi.fn();
 

@@ -1549,7 +1549,10 @@ async function runBrowserModeInternal(
         modelStrategy === "select" || modelStrategy === "strict" ? config.desiredModel : null;
       thinkingSelectionEvidence = await raceWithDisconnect(
         withRetries(
-          () => ensureThinkingTime(Runtime, config.thinkingTime, logger, thinkingTargetModel),
+          () =>
+            ensureThinkingTime(Runtime, config.thinkingTime, logger, thinkingTargetModel, {
+              strict: modelStrategy === "strict",
+            }),
           {
             retries: 2,
             delayMs: 300,
@@ -3118,7 +3121,10 @@ async function runRemoteBrowserMode(
       const thinkingTargetModel =
         modelStrategy === "select" || modelStrategy === "strict" ? config.desiredModel : null;
       thinkingSelectionEvidence = await withRetries(
-        () => ensureThinkingTime(Runtime, config.thinkingTime, logger, thinkingTargetModel),
+        () =>
+          ensureThinkingTime(Runtime, config.thinkingTime, logger, thinkingTargetModel, {
+            strict: modelStrategy === "strict",
+          }),
         {
           retries: 2,
           delayMs: 300,
