@@ -105,6 +105,16 @@ describe("project sources CLI helpers", () => {
     });
   });
 
+  test("keeps the host-local Gemini selector out of project-source session config", async () => {
+    const config = await buildProjectSourcesBrowserConfig({
+      options: {},
+      projectUrl: "https://chatgpt.com/g/g-p-123/project?tab=sources",
+      configuredBrowser: { geminiAuthuser: "work@example.com" },
+    });
+    expect(config).not.toHaveProperty("geminiAuthuser");
+    expect(JSON.stringify(config)).not.toContain("work@example.com");
+  });
+
   test("uses ORACLE_BROWSER_PROFILE_DIR as the local signed-in profile for MCP-style calls", async () => {
     process.env.ORACLE_BROWSER_PROFILE_DIR = "/tmp/env-oracle-profile";
     const config = await buildProjectSourcesBrowserConfig({

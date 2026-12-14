@@ -30,7 +30,7 @@ import { CHATGPT_URL } from "../../browser/constants.js";
 import { resolveBrowserNoFocus } from "../../browser/config.js";
 import { CONSULT_PRESETS, browserThinkingTimeRawSchema, consultInputSchema } from "../types.js";
 import { applyConsultPreset } from "../consultPresets.js";
-import { loadUserConfig, type UserConfig } from "../../config.js";
+import { loadUserConfig, type UserConfig, withoutGeminiAuthuser } from "../../config.js";
 import { resolveNotificationSettings } from "../../cli/notifier.js";
 import {
   assertBrowserThinkingTarget,
@@ -352,7 +352,7 @@ export function buildConsultBrowserConfig({
   browserArchive?: "auto" | "always" | "never";
   browserKeepBrowser?: boolean;
 }): BrowserSessionConfig {
-  const configuredBrowser = userConfig.browser ?? {};
+  const configuredBrowser = withoutGeminiAuthuser(userConfig.browser ?? {});
   const envProfileDir = (env.ORACLE_BROWSER_PROFILE_DIR ?? "").trim();
   const hasProfileDir = envProfileDir.length > 0;
   const preferredLabel = (browserModelLabel ?? inputModel)?.trim();

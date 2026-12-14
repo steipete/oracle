@@ -7,7 +7,8 @@ import type { BrowserFlagOptions } from "./browserConfig.js";
 import { buildBrowserConfig } from "./browserConfig.js";
 import { readFiles } from "../oracle/files.js";
 import { mergePathLikeOptions } from "./options.js";
-import { loadUserConfig } from "../config.js";
+import { loadUserConfig, withoutGeminiAuthuser } from "../config.js";
+import type { BrowserConfigDefaults } from "../config.js";
 import { resolveConfiguredMaxFileSizeBytes } from "./fileSize.js";
 import { runBrowserProjectSources } from "../browser/projectSourcesRunner.js";
 import type { ProjectSourcesOperation, ProjectSourcesResult } from "../projectSources/types.js";
@@ -101,8 +102,9 @@ export async function buildProjectSourcesBrowserConfig({
 }: {
   options: ProjectSourcesCliOptions;
   projectUrl: string;
-  configuredBrowser: BrowserSessionConfig;
+  configuredBrowser: BrowserConfigDefaults & Partial<BrowserSessionConfig>;
 }): Promise<BrowserSessionConfig> {
+  const sessionBrowserDefaults = withoutGeminiAuthuser(configuredBrowser);
   const flagConfig = removeUndefined(
     await buildBrowserConfig({
       ...options,
@@ -112,16 +114,18 @@ export async function buildProjectSourcesBrowserConfig({
   );
   const envProfileDir = process.env.ORACLE_BROWSER_PROFILE_DIR?.trim();
   const manualLogin =
-    flagConfig.manualLogin ?? configuredBrowser.manualLogin ?? (envProfileDir ? true : undefined);
+    flagConfig.manualLogin ??
+    sessionBrowserDefaults.manualLogin ??
+    (envProfileDir ? true : undefined);
   const manualLoginProfileDir =
     manualLogin === true
       ? (flagConfig.manualLoginProfileDir ??
-        configuredBrowser.manualLoginProfileDir ??
+        sessionBrowserDefaults.manualLoginProfileDir ??
         envProfileDir ??
         null)
       : null;
   const manualLoginCookieSync =
-    flagConfig.manualLoginCookieSync ?? configuredBrowser.manualLoginCookieSync;
+    flagConfig.manualLoginCookieSync ?? sessionBrowserDefaults.manualLoginCookieSync;
   const cookieSync =
     flagConfig.cookieSync === false
       ? false
@@ -129,9 +133,9 @@ export async function buildProjectSourcesBrowserConfig({
         ? true
         : manualLogin
           ? manualLoginCookieSync === true
-          : configuredBrowser.cookieSync === true;
+          : sessionBrowserDefaults.cookieSync === true;
   return {
-    ...configuredBrowser,
+    ...sessionBrowserDefaults,
     ...flagConfig,
     url: projectUrl,
     chatgptUrl: projectUrl,

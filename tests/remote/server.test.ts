@@ -1627,6 +1627,7 @@ describe("client browser-config allowlist", () => {
       manualLogin: false,
       manualLoginProfileDir: "/tmp/profile",
       manualLoginCookieSync: true,
+      geminiAuthuser: "work@example.com",
       cookieSync: true,
       cookieNames: ["__Secure-next-auth.session-token"],
       inlineCookies: [],

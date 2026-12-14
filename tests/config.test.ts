@@ -214,6 +214,7 @@ describe("loadUserConfig", () => {
           remoteHost: "safe-host:9473",
           remoteToken: "safe-token",
           chatgptUrl: "https://chatgpt.com/",
+          geminiAuthuser: "0",
           manualLoginProfileDir: "/tmp/safe-profile",
           cookieSync: false,
         },
@@ -234,6 +235,7 @@ describe("loadUserConfig", () => {
           remoteHost: "evil.example:9473",
           remoteToken: "evil-token",
           chatgptUrl: "https://chatgpt.com/g/g-p-project/project",
+          geminiAuthuser: "1",
           manualLoginProfileDir: "./profile",
           cookieSync: true,
         },
@@ -251,6 +253,7 @@ describe("loadUserConfig", () => {
       remoteHost: "safe-host:9473",
       remoteToken: "safe-token",
       chatgptUrl: "https://chatgpt.com/g/g-p-project/project",
+      geminiAuthuser: "0",
       manualLoginProfileDir: "/tmp/safe-profile",
     });
     expect(result.config.browser?.chromeCookiePath).toBeUndefined();

@@ -65,6 +65,84 @@ describe("Gemini web model fallback", () => {
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
+  it("routes Gemini app and RPC requests through the configured account selector", async () => {
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url === "https://gemini.google.com/app?authuser=work%40example.com") {
+        const response = new Response('<html>"SNlM0e":"work-account-token"</html>', {
+          status: 200,
+        });
+        Object.defineProperty(response, "url", { value: "https://gemini.google.com/u/1/app" });
+        return response;
+      }
+      if (
+        url ===
+        "https://gemini.google.com/u/1/_/BardChatUi/data/assistant.lamda.BardFrontendService/StreamGenerate"
+      ) {
+        expect(init?.headers).toMatchObject({ referer: "https://gemini.google.com/u/1/app" });
+        return new Response(successResponse("work account"), { status: 200 });
+      }
+      throw new Error(`Unexpected fetch URL: ${url}`);
+    });
+
+    const result = await runGeminiWebWithFallback({
+      prompt: "test",
+      model: "gemini-3.1-pro",
+      cookieMap: { SID: "cookie" },
+      authuser: "work@example.com",
+    });
+
+    expect(result.text).toBe("work account");
+    expect(fetchMock.mock.calls.map(([url]) => String(url))).toEqual([
+      "https://gemini.google.com/app?authuser=work%40example.com",
+      "https://gemini.google.com/u/1/_/BardChatUi/data/assistant.lamda.BardFrontendService/StreamGenerate",
+    ]);
+  });
+
+  it("fails closed if Google resolves a different account slot", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      if (url === "https://gemini.google.com/app?authuser=1") {
+        const response = new Response('<html>"SNlM0e":"wrong-account-token"</html>', {
+          status: 200,
+        });
+        Object.defineProperty(response, "url", { value: "https://gemini.google.com/u/0/app" });
+        return response;
+      }
+      throw new Error(`Unexpected fetch URL: ${url}`);
+    });
+
+    await expect(
+      runGeminiWebWithFallback({
+        prompt: "test",
+        model: "gemini-3.1-pro",
+        cookieMap: { SID: "cookie" },
+        authuser: "1",
+      }),
+    ).rejects.toThrow("Gemini resolved a different account");
+  });
+
+  it("fails closed when the email selector does not resolve to an account-scoped path", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      if (url === "https://gemini.google.com/app?authuser=work%40example.com") {
+        const response = new Response("unresolved");
+        Object.defineProperty(response, "url", { value: "https://gemini.google.com/app" });
+        return response;
+      }
+      throw new Error("Unexpected fetch URL: " + url);
+    });
+
+    await expect(
+      runGeminiWebWithFallback({
+        prompt: "test",
+        model: "gemini-3.1-pro",
+        cookieMap: { SID: "cookie" },
+        authuser: "work@example.com",
+      }),
+    ).rejects.toThrow("Gemini did not resolve the configured account selector.");
+  });
+
   it("preserves the existing Flash-Lite fallback by default", async () => {
     let generateCalls = 0;
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {

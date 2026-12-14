@@ -277,6 +277,16 @@ describe("summarizeModelRunsForConsult", () => {
     expect(JSON.parse(JSON.stringify(config)).noFocus).toBe(expected);
   });
 
+  test("keeps the host-local Gemini selector out of MCP session config", () => {
+    const config = buildConsultBrowserConfig({
+      userConfig: { browser: { geminiAuthuser: "work@example.com" } },
+      env: {},
+      runModel: "gpt-5.5",
+    });
+    expect(config).not.toHaveProperty("geminiAuthuser");
+    expect(JSON.stringify(config)).not.toContain("work@example.com");
+  });
+
   test("selects GPT-6 through MCP including explicit strategy overrides", () => {
     expect(
       buildConsultBrowserConfig({ userConfig: {}, env: {}, runModel: "gpt-6-astra" }),
