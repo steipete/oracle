@@ -150,3 +150,37 @@ test("conflicting active modes fail before submission", async () => {
     ),
   ).rejects.toThrow("did not appear selected");
 });
+
+describe("geminiThinkingDomProvider typePrompt", () => {
+  it("types through trusted insertText when the flow provides it", async () => {
+    const inserted: string[] = [];
+    const results = ["focused", "typed"];
+    await geminiThinkingDomProvider.typePrompt({
+      prompt: "hello",
+      evaluate: async <T>() => results.shift() as T,
+      delay: async () => {},
+      insertText: async (text) => {
+        inserted.push(text);
+      },
+    });
+    expect(inserted).toEqual(["hello"]);
+  });
+
+  it("fails when the editor is missing or stays empty after insertion", async () => {
+    const base = { prompt: "hello", delay: async () => {}, insertText: async () => {} };
+    await expect(
+      geminiThinkingDomProvider.typePrompt({ ...base, evaluate: async <T>() => "no-editor" as T }),
+    ).rejects.toThrow(
+      "Gemini prompt was not sent: the prompt box was not found (status=no-editor). Open Gemini in Chrome, make sure the prompt box is ready, and retry.",
+    );
+    const results = ["focused", "empty"];
+    await expect(
+      geminiThinkingDomProvider.typePrompt({
+        ...base,
+        evaluate: async <T>() => results.shift() as T,
+      }),
+    ).rejects.toThrow(
+      "Gemini prompt was not sent: the prompt box stayed empty after text insertion (status=empty). Open Gemini in Chrome, make sure the prompt box is ready, and retry.",
+    );
+  });
+});

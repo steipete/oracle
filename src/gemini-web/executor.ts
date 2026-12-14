@@ -176,7 +176,7 @@ async function runGeminiThinkingViaBrowser(
   });
   try {
     const client = session.client;
-    const { Runtime, Page } = client;
+    const { Runtime, Page, Input } = client;
     if (
       !Runtime ||
       typeof Runtime.enable !== "function" ||
@@ -199,11 +199,21 @@ async function runGeminiThinkingViaBrowser(
     await Page.navigate({ url: "https://gemini.google.com/app" });
     await delay(3_000);
 
+    // Gemini's Quill editor ignores synthetic execCommand input in the real page, so
+    // prefer trusted CDP insertion when the Input domain is available.
+    const insertText =
+      Input && typeof Input.insertText === "function"
+        ? async (text: string): Promise<void> => {
+            await Input.insertText({ text });
+          }
+        : undefined;
+
     const domResult = await runProviderDomFlow(geminiThinkingDomProvider, {
       prompt,
       evaluate,
       delay,
       log,
+      insertText,
       state: {
         thinkingMode,
         inputTimeoutMs: browserConfig?.inputTimeoutMs,

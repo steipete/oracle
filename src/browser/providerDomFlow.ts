@@ -8,6 +8,8 @@ export interface ProviderDomFlowContext {
   delay: (ms: number) => Promise<void>;
   log?: BrowserLogger;
   state?: Record<string, unknown>;
+  /** Trusted text insertion (e.g. CDP Input.insertText) into the focused element. */
+  insertText?: (text: string) => Promise<void>;
 }
 
 export interface ProviderDomResponse {
