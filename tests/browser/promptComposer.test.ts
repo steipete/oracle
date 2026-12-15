@@ -140,6 +140,99 @@ describe("promptComposer", () => {
     );
   });
 
+  describe("dialogs while waiting for the submitted prompt", () => {
+    const prompt = "Reply exactly MINI_WRAPPER_OK.";
+    const title = "Pro consumes usage faster";
+    const button = (label: string) =>
+      Object.assign(new FakeElement("button", {}, [], label), { click: vi.fn() });
+
+    function setup() {
+      const draft = new FakeElement("div", { class: "ProseMirror" }, [], prompt);
+      const document = new FakeDocument([draft]);
+      const logger = vi.fn();
+      const runtime = {
+        evaluate: async ({ expression }: { expression: string }) => ({
+          result: {
+            value: new vm.Script(expression).runInNewContext({
+              document,
+              HTMLTextAreaElement: FakeInputElement,
+              getComputedStyle: () => ({ visibility: "visible", opacity: "1" }),
+            }),
+          },
+        }),
+      };
+      const commit = () => {
+        draft.remove();
+        document.body.append(
+          new FakeElement("article", { "data-message-author-role": "user" }, [], prompt),
+        );
+      };
+      const wait = () =>
+        promptComposer.verifyPromptCommitted(runtime as never, prompt, 1000, logger, 0);
+      return { document, logger, commit, wait };
+    }
+
+    test("clicks only Got it once and waits for ChatGPT to send the pending prompt", async ({
+      onTestFinished,
+    }) => {
+      vi.useFakeTimers();
+      onTestFinished(() => {
+        vi.useRealTimers();
+      });
+      const { document, logger, commit, wait } = setup();
+      const pending = wait();
+      await vi.advanceTimersByTimeAsync(50);
+      const hidden = button("Got it");
+      const hiddenDialog = new FakeElement("div", { role: "dialog" }, [hidden], title);
+      hiddenDialog.getBoundingClientRect = () => ({ width: 0, height: 0 });
+      document.body.append(hiddenDialog);
+      const adjust = button("Adjust effort");
+      const gotIt = button("Got it");
+      const close = button("Close dialog");
+      const dialog = new FakeElement(
+        "div",
+        { role: "dialog" },
+        [adjust, gotIt, close],
+        `${title}\n${title}\n\nPro thinks more to help with challenging tasks, so you may reach your usage limit sooner.\n\n`,
+      );
+      document.body.append(dialog);
+      await vi.advanceTimersByTimeAsync(200);
+      expect(hidden.click).not.toHaveBeenCalled();
+      expect(gotIt.click).toHaveBeenCalledTimes(1);
+      expect(adjust.click).not.toHaveBeenCalled();
+      expect(close.click).not.toHaveBeenCalled();
+      expect(logger).toHaveBeenCalledExactlyOnceWith(
+        "[nav] dismissed blocking UI (Pro consumes usage faster)",
+      );
+      dialog.remove();
+      commit();
+      await vi.advanceTimersByTimeAsync(100);
+      await expect(pending).resolves.toBe(1);
+    });
+
+    test("reports a throttle without clicking its Got it button", async () => {
+      const { document, wait } = setup();
+      const gotIt = button("Got it");
+      document.body.append(
+        new FakeElement(
+          "div",
+          { role: "alertdialog" },
+          [gotIt],
+          "Too many requests\nPlease wait a few minutes.\n",
+        ),
+      );
+      await expect(wait()).rejects.toMatchObject({ details: { stage: "chatgpt-throttled" } });
+      expect(gotIt.click).not.toHaveBeenCalled();
+    });
+
+    test("accepts a normal send without a dialog", async () => {
+      const { logger, commit, wait } = setup();
+      commit();
+      await expect(wait()).resolves.toBe(1);
+      expect(logger).not.toHaveBeenCalled();
+    });
+  });
+
   test("does not treat historical assistant content as committed without a new turn", async () => {
     vi.useFakeTimers();
     try {
