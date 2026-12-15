@@ -23,7 +23,10 @@ const runBrowserProjectSources = vi.fn(async () => ({
   tookMs: 1,
 }));
 
-vi.mock("../../src/config.js", () => ({ loadUserConfig }));
+vi.mock("../../src/config.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../src/config.js")>()),
+  loadUserConfig,
+}));
 vi.mock("../../src/remote/remoteServiceConfig.js", () => ({ resolveRemoteServiceConfig }));
 vi.mock("../../src/browser/projectSourcesRunner.js", () => ({ runBrowserProjectSources }));
 

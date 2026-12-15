@@ -6,6 +6,7 @@ import path from "node:path";
 import { mkdir, readFile, rename, rm, stat } from "node:fs/promises";
 import type { BrowserRunOptions } from "../browserMode.js";
 import type { BrowserRunResult } from "../browserMode.js";
+import { withoutGeminiAuthuser } from "../config.js";
 import type { BrowserAttachment, SavedBrowserFile, SavedBrowserImage } from "../browser/types.js";
 import {
   appendArtifacts,
@@ -68,6 +69,7 @@ export function createRemoteBrowserExecutor({ host, token, runOptions }: RemoteE
     }
     const callerSignal = options.signal;
     const imageOutputRequested = Boolean(options.generateImagePath || options.outputPath);
+    const clientBrowserConfig = withoutGeminiAuthuser(options.config ?? {});
     if (callerSignal?.aborted)
       throw new BrowserRunCancelledError("Browser run cancelled before the request was sent.");
     if (callerSignal || imageOutputRequested) {
@@ -93,7 +95,7 @@ export function createRemoteBrowserExecutor({ host, token, runOptions }: RemoteE
       attachments: await serializeAttachments(options.attachments ?? []),
       fallbackSubmission: await serializeFallback(options.fallbackSubmission, { host, token }),
       browserConfig: {
-        ...options.config,
+        ...clientBrowserConfig,
         // Keep old hosts fail-closed for Gemini even when the picker label is unrelated.
         ...(gemini ? { desiredModel: model } : {}),
         inlineCookies: null,

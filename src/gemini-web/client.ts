@@ -17,6 +17,8 @@ export interface GeminiWebRunInput {
   model: GeminiWebModelId;
   allowModelFallback?: boolean;
   cookieMap: Record<string, string>;
+  /** Host-resolved Google account selector for this in-process Gemini web request. */
+  authuser?: string | null;
   chatMetadata?: unknown;
   signal?: AbortSignal;
 }
@@ -36,6 +38,8 @@ export interface GeminiWebRunOutput {
   images: GeminiWebCandidateImage[];
   errorCode?: number;
   errorMessage?: string;
+  /** Account-scoped path Gemini resolved for this run ("/u/N" or ""), for follow-up downloads. */
+  accountPathPrefix?: string;
 }
 
 const USER_AGENT =
@@ -61,6 +65,44 @@ const GEMINI_UPLOAD_MIME_TYPES: Record<string, string> = {
   ".webm": "video/webm",
   ".webp": "image/webp",
 };
+
+export function buildGeminiAppUrl(authuser?: string | null): string {
+  const url = new URL(GEMINI_APP_URL);
+  const selector = authuser?.trim();
+  if (selector) url.searchParams.set("authuser", selector);
+  return url.toString();
+}
+
+/** Resolve Google's account-scoped path after following the authuser redirect. */
+export function resolveGeminiAccountPathPrefix(url: string, authuser?: string | null): string {
+  const parsed = new URL(url);
+  if (parsed.origin !== new URL(GEMINI_APP_URL).origin) {
+    throw new Error("Gemini app navigation did not resolve on gemini.google.com.");
+  }
+  const pathname = parsed.pathname;
+  const match = pathname.match(/^\/u\/(\d+)(?:\/|$)/);
+  const prefix = match ? `/u/${match[1]}` : "";
+  const selector = authuser?.trim();
+  if (selector) {
+    if (!prefix) {
+      throw new Error("Gemini did not resolve the configured account selector.");
+    }
+    if (/^\d+$/.test(selector) && prefix !== `/u/${selector}`) {
+      throw new Error("Gemini resolved a different account than the configured authuser selector.");
+    }
+  }
+  return prefix;
+}
+
+function withGeminiAccountPathPrefix(url: string, accountPathPrefix: string): string {
+  const parsed = new URL(url);
+  parsed.pathname = `${accountPathPrefix}${parsed.pathname}`;
+  return parsed.toString();
+}
+
+function geminiAppReferer(accountPathPrefix: string): string {
+  return `https://gemini.google.com${accountPathPrefix}/app`;
+}
 
 /**
  * Resolve the MIME type Gemini should be told an upload carries.
@@ -105,9 +147,11 @@ function buildCookieHeader(cookieMap: Record<string, string>): string {
 export async function fetchGeminiAccessToken(
   cookieMap: Record<string, string>,
   signal?: AbortSignal,
-): Promise<string> {
+  authuser?: string | null,
+): Promise<{ accessToken: string; accountPathPrefix: string }> {
   const cookieHeader = buildCookieHeader(cookieMap);
-  const res = await fetchGeminiWebResource(GEMINI_APP_URL, {
+  const appUrl = buildGeminiAppUrl(authuser);
+  const res = await fetchGeminiWebResource(appUrl, {
     redirect: "follow",
     signal,
     headers: {
@@ -115,12 +159,18 @@ export async function fetchGeminiAccessToken(
       "user-agent": USER_AGENT,
     },
   });
+  const accountPathPrefix = resolveGeminiAccountPathPrefix(res.url || appUrl, authuser);
   const html = await res.text();
+  // A /u/N path alone does not prove which account N is: an email selector must appear in the page.
+  const selector = authuser?.trim();
+  if (selector?.includes("@") && !html.toLowerCase().includes(`"${selector.toLowerCase()}"`)) {
+    throw new Error("Gemini page does not show the configured account email.");
+  }
 
   const tokens = ["SNlM0e", "thykhd"] as const;
   for (const key of tokens) {
     const match = html.match(new RegExp(`"${key}":"(.*?)"`));
-    if (match?.[1]) return match[1];
+    if (match?.[1]) return { accessToken: match[1], accountPathPrefix };
   }
   throw new Error(
     "Unable to locate Gemini access token on gemini.google.com/app (missing SNlM0e/thykhd).",
@@ -159,15 +209,51 @@ function ensureFullSizeImageUrl(url: string): string {
   return `${url}=s2048`;
 }
 
+/** "/u/1" -> "1"; the default account ("" prefix) needs no selector. */
+export function geminiAccountIndex(accountPathPrefix: string | null | undefined): string | null {
+  return accountPathPrefix?.match(/^\/u\/(\d+)(?:\/|$)/)?.[1] ?? null;
+}
+
+function isGoogleHttpsUrl(url: string): boolean {
+  const { protocol, hostname } = new URL(url);
+  return protocol === "https:" && /(^|\.)(google|googleusercontent)\.com$/.test(hostname);
+}
+
+/**
+ * Pin a Google download hop to the resolved account. Without it, gg-dl redirects
+ * resolve against the default account (/u/0) and answer 400 for a secondary account.
+ */
+function withGoogleAuthuser(
+  url: string,
+  init: Omit<RequestInit, "redirect">,
+  accountIndex: string | null,
+): { url: string; init: Omit<RequestInit, "redirect"> } {
+  if (!accountIndex || !isGoogleHttpsUrl(url)) return { url, init };
+  const parsed = new URL(url);
+  const existing = parsed.searchParams.getAll("authuser");
+  if (existing.length === 0) {
+    parsed.searchParams.set("authuser", accountIndex);
+  } else if (existing.some((value) => value !== accountIndex)) {
+    throw new Error(
+      `Gemini image download hop authuser does not match resolved account (${accountIndex}).`,
+    );
+  }
+  const headers = { ...(init.headers as Record<string, string>), "x-goog-authuser": accountIndex };
+  return { url: parsed.toString(), init: { ...init, headers } };
+}
+
 async function fetchWithCookiePreservingRedirects(
   url: string,
   init: Omit<RequestInit, "redirect">,
   signal?: AbortSignal,
   maxRedirects = 10,
+  accountIndex: string | null = null,
 ): Promise<Response> {
   let current = url;
   for (let i = 0; i <= maxRedirects; i += 1) {
-    const res = await fetchGeminiWebResource(current, { ...init, redirect: "manual", signal });
+    const hop = withGoogleAuthuser(current, init, accountIndex);
+    current = hop.url;
+    const res = await fetchGeminiWebResource(current, { ...hop.init, redirect: "manual", signal });
     if (res.status >= 300 && res.status < 400) {
       const location = res.headers.get("location");
       if (!location) return res;
@@ -184,6 +270,7 @@ async function downloadGeminiImage(
   cookieMap: Record<string, string>,
   outputPath: string,
   signal?: AbortSignal,
+  accountPathPrefix?: string,
 ): Promise<void> {
   const cookieHeader = buildCookieHeader(cookieMap);
   const res = await fetchWithCookiePreservingRedirects(
@@ -195,6 +282,8 @@ async function downloadGeminiImage(
       },
     },
     signal,
+    10,
+    geminiAccountIndex(accountPathPrefix),
   );
   if (!res.ok) {
     throw new Error(`Failed to download image: ${res.status} ${res.statusText} (${res.url})`);
@@ -374,7 +463,11 @@ export function isGeminiModelUnavailable(errorCode: number | undefined): boolean
 
 export async function runGeminiWebOnce(input: GeminiWebRunInput): Promise<GeminiWebRunOutput> {
   const cookieHeader = buildCookieHeader(input.cookieMap);
-  const at = await fetchGeminiAccessToken(input.cookieMap, input.signal);
+  const { accessToken: at, accountPathPrefix } = await fetchGeminiAccessToken(
+    input.cookieMap,
+    input.signal,
+    input.authuser,
+  );
 
   const uploaded: Array<{ id: string; name: string; mimeType: string }> = [];
   for (const file of input.files ?? []) {
@@ -396,29 +489,33 @@ export async function runGeminiWebOnce(input: GeminiWebRunInput): Promise<Gemini
   params.set("at", at);
   params.set("f.req", fReq);
 
-  const res = await fetchGeminiWebResource(GEMINI_STREAM_GENERATE_URL, {
-    method: "POST",
-    redirect: "follow",
-    signal: input.signal,
-    headers: {
-      "content-type": "application/x-www-form-urlencoded;charset=utf-8",
-      origin: "https://gemini.google.com",
-      referer: "https://gemini.google.com/",
-      "x-same-domain": "1",
-      "user-agent": USER_AGENT,
-      cookie: cookieHeader,
-      [MODEL_HEADER_NAME]: buildGeminiWebModelHeader(input.model),
-      "x-goog-ext-73010989-jspb": "[0]",
-      "x-goog-ext-73010990-jspb": "[0]",
-      "x-goog-ext-525005358-jspb": JSON.stringify([requestId, 1]),
+  const res = await fetchGeminiWebResource(
+    withGeminiAccountPathPrefix(GEMINI_STREAM_GENERATE_URL, accountPathPrefix),
+    {
+      method: "POST",
+      redirect: "follow",
+      signal: input.signal,
+      headers: {
+        "content-type": "application/x-www-form-urlencoded;charset=utf-8",
+        origin: "https://gemini.google.com",
+        referer: geminiAppReferer(accountPathPrefix),
+        "x-same-domain": "1",
+        "user-agent": USER_AGENT,
+        cookie: cookieHeader,
+        [MODEL_HEADER_NAME]: buildGeminiWebModelHeader(input.model),
+        "x-goog-ext-73010989-jspb": "[0]",
+        "x-goog-ext-73010990-jspb": "[0]",
+        "x-goog-ext-525005358-jspb": JSON.stringify([requestId, 1]),
+      },
+      body: params.toString(),
     },
-    body: params.toString(),
-  });
+  );
 
   const rawResponseText = await res.text();
   if (!res.ok) {
     return {
       rawResponseText,
+      accountPathPrefix,
       text: "",
       thoughts: null,
       metadata: input.chatMetadata ?? null,
@@ -431,6 +528,7 @@ export async function runGeminiWebOnce(input: GeminiWebRunInput): Promise<Gemini
     const parsed = parseGeminiStreamGenerateResponse(rawResponseText);
     return {
       rawResponseText,
+      accountPathPrefix,
       text: parsed.text ?? "",
       thoughts: parsed.thoughts,
       metadata: parsed.metadata,
@@ -448,6 +546,7 @@ export async function runGeminiWebOnce(input: GeminiWebRunInput): Promise<Gemini
 
     return {
       rawResponseText,
+      accountPathPrefix,
       text: "",
       thoughts: null,
       metadata: input.chatMetadata ?? null,
@@ -502,13 +601,19 @@ export async function saveFirstGeminiImageFromOutput(
 ): Promise<{ saved: boolean; imageCount: number }> {
   const generatedOrWeb = output.images.find((img) => img.kind === "generated") ?? output.images[0];
   if (generatedOrWeb?.url) {
-    await downloadGeminiImage(generatedOrWeb.url, cookieMap, outputPath, signal);
+    await downloadGeminiImage(
+      generatedOrWeb.url,
+      cookieMap,
+      outputPath,
+      signal,
+      output.accountPathPrefix,
+    );
     return { saved: true, imageCount: output.images.length };
   }
 
   const ggdl = extractGgdlUrls(output.rawResponseText);
   if (ggdl[0]) {
-    await downloadGeminiImage(ggdl[0], cookieMap, outputPath, signal);
+    await downloadGeminiImage(ggdl[0], cookieMap, outputPath, signal, output.accountPathPrefix);
     return { saved: true, imageCount: ggdl.length };
   }
 
