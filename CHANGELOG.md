@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Browser: allow `--model latest --browser-thinking-time pro` when the GPT-6.3 Astra picker confirms Pro.
+
 ## 0.27.0 - 2026-12-12
 
 **Highlights:** Oracle now uses GPT-6.3 Astra by default for API runs and accounts for cache reads and writes in cost estimates. Browser runs still default to GPT-6 Pro.
