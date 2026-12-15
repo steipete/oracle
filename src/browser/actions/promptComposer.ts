@@ -1,4 +1,5 @@
 import { withoutBrowserCancellation } from "../cancellation.js";
+import { buildThrottleError, matchesThrottleNotice } from "../chatgptThrottle.js";
 import type { ChromeClient, BrowserLogger } from "../types.js";
 import { randomUUID } from "node:crypto";
 import {
@@ -1152,6 +1153,43 @@ function sendButtonTimeoutMs(
     : 45_000;
 }
 
+const PROMPT_DIALOG_SELECTOR = '[role="dialog"], [role="alertdialog"]';
+
+async function handlePromptDialog(
+  Runtime: ChromeClient["Runtime"],
+  canDismiss: boolean,
+): Promise<boolean> {
+  const { result } = await Runtime.evaluate({
+    expression: `(() => {
+      const visible = (node) => {
+        const rect = node.getBoundingClientRect();
+        const style = getComputedStyle(node);
+        return rect.width > 0 && rect.height > 0 && style.visibility === 'visible' && style.opacity !== '0';
+      };
+      const dialogs = Array.from(document.querySelectorAll('${PROMPT_DIALOG_SELECTOR}')).filter(visible);
+      for (const dialog of dialogs) {
+        // The rate-limit dialog also has a "Got it" button.
+        if (!${canDismiss} || !dialog.innerText.includes('Pro consumes usage faster')) continue;
+        const button = Array.from(dialog.querySelectorAll('button')).find(
+          (node) => node.innerText.trim() === 'Got it' && !node.disabled && visible(node),
+        );
+        if (button) {
+          button.click();
+          return { dismissed: true };
+        }
+      }
+      return { notices: dialogs.map((dialog) => dialog.innerText.slice(0, 400)) };
+    })()`,
+    returnByValue: true,
+  });
+  const value = result.value as { dismissed?: boolean; notices?: string[] } | undefined;
+  const message = value?.notices?.find(matchesThrottleNotice);
+  if (message) {
+    throw buildThrottleError({ message }, { stage: "submit-prompt" });
+  }
+  return value?.dismissed === true;
+}
+
 async function verifyPromptCommitted(
   Runtime: ChromeClient["Runtime"],
   prompt: string,
@@ -1251,6 +1289,7 @@ async function verifyPromptCommitted(
 	      stopVisible,
       assistantVisible,
       composerCleared,
+      hasDialog: Boolean(document.querySelector('${PROMPT_DIALOG_SELECTOR}')),
       inConversation,
       href,
       fallbackValue,
@@ -1261,6 +1300,7 @@ async function verifyPromptCommitted(
   })()`;
 
   let lastProbe: CommitProbeState | undefined;
+  let dismissedProUsage = false;
   while (Date.now() < deadline) {
     const { result } = await Runtime.evaluate({ expression: script, returnByValue: true });
     const info = result.value as CommitProbeState | undefined;
@@ -1280,6 +1320,10 @@ async function verifyPromptCommitted(
       ((info?.stopVisible ?? false) || info?.assistantVisible || info?.inConversation);
     if (fallbackCommit) {
       return typeof turnsCount === "number" && Number.isFinite(turnsCount) ? turnsCount : null;
+    }
+    if (info?.hasDialog && (await handlePromptDialog(Runtime, !dismissedProUsage))) {
+      dismissedProUsage = true;
+      logger?.("[nav] dismissed blocking UI (Pro consumes usage faster)");
     }
     await delay(100);
   }
@@ -1316,6 +1360,7 @@ interface CommitProbeState {
   stopVisible?: boolean;
   assistantVisible?: boolean;
   composerCleared?: boolean;
+  hasDialog?: boolean;
   inConversation?: boolean;
   turnsCount?: number;
   href?: string;
