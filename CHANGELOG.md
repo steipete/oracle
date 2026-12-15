@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Browser: wait for ChatGPT’s Send button to appear before falling back to Enter for text-only prompts.
+
 ## 0.27.0 - 2026-12-12
 
 **Highlights:** Oracle now uses GPT-6.3 Astra by default for API runs and accounts for cache reads and writes in cost estimates. Browser runs still default to GPT-6 Pro.
