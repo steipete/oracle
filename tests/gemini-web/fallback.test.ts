@@ -69,9 +69,10 @@ describe("Gemini web model fallback", () => {
     const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
       const url = String(input);
       if (url === "https://gemini.google.com/app?authuser=work%40example.com") {
-        const response = new Response('<html>"SNlM0e":"work-account-token"</html>', {
-          status: 200,
-        });
+        const response = new Response(
+          '<html>"SNlM0e":"work-account-token","oPEP7c":"Work@Example.com"</html>',
+          { status: 200 },
+        );
         Object.defineProperty(response, "url", { value: "https://gemini.google.com/u/1/app" });
         return response;
       }
@@ -120,6 +121,29 @@ describe("Gemini web model fallback", () => {
         authuser: "1",
       }),
     ).rejects.toThrow("Gemini resolved a different account");
+  });
+
+  it("fails closed when an email selector lands on /u/N but the page shows another account", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      if (url === "https://gemini.google.com/app?authuser=work%40example.com") {
+        const response = new Response(
+          '<html>"SNlM0e":"other-token","oPEP7c":"other@example.com"</html>',
+        );
+        Object.defineProperty(response, "url", { value: "https://gemini.google.com/u/1/app" });
+        return response;
+      }
+      throw new Error("Unexpected fetch URL: " + url);
+    });
+
+    await expect(
+      runGeminiWebWithFallback({
+        prompt: "test",
+        model: "gemini-3.1-pro",
+        cookieMap: { SID: "cookie" },
+        authuser: "work@example.com",
+      }),
+    ).rejects.toThrow("Gemini page does not show the configured account email.");
   });
 
   it("fails closed when the email selector does not resolve to an account-scoped path", async () => {

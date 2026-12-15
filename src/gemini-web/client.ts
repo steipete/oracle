@@ -161,6 +161,11 @@ export async function fetchGeminiAccessToken(
   });
   const accountPathPrefix = resolveGeminiAccountPathPrefix(res.url || appUrl, authuser);
   const html = await res.text();
+  // A /u/N path alone does not prove which account N is: an email selector must appear in the page.
+  const selector = authuser?.trim();
+  if (selector?.includes("@") && !html.toLowerCase().includes(`"${selector.toLowerCase()}"`)) {
+    throw new Error("Gemini page does not show the configured account email.");
+  }
 
   const tokens = ["SNlM0e", "thykhd"] as const;
   for (const key of tokens) {
@@ -225,7 +230,14 @@ function withGoogleAuthuser(
 ): { url: string; init: Omit<RequestInit, "redirect"> } {
   if (!accountIndex || !isGoogleHttpsUrl(url)) return { url, init };
   const parsed = new URL(url);
-  if (!parsed.searchParams.has("authuser")) parsed.searchParams.set("authuser", accountIndex);
+  const existing = parsed.searchParams.getAll("authuser");
+  if (existing.length === 0) {
+    parsed.searchParams.set("authuser", accountIndex);
+  } else if (existing.some((value) => value !== accountIndex)) {
+    throw new Error(
+      `Gemini image download hop authuser does not match resolved account (${accountIndex}).`,
+    );
+  }
   const headers = { ...(init.headers as Record<string, string>), "x-goog-authuser": accountIndex };
   return { url: parsed.toString(), init: { ...init, headers } };
 }

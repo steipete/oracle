@@ -116,6 +116,14 @@ const GEMINI_CDP_COOKIE_URLS = [
   "https://www.google.com",
 ];
 
+function isGeminiOrigin(url: string): boolean {
+  try {
+    return new URL(url).origin === "https://gemini.google.com";
+  } catch {
+    return false;
+  }
+}
+
 async function loadGeminiCookiesFromCDP(
   browserConfig: BrowserRunOptions["config"],
   authuser: string | undefined,
@@ -127,15 +135,14 @@ async function loadGeminiCookiesFromCDP(
     purpose: "Gemini manual-login cookie extraction (no keychain)",
     log,
   });
+  // Keep the window on any failure so the user can finish or fix the sign-in; cleared on success.
+  let preserveBrowser = true;
   try {
     const client = session.client;
     const { Network, Page, Runtime } = client;
     await Network.enable({});
     await Page.enable();
 
-    log?.("[gemini-web] Navigating to the configured Gemini account for sign-in/cookie capture...");
-    await Page.navigate({ url: buildGeminiAppUrl(authuser) });
-    await delay(2_000);
     if (authuser) {
       if (
         !Runtime ||
@@ -147,15 +154,11 @@ async function loadGeminiCookiesFromCDP(
         );
       }
       await Runtime.enable();
-      const { result } = await Runtime.evaluate({
-        expression: "location.href",
-        returnByValue: true,
-      });
-      if (typeof result?.value !== "string") {
-        throw new Error("Gemini did not expose its resolved account URL.");
-      }
-      resolveGeminiAccountPathPrefix(result.value, authuser);
     }
+
+    log?.("[gemini-web] Navigating to the configured Gemini account for sign-in/cookie capture...");
+    await Page.navigate({ url: buildGeminiAppUrl(authuser) });
+    await delay(2_000);
 
     const pollTimeoutMs = 5 * 60_000;
     const pollIntervalMs = 2_000;
@@ -168,8 +171,22 @@ async function loadGeminiCookiesFromCDP(
       cookieMap = buildGeminiCookieMap(cookies);
 
       if (hasRequiredGeminiCookies(cookieMap)) {
-        log?.(`[gemini-web] Extracted ${Object.keys(cookieMap).length} Gemini cookie(s) via CDP.`);
-        return { cookieMap, warnings: [] };
+        let href: unknown;
+        if (authuser) {
+          href = (await Runtime?.evaluate({ expression: "location.href", returnByValue: true }))
+            ?.result?.value;
+          if (typeof href !== "string")
+            throw new Error("Gemini did not expose its resolved account URL.");
+        }
+        // With a selector, wait until the post-login redirect is back on gemini.google.com.
+        if (typeof href !== "string" || isGeminiOrigin(href)) {
+          if (typeof href === "string") resolveGeminiAccountPathPrefix(href, authuser);
+          log?.(
+            `[gemini-web] Extracted ${Object.keys(cookieMap).length} Gemini cookie(s) via CDP.`,
+          );
+          preserveBrowser = false;
+          return { cookieMap, warnings: [] };
+        }
       }
 
       const now = Date.now();
@@ -185,7 +202,7 @@ async function loadGeminiCookiesFromCDP(
 
     throw new Error("Timed out waiting for Google sign-in (5 minutes). Please sign in and retry.");
   } finally {
-    await session.close();
+    await session.close({ preserveBrowser });
   }
 }
 
@@ -202,6 +219,7 @@ async function runGeminiThinkingViaBrowser(
     purpose: `Gemini ${thinkingMode}`,
     log,
   });
+  let preserveBrowser = false;
   try {
     const client = session.client;
     const { Runtime, Page } = client;
@@ -226,13 +244,22 @@ async function runGeminiThinkingViaBrowser(
     log?.("[gemini-web] Navigating to gemini.google.com...");
     await Page.navigate({ url: buildGeminiAppUrl(authuser) });
     await delay(3_000);
-    if (authuser) {
-      const currentUrl = await evaluate<string>("location.href");
-      if (!currentUrl) throw new Error("Gemini did not expose its resolved account URL.");
-      resolveGeminiAccountPathPrefix(currentUrl, authuser);
-    }
 
-    const domResult = await runProviderDomFlow(geminiThinkingDomProvider, {
+    const provider = {
+      ...geminiThinkingDomProvider,
+      waitForUi: async (ctx: Parameters<typeof geminiThinkingDomProvider.waitForUi>[0]) => {
+        preserveBrowser = true; // keep the window if the page is not ready or the account is wrong
+        await geminiThinkingDomProvider.waitForUi(ctx);
+        if (authuser) {
+          const currentUrl = await evaluate<string>("location.href");
+          if (!currentUrl) throw new Error("Gemini did not expose its resolved account URL.");
+          resolveGeminiAccountPathPrefix(currentUrl, authuser);
+        }
+        preserveBrowser = false;
+      },
+    };
+
+    const domResult = await runProviderDomFlow(provider, {
       prompt,
       evaluate,
       delay,
@@ -247,7 +274,7 @@ async function runGeminiThinkingViaBrowser(
     log?.(`[gemini-web] Thinking response received (${domResult.text.length} chars).`);
     return domResult;
   } finally {
-    await session.close();
+    await session.close({ preserveBrowser });
   }
 }
 
@@ -535,7 +562,6 @@ export function createGeminiWebExecutor(
                 `No images generated. Response text:\n${out.text || "(empty response)"}`,
               );
             }
-
           } else if (generateImagePath) {
             const out = await runGeminiWebWithFallback({
               prompt,

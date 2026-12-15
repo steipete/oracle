@@ -224,4 +224,69 @@ describe("openGeminiBrowserSession", () => {
     );
     homedirSpy.mockRestore();
   });
+
+  it("retains the local browser window when close requests preserveBrowser, while keeping normal close unchanged", async () => {
+    const kill = vi.fn();
+    const clientClose = vi.fn(async () => undefined);
+    launchChrome.mockResolvedValue({ port: 9222, pid: 12345, kill });
+    connectWithNewTab.mockResolvedValue({
+      targetId: "target-1",
+      client: { close: clientClose },
+    });
+
+    const { openGeminiBrowserSession } =
+      await import("../../src/gemini-web/browserSessionManager.js");
+
+    const preserved = await openGeminiBrowserSession({
+      browserConfig: { manualLoginProfileDir: tempRoot },
+      keepBrowserDefault: false,
+      purpose: "preserve-test",
+    });
+    await preserved.close({ preserveBrowser: true });
+    expect(clientClose).toHaveBeenCalledTimes(1);
+    expect(closeTab).not.toHaveBeenCalled();
+    expect(kill).not.toHaveBeenCalled();
+    expect(cleanupStaleProfileState).not.toHaveBeenCalled();
+
+    const normal = await openGeminiBrowserSession({
+      browserConfig: { manualLoginProfileDir: tempRoot },
+      keepBrowserDefault: false,
+      purpose: "normal-close-test",
+    });
+    await normal.close();
+    expect(closeTab).toHaveBeenCalledWith(9222, "target-1", expect.any(Function));
+    expect(clientClose).toHaveBeenCalledTimes(2);
+    expect(kill).toHaveBeenCalledTimes(1);
+    expect(cleanupStaleProfileState).toHaveBeenCalledTimes(1);
+  });
+
+  it("preserves the remote target when close requests preserveBrowser", async () => {
+    const endpoint = {
+      host: "host.example",
+      port: 9333,
+      browserWSEndpoint: "ws://host.example:9333/devtools/browser/fixture",
+      profileRoot: null,
+    };
+    resolveAttachRunningConnection.mockResolvedValue(endpoint);
+    const close = vi.fn(async () => undefined);
+    connectToRemoteChrome.mockResolvedValue({
+      client: { close: vi.fn() },
+      targetId: "owned-tab",
+      close,
+    });
+
+    const { openGeminiBrowserSession } =
+      await import("../../src/gemini-web/browserSessionManager.js");
+    const session = await openGeminiBrowserSession({
+      browserConfig: {
+        attachRunning: true,
+        remoteChrome: { host: endpoint.host, port: endpoint.port },
+      },
+      keepBrowserDefault: false,
+      purpose: "remote-preserve-test",
+    });
+
+    await session.close({ preserveBrowser: true });
+    expect(close).toHaveBeenCalledWith({ preserveTarget: true });
+  });
 });

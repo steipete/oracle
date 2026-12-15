@@ -23,7 +23,7 @@ export interface GeminiBrowserSession {
   port: number;
   client: ChromeClient;
   targetId?: string;
-  close: () => Promise<void>;
+  close: (options?: { preserveBrowser?: boolean }) => Promise<void>;
 }
 
 export interface OpenGeminiBrowserSessionInput {
@@ -62,7 +62,8 @@ export async function openGeminiBrowserSession(
       port: endpoint.port,
       client: connection.client,
       targetId: connection.targetId,
-      close: () => connection.close({ preserveTarget: keepBrowser }),
+      close: (options) =>
+        connection.close({ preserveTarget: keepBrowser || Boolean(options?.preserveBrowser) }),
     };
   }
 
@@ -104,8 +105,8 @@ export async function openGeminiBrowserSession(
   const client = connection.client;
   const targetId = connection.targetId;
 
-  const close = async (): Promise<void> => {
-    if (keepBrowser) {
+  const close = async (options?: { preserveBrowser?: boolean }): Promise<void> => {
+    if (keepBrowser || options?.preserveBrowser) {
       try {
         await client.close();
       } catch {
