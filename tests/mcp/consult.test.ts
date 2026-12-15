@@ -449,14 +449,14 @@ describe("summarizeModelRunsForConsult", () => {
     });
   });
 
-  test.each(["pro", "heavy"] as const)("rejects saved %s on GPT-6.3 Astra", (thinkingTime) => {
+  test("passes saved Pro to the GPT-6.3 Astra picker but still rejects Heavy", () => {
+    const request = { env: {}, runModel: "gpt-6.3-astra" as const };
+    expect(
+      buildConsultBrowserConfig({ ...request, userConfig: { browser: { thinkingTime: "pro" } } }),
+    ).toMatchObject({ desiredModel: "GPT-6.3 Astra", thinkingTime: "pro" });
     expect(() =>
-      buildConsultBrowserConfig({
-        userConfig: { browser: { thinkingTime } },
-        env: {},
-        runModel: "gpt-6.3-astra",
-      }),
-    ).toThrow(/GPT-6\.3 Astra does not support/);
+      buildConsultBrowserConfig({ ...request, userConfig: { browser: { thinkingTime: "heavy" } } }),
+    ).toThrow(/GPT-6\.3 Astra does not support heavy/);
   });
 
   test("supports gpt-6-pro through MCP browser consult config", () => {
