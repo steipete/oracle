@@ -3415,6 +3415,7 @@ describe("unified Intelligence picker with Advanced -> Effort submenu", () => {
     "4-tier Pro": FOUR_TIER_PRO,
     "4-tier Extra High": FOUR_TIER_EXTRA_HIGH,
     "6-tier Default": SIX_TIER_DEFAULT,
+    "6.3 Default": ["Instant", "Medium", "High", "Light", "Medium", "Pro"],
   };
   const RIGHT = "ArrowRight";
   const LEFT = "ArrowLeft";
@@ -3461,6 +3462,40 @@ describe("unified Intelligence picker with Advanced -> Effort submenu", () => {
     ["6-tier Default", 0, "extended", "gpt-5.6-sol", "switched", "High", [RIGHT, RIGHT], 2],
     ["6-tier Default", 1, "standard", "gpt-5.6-sol", "already-selected", "Medium", [], 1],
     ["6-tier Default", 0, "pro", "gpt-5.6-sol", "option-disabled", "Pro", [], 0],
+    ["6-tier Default", 5, "light", "GPT-6.3 Astra", "switched", "Instant", Array(5).fill(LEFT), 0],
+    [
+      "6-tier Default",
+      2,
+      "light",
+      "GPT-6.3 Astra",
+      "switched",
+      "Instant",
+      [RIGHT, LEFT, LEFT, LEFT],
+      0,
+    ],
+    [
+      "6-tier Default",
+      0,
+      "light",
+      "GPT-6.3 Astra",
+      "switched",
+      "Instant",
+      [...Array(3).fill(RIGHT), ...Array(3).fill(LEFT)],
+      0,
+    ],
+    ["6.3 Default", 0, "standard", null, "selection-unverified", "", [], 0],
+    ["6.3 Default", 0, "light", "GPT-6.3 Astra", "switched", "Light", Array(3).fill(RIGHT), 3],
+    ["6.3 Default", 0, "pro", null, "switched", "Pro", Array(5).fill(RIGHT), 5],
+    ["6.3 Default", 1, "light", null, "switched", "Instant", [LEFT], 0],
+    ["6.3 Default", 2, "standard", "GPT-6.3 Astra", "switched", "Medium", [RIGHT, RIGHT], 4],
+    ["6.3 Default", 3, "standard", null, "switched", "Medium", [RIGHT], 4],
+    ["6.3 Default", 3, "extended", null, "option-disabled", "Extended", [], 3],
+    ["6.3 Default", 4, "light", null, "switched", "Light", [LEFT], 3],
+    ["6.3 Default", 4, "extended", "GPT-6.3 Astra", "option-disabled", "Extended", [], 4],
+    ["6.3 Default", 4, "pro", "GPT-6.3 Astra", "switched", "Pro", [RIGHT], 5],
+    ["6.3 Default", 5, "standard", "GPT-6.3 Astra", "switched", "Medium", [LEFT], 4],
+    ["6.3 Default", 5, "light", "GPT-6.3 Astra", "switched", "Light", [LEFT, LEFT], 3],
+    ["6.3 Default", 5, "extended", null, "option-disabled", "Extended", [LEFT, RIGHT], 5],
   ])(
     "%s slider from %i selects %s for %s: %s %s",
     async (layout, index, level, model, status, label, keys, finalIndex) => {
