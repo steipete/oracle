@@ -330,7 +330,7 @@ function buildThinkingTimeExpression(
   const targetModelFamilyLiteral = JSON.stringify(
     /\bsol\b/i.test(desiredModel ?? "")
       ? "first"
-      : JSON.parse(targetIsAstraGpt6Literal)
+      : JSON.parse(targetIsAstraGpt6Literal) || /\bastra\b/i.test(desiredModel ?? "")
         ? "second"
         : null,
   );
@@ -1156,29 +1156,33 @@ function buildThinkingTimeExpression(
           slot('extended', 'second'),
           slot('pro', 'second'),
         ],
+        [
+          slot('light', 'first'),
+          slot('standard', 'first'),
+          slot('extended', 'first'),
+          slot('light', 'second'),
+          slot('standard', 'second'),
+          slot('pro', 'second'),
+        ],
       ];
       // Preserve the legacy Pro-model + extended contract on unified pickers.
       const target = TARGET_MODEL_KIND === 'pro' && TARGET_LEVEL === 'extended' ? 'pro' : TARGET_LEVEL;
       const layoutTargetIndex = (layout, currentIndex) => {
         const allLevel = layout.flatMap((candidate, idx) => (candidate.level === target ? [idx] : []));
         if (allLevel.length === 0) return -1;
-        if (TARGET_MODEL_FAMILY) {
-          const matched = allLevel.filter(
-            (idx) => !layout[idx].family || layout[idx].family === TARGET_MODEL_FAMILY,
-          );
-          return matched.length === 1 ? matched[0] : -1;
-        }
-        if (allLevel.length === 1) return allLevel[0];
-        const observedFamily = layout[currentIndex]?.family ?? null;
-        if (!observedFamily) return null;
+        // Only Pro can cross families without an explicit model request.
+        const family = TARGET_MODEL_FAMILY ?? (target === 'pro' ? null : layout[currentIndex].family);
+        if (!family) return allLevel.length === 1 ? allLevel[0] : null;
         const matched = allLevel.filter(
-          (idx) => !layout[idx].family || layout[idx].family === observedFamily,
+          (idx) => !layout[idx].family || layout[idx].family === family,
         );
-        return matched.length === 1 ? matched[0] : null;
+        return matched.length === 1 ? matched[0] : -1;
       };
       const goalIn = (layouts, currentIndex) => {
         const goals = layouts.map((layout) => layoutTargetIndex(layout, currentIndex));
         if (goals.includes(null)) return null;
+        // When layouts disagree, head for the farthest goal. Each keypress drops the
+        // layouts whose announced tier no longer matches.
         return Math.max(-1, ...goals);
       };
       const simpleView = () => {
@@ -1197,7 +1201,7 @@ function buildThinkingTimeExpression(
           return failure('selection-unverified');
         }
       }
-      const resolve = () => {
+      const resolve = (candidates = SLIDER_LAYOUTS) => {
         const currentSimple = simpleView();
         if (!isActiveSimple(currentSimple)) return null;
         const slider = currentSimple.querySelector('[data-model-reasoning-effort-slider]') ??
@@ -1237,10 +1241,10 @@ function buildThinkingTimeExpression(
         const now = thumb.getAttribute('aria-valuenow') ?? '';
         if (thumb.getAttribute('aria-valuemin') !== '0' || !/^\\d$/.test(maximum) || !/^\\d$/.test(now)) return null;
         const index = Number(now);
-        const layouts = SLIDER_LAYOUTS.filter((layout) =>
+        const layouts = candidates.filter((layout) =>
           layout.length === Number(maximum) + 1 && layout[index]?.level === level);
         if (!layouts.length) return null;
-        return { control, label, index, level, maximum: Number(maximum), goal: goalIn(layouts, index) };
+        return { control, label, index, level, layouts, maximum: Number(maximum), goal: goalIn(layouts, index) };
       };
       let current = resolve();
       const finish = (result) => { closeOpenMenus(); return result; };
@@ -1258,7 +1262,8 @@ function buildThinkingTimeExpression(
         return finish(failure('option-not-found'));
       }
       const start = current.index;
-      const maxPresses = current.maximum;
+      // Heading for the wrong layout's goal can overshoot and come back.
+      const maxPresses = current.maximum * 2;
       const targetLabel = target === 'extra-high'
         ? 'Extra High'
         : target.slice(0, 1).toUpperCase() + target.slice(1);
@@ -1273,7 +1278,7 @@ function buildThinkingTimeExpression(
         state.control.dispatchEvent(new KeyboardEvent('keydown', { key, code: key, bubbles: true, cancelable: true }));
         while (performance.now() < until) {
           await sleep(100);
-          const next = resolve();
+          const next = resolve(state.layouts);
           if (next && next.index !== state.index) return next;
         }
         return null;
