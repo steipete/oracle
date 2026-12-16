@@ -1193,7 +1193,12 @@ function buildThinkingTimeExpression(
       if (!simple || !isActiveSimple(simple) || !isVisible(simple)) return null;
       if (TARGET_IS_ASTRA_GPT6 && simple.getAttribute('data-model-picker-view') === 'simple') {
         const checked = menu.querySelector?.('[data-model-picker-view] [role="menuitemradio"][aria-checked="true"]');
-        if (!['GPT-6', 'Latest', '最新', '최신'].includes((checked?.textContent ?? '').normalize('NFC').trim())) {
+        // The merged picker checks no radio; its view toggle names the model in an attribute.
+        const selection = menu.querySelector?.('[data-model-picker-view] [data-model-selection-label]')
+          ?.getAttribute('data-model-selection-label') ?? '';
+        const checkedIsGpt6 = ['GPT-6', 'Latest', '最新', '최신'].includes((checked?.textContent ?? '').normalize('NFC').trim());
+        const toggleIsGpt6 = !checked && ['gpt-6', 'gpt-6-thinking', 'gpt-6-pro'].includes(selection.trim().toLowerCase());
+        if (!checkedIsGpt6 && !toggleIsGpt6) {
           return failure('selection-unverified');
         }
       }
@@ -1202,7 +1207,9 @@ function buildThinkingTimeExpression(
         if (!isActiveSimple(currentSimple)) return null;
         const slider = currentSimple.querySelector('[data-model-reasoning-effort-slider]') ??
           currentSimple.querySelector('[data-model-picker-power-slider]') ?? (currentSimple.getAttribute('data-reasoning-slider') != null ? currentSimple : null);
-        const control = slider?.closest?.('[role="menuitem"]');
+        // The merged picker nests the keyboard owner inside the power-slider wrapper.
+        const control = slider?.closest?.('[role="menuitem"]') ??
+          slider?.querySelector?.('[role="menuitem"][data-reasoning-slider]');
         const thumb = slider?.querySelector?.('[role="slider"]');
         if (!control || !thumb || !isVisible(control)) return null;
         // The selected label leads localized aria-describedby prose, while punctuation
