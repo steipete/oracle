@@ -2857,6 +2857,12 @@ describe("unified Intelligence picker with Advanced -> Effort submenu", () => {
       if (selector === '[data-model-picker-view="simple"]') {
         return this.attrs["data-model-picker-view"] === "simple";
       }
+      if (selector === '[data-model-picker-view] [data-model-selection-label]') {
+        return this.attrs["data-model-selection-label"] !== undefined;
+      }
+      if (selector === '[role="menuitem"][data-reasoning-slider]') {
+        return role === "menuitem" && this.attrs["data-reasoning-slider"] !== undefined;
+      }
       if (selector === "[data-model-picker-power-slider]") {
         return this.attrs["data-model-picker-power-slider"] !== undefined;
       }
@@ -3191,6 +3197,64 @@ describe("unified Intelligence picker with Advanced -> Effort submenu", () => {
     dom.control.children.push(currentSlider);
     return { ...dom, documentStub, trigger, menu };
   }
+
+  // Mirrors the merged picker observed 2026-12-16: no model radio is checked, the view toggle
+  // names the model in data-model-selection-label, and the Power keyboard owner sits INSIDE the
+  // data-model-picker-power-slider wrapper rather than around it.
+  function buildMergedPicker(currentIndex: number, selectionLabel = "gpt-6-thinking") {
+    const dom = buildDirectSlider(currentIndex, ["Instant", "Medium", "High", "Pro"], 3);
+    dom.control.setAttribute("data-reasoning-slider", "true");
+    dom.control.children.splice(0, dom.control.children.length, dom.thumb);
+    const powerSlider = new Node("", { "data-model-picker-power-slider": "" }, [dom.control]);
+    const toggle = new Node("6Medium", { role: "menuitem", "aria-label": "Select model" }, [
+      new Node("6", { "data-model-selection-label": selectionLabel }),
+    ]);
+    const simple = new Node("", { "data-model-picker-view": "simple" }, [toggle, powerSlider]);
+    const radios = ["Default", "GPT-6.3 Astra", "GPT-6.2 Sol", "GPT-6.1 Terra", "GPT-6 Luna"].map(
+      (label) => new Node(label, { role: "menuitemradio", "aria-checked": "false" }),
+    );
+    const trigger = new Node("Select effort", {
+      id: "current-model-trigger",
+      "data-codex-intelligence-trigger": "true",
+      "aria-haspopup": "menu",
+      "aria-expanded": "true",
+    });
+    const menu = new Node("6 Medium", { role: "menu", "aria-labelledby": trigger.id }, [
+      simple,
+      ...radios,
+    ]);
+    const documentStub = {
+      body: new Node(""),
+      getElementById: (id: string) => (id === "slider-announcement" ? dom.announcement : null),
+      querySelector: (selector: string) =>
+        selector.includes("data-codex-intelligence-trigger") ? trigger : null,
+      querySelectorAll: (selector: string) =>
+        selector.includes('role="menu"') || selector.includes("data-radix") ? [menu] : [],
+      dispatchEvent: () => true,
+    };
+    return { ...dom, documentStub };
+  }
+
+  it("moves the merged picker's nested Power slider to Pro for GPT-6", async () => {
+    const dom = buildMergedPicker(1);
+    await expect(run(dom.documentStub, "pro", "GPT-6")).resolves.toEqual({
+      status: "switched",
+      label: "Pro",
+    });
+    expect(dom.thumb.getAttribute("aria-valuenow")).toBe("3");
+    expect(dom.keys).toEqual(["ArrowRight", "ArrowRight"]);
+  });
+
+  it.each(["gpt-6.3-astra", "gpt-6-luna", "gpt-5.6-sol", ""])(
+    "refuses the merged picker when its toggle names %s instead of GPT-6",
+    async (label) => {
+      const dom = buildMergedPicker(3, label);
+      await expect(run(dom.documentStub, "pro", "GPT-6")).resolves.toMatchObject({
+        status: "selection-unverified",
+      });
+      expect(dom.keys).toHaveLength(0);
+    },
+  );
 
   it("verifies the current GPT-6 Pro picker from GPT-6 radio and Pro slider", async () => {
     const dom = buildCurrentAstraPicker(4);
