@@ -1,4 +1,5 @@
 import { runInNewContext } from "node:vm";
+import { FakeDocument, FakeElement as ElementFixture } from "./domFixture.js";
 import { describe, expect, test } from "vitest";
 import {
   buildAssistantExtractorForTest,
@@ -146,21 +147,34 @@ describe("browser automation expressions", () => {
     expect(expression).toContain("return null;");
   });
 
-  test("markdown fallback filters user turns and respects assistant indicators", () => {
-    const expression = buildMarkdownFallbackExtractorForTest("2");
-    expect(expression).not.toContain("const MIN_TURN_INDEX = (MIN_TURN_INDEX");
-    expect(expression).toContain("const __minTurn");
-    expect(expression).toContain("role !== 'user'");
-    expect(expression).toContain("copy-turn-action-button");
-    expect(expression).toContain(CONVERSATION_TURN_SELECTOR);
-    expect(expression).toContain("turn.contains?.(node)");
-  });
-
-  test("markdown fallback does not self-reference MIN_TURN_INDEX literal", () => {
-    const expression = buildMarkdownFallbackExtractorForTest("MIN_TURN_INDEX");
-    expect(expression).toContain("MIN_TURN_INDEX");
-    expect(expression).not.toContain("const MIN_TURN_INDEX = (MIN_TURN_INDEX");
-    expect(expression).toContain("const __minTurn");
+  test("markdown fallback respects user ownership, minimum turn and completion controls", () => {
+    const turn = (index: number, role: string, text: string) =>
+      new ElementFixture(
+        "article",
+        { "data-testid": `conversation-turn-${index}`, "data-turn": role },
+        [
+          new ElementFixture("div", { class: "markdown" }, [], text),
+          new ElementFixture("button", { "data-testid": "copy-turn-action-button" }),
+        ],
+      );
+    const main = new ElementFixture("main", {}, [
+      turn(0, "assistant", "Old answer"),
+      turn(1, "user", "Review the files"),
+    ]);
+    const document = new FakeDocument([main]);
+    const extract = (min: number) =>
+      runInNewContext(`${buildMarkdownFallbackExtractorForTest("MIN_TURN_INDEX")}()`, {
+        document,
+        MIN_TURN_INDEX: min,
+      });
+    expect(extract(1)).toBeNull();
+    main.append(turn(2, "assistant", "Current answer"));
+    expect(extract(2)).toMatchObject({
+      text: "Current answer",
+      turnIndex: 2,
+      completionVisible: true,
+    });
+    expect(extract(3)).toBeNull();
   });
 
   test("copy expression scopes to assistant turn buttons", () => {

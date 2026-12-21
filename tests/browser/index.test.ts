@@ -14,6 +14,7 @@ import {
   shouldPreferSystemTmpDirForTest,
   shouldPreserveBrowserOnErrorForTest,
 } from "../../src/browser/index.js";
+import { buildCompletionVisibilityExpressionForTest } from "../../src/browser/actions/assistantResponse.js";
 import { resolveBrowserConfig } from "../../src/browser/config.js";
 import { redactBrowserConfigForDebugLog } from "../../src/browser/configLogging.js";
 import { BrowserAutomationError } from "../../src/oracle/errors.js";
@@ -825,7 +826,7 @@ describe("ChatGPT UI warning detection", () => {
           if (expression.includes("extractAssistantTurn")) {
             return { result: { value: reloaded ? complete : partial } };
           }
-          if (expression.includes("Find the LAST assistant turn")) {
+          if (expression === buildCompletionVisibilityExpressionForTest(complete)) {
             return { result: { value: reloaded } };
           }
           return { result: { value: false } };

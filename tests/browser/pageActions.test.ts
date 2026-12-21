@@ -20,6 +20,10 @@ import {
   buildWelcomeBackAccountPickerExpressionForTest,
   buildChatModeProbeExpressionForTest,
 } from "../../src/browser/actions/navigation.js";
+import {
+  buildAssistantSnapshotExpressionForTest,
+  buildCompletionVisibilityExpressionForTest,
+} from "../../src/browser/actions/assistantResponse.js";
 import * as attachments from "../../src/browser/actions/attachments.js";
 import * as attachmentDataTransfer from "../../src/browser/actions/attachmentDataTransfer.js";
 import type { ChromeClient } from "../../src/browser/types.js";
@@ -2228,49 +2232,16 @@ describe("waitForAssistantResponse", () => {
     expect(terminateExecution).toHaveBeenCalledOnce();
   });
 
-  test("returns captured assistant payload", async () => {
-    vi.useFakeTimers();
-    try {
-      const payload = {
-        text: "Answer to the question.",
-        html: "<p>Answer to the question.</p>",
-        messageId: "mid",
-        turnId: "tid",
-      };
-      const evaluate = vi
-        .fn()
-        .mockImplementation(async (params: { expression?: string; awaitPromise?: boolean }) => {
-          if (params?.awaitPromise) {
-            return { result: { type: "object", value: payload } };
-          }
-          const expression = String(params?.expression ?? "");
-          if (expression.includes("extractAssistantTurn")) {
-            return { result: { value: payload } };
-          }
-          // A finished turn's action bar is present -> the terminal gate proves completion (proofA).
-          if (expression.includes("Find the LAST assistant turn")) {
-            return { result: { value: true } };
-          }
-          return { result: { value: false } };
-        });
-      const runtime = { evaluate } as unknown as ChromeClient["Runtime"];
-      const promise = waitForAssistantResponse(runtime, 30_000, logger);
-      await vi.advanceTimersByTimeAsync(4_000);
-      const result = await promise;
-      expect(result.text).toBe("Answer to the question.");
-      expect(result.meta).toEqual({ messageId: "mid", turnId: "tid" });
-    } finally {
-      vi.useRealTimers();
-    }
+  const completionProbe = buildCompletionVisibilityExpressionForTest({
+    messageId: "mid",
+    turnId: "tid",
   });
+  const snapshotProbe = buildAssistantSnapshotExpressionForTest();
 
-  test("aborts poller when evaluation wins (no background polling)", async () => {
+  test("returns the captured answer and stops polling when the observer wins", async () => {
     vi.useFakeTimers();
     try {
       let snapshotCalls = 0;
-      // Use a confident-length answer so the fast path returns directly; a
-      // sub-16-char capture would (intentionally) trigger the short-response
-      // confirmation watchdog, which this test is not exercising.
       const answerText = "Answer to the question.";
       const payload = {
         text: answerText,
@@ -2285,7 +2256,7 @@ describe("waitForAssistantResponse", () => {
             return { result: { type: "object", value: payload } };
           }
           const expression = String(params?.expression ?? "");
-          if (expression.includes("extractAssistantTurn")) {
+          if (expression === snapshotProbe) {
             snapshotCalls += 1;
             // First snapshot call is the watchdog poller; keep it slow so the evaluation wins the race.
             if (snapshotCalls === 1) {
@@ -2293,8 +2264,8 @@ describe("waitForAssistantResponse", () => {
             }
             return { result: { value: payload } };
           }
-          if (expression.includes("Find the LAST assistant turn")) {
-            return { result: { value: true } }; // action bar present -> proofA
+          if (expression === completionProbe) {
+            return { result: { value: true } };
           }
           return { result: { value: false } };
         });
@@ -2305,8 +2276,7 @@ describe("waitForAssistantResponse", () => {
       const result = await promise;
       expect(result.text).toBe(answerText);
 
-      // The confirm re-poll is FOREGROUND; once the promise resolves there must be no further
-      // (background) polling — the poller is aborted when the evaluation path wins.
+      expect(result.meta).toEqual({ messageId: "mid", turnId: "tid" });
       const callsAtReturn = evaluate.mock.calls.length;
       await vi.advanceTimersByTimeAsync(5_000);
       expect(evaluate.mock.calls.length).toBe(callsAtReturn);
@@ -2335,14 +2305,14 @@ describe("waitForAssistantResponse", () => {
           const expression = String(params.expression ?? "");
           // The stub "I" is captured mid-stream; the full answer and its action bar arrive at 3.5s.
           const done = Date.now() - startedAt >= 3_500;
-          if (expression.includes("extractAssistantTurn")) {
+          if (expression === snapshotProbe) {
             snapshotCalls += 1;
             if (snapshotCalls === 1) {
               await new Promise((resolve) => setTimeout(resolve, 50));
             }
             return { result: { value: done ? complete : partial } };
           }
-          if (expression.includes("Find the LAST assistant turn")) {
+          if (expression === completionProbe) {
             return { result: { value: done } }; // action bar only once the turn finishes
           }
           return { result: { value: false } };
@@ -2373,7 +2343,7 @@ describe("waitForAssistantResponse", () => {
             return { result: { type: "object", value: partial } };
           }
           const expression = String(params.expression ?? "");
-          if (expression.includes("extractAssistantTurn")) {
+          if (expression === snapshotProbe) {
             return { result: { value: partial } };
           }
           return { result: { value: false } };
@@ -2403,7 +2373,7 @@ describe("waitForAssistantResponse", () => {
             return new Promise(() => undefined);
           }
           const expression = String(params.expression ?? "");
-          if (expression.includes("extractAssistantTurn")) {
+          if (expression === snapshotProbe) {
             return { result: { value: partial } };
           }
           return { result: { value: false } };
@@ -2443,7 +2413,7 @@ describe("waitForAssistantResponse", () => {
             return { result: { type: "object", value: partial } };
           }
           const expression = String(params.expression ?? "");
-          if (expression.includes("extractAssistantTurn")) {
+          if (expression === snapshotProbe) {
             snapshotCalls += 1;
             if (snapshotCalls === 1) {
               await new Promise((resolve) => setTimeout(resolve, 50));
@@ -2451,7 +2421,7 @@ describe("waitForAssistantResponse", () => {
             return { result: { value: snapshotCalls <= 5 ? partial : complete } };
           }
           // Still rendering while the first paragraph shows: no action bar until the turn finishes.
-          if (expression.includes("Find the LAST assistant turn")) {
+          if (expression === completionProbe) {
             return { result: { value: snapshotCalls > 5 } };
           }
           return { result: { value: false } };
@@ -2487,13 +2457,13 @@ describe("waitForAssistantResponse", () => {
             return { result: { type: "object", value: answer } };
           }
           const expression = String(params.expression ?? "");
-          if (expression.includes("extractAssistantTurn")) {
+          if (expression === snapshotProbe) {
             return { result: { value: answer } };
           }
           if (expression.includes("return readThinkingActivity()")) {
             throw new Error("thinking evaluate failed");
           }
-          if (expression.includes("Find the LAST assistant turn")) {
+          if (expression === completionProbe) {
             return { result: { value: true } };
           }
           return { result: { value: false } };
@@ -2523,10 +2493,10 @@ describe("waitForAssistantResponse", () => {
             return { result: { type: "object", value: answer } };
           }
           const expression = String(params.expression ?? "");
-          if (expression.includes("extractAssistantTurn")) {
+          if (expression === snapshotProbe) {
             return { result: { value: answer } };
           }
-          if (expression.includes("Find the LAST assistant turn")) {
+          if (expression === completionProbe) {
             return { result: { value: true } };
           }
           return { result: { value: false } };
@@ -2579,7 +2549,7 @@ describe("waitForAssistantResponse", () => {
           throw new Error("observer failed");
         }
         const expression = typeof params?.expression === "string" ? params.expression : "";
-        if (expression.includes("extractAssistantTurn")) {
+        if (expression === snapshotProbe) {
           return {
             result: {
               value: {
@@ -2592,7 +2562,7 @@ describe("waitForAssistantResponse", () => {
           };
         }
         // Recovered turn is finished (action bar present) -> the terminal gate confirms it.
-        if (expression.includes("Find the LAST assistant turn")) {
+        if (expression === completionProbe) {
           return { result: { value: true } };
         }
         return { result: { value: null } };
@@ -2657,11 +2627,8 @@ describe("waitForAssistantResponse", () => {
             return { result: { type: "object", value: streaming } };
           }
           const expression = String(params.expression ?? "");
-          if (expression.includes("extractAssistantTurn")) {
+          if (expression === snapshotProbe) {
             return { result: { value: streaming } };
-          }
-          if (expression.includes("Find the LAST assistant turn")) {
-            return { result: { value: false } };
           }
           return { result: { value: false } };
         });
@@ -2706,11 +2673,8 @@ describe("waitForAssistantResponse", () => {
               return { result: { type: "object", value: imageOnly } };
             }
             const expression = String(params.expression ?? "");
-            if (expression.includes("extractAssistantTurn")) {
+            if (expression === snapshotProbe) {
               return { result: { value: imageOnly } };
-            }
-            if (expression.includes("Find the LAST assistant turn")) {
-              return { result: { value: false } };
             }
             return { result: { value: false } };
           });
