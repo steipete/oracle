@@ -39,7 +39,7 @@ import { resolveClaudeModelId } from "./claude.js";
 import { renderMarkdownAnsi } from "../cli/markdownRenderer.js";
 import { createMarkdownStreamer } from "markdansi";
 import { executeBackgroundResponse } from "./background.js";
-import { formatTokenEstimate, formatTokenValue, resolvePreviewMode } from "./runUtils.js";
+import { formatTokenCount, formatTokenSummary, resolvePreviewMode } from "./runUtils.js";
 import { estimateUsdCost } from "tokentally";
 import {
   isOpenRouterBaseUrl,
@@ -433,9 +433,8 @@ export async function runOracle(
   });
   requestBody.model = effectiveModelId;
   const estimatedInputTokens = estimateRequestTokens(requestBody, modelConfig);
-  const tokenLabel = formatTokenEstimate(estimatedInputTokens, (text) =>
-    richTty ? chalk.green(text) : text,
-  );
+  const estimate = formatTokenCount(estimatedInputTokens);
+  const tokenLabel = richTty ? chalk.green(estimate) : estimate;
   const fileLabel = richTty ? chalk.magenta(fileCount.toString()) : fileCount.toString();
   const filesPhrase = fileCount === 0 ? "no files" : `${fileLabel} files`;
   const headerModelLabelBase = richTty ? chalk.cyan(modelConfig.model) : modelConfig.model;
@@ -844,15 +843,7 @@ export async function runOracle(
   const sessionIdContainsModel =
     typeof options.sessionId === "string" &&
     options.sessionId.toLowerCase().includes(modelConfig.model.toLowerCase());
-  const tokensDisplay = [inputTokens, outputTokens, reasoningTokens, totalTokens]
-    .map((value, index) => formatTokenValue(value, usage, index))
-    .join("/");
-  const tokensPart = (() => {
-    const parts = tokensDisplay.split("/");
-    if (parts.length !== 4) return tokensDisplay;
-    return `↑${parts[0]} ↓${parts[1]} ↻${parts[2]} Δ${parts[3]}`;
-  })();
-
+  const totals = { inputTokens, outputTokens, reasoningTokens, totalTokens };
   const modelPart = sessionIdContainsModel ? null : modelLabel;
   const actualInput = usage.input_tokens;
   const estActualPart = (() => {
@@ -872,7 +863,7 @@ export async function runOracle(
     elapsedMs,
     model: modelPart,
     costUsd: cost ?? null,
-    tokensPart,
+    tokensPart: formatTokenSummary(totals, usage),
     summaryExtraParts: options.sessionId ? [`sid=${options.sessionId}`] : null,
     detailParts: [
       estActualPart,
@@ -893,10 +884,7 @@ export async function runOracle(
     mode: "live",
     response,
     usage: {
-      inputTokens,
-      outputTokens,
-      reasoningTokens,
-      totalTokens,
+      ...totals,
       ...(cost != null ? { cost } : {}),
     },
     elapsedMs,

@@ -5,7 +5,7 @@ import { describe, expect, test, vi } from "vitest";
 import type { RunOracleOptions } from "../../src/oracle.js";
 import type { BrowserSessionConfig } from "../../src/sessionStore.js";
 import {
-  buildBrowserRunWarningsForTest,
+  buildBrowserRunWarnings,
   runBrowserSessionExecution,
 } from "../../src/browser/sessionRunner.js";
 import { BrowserRunCancelledError } from "../../src/oracle/errors.js";
@@ -486,7 +486,7 @@ describe("runBrowserSessionExecution", () => {
   });
 
   test("warns when a large browser Pro run finishes suspiciously quickly", () => {
-    const warnings = buildBrowserRunWarningsForTest({
+    const warnings = buildBrowserRunWarnings({
       runOptions: { ...baseRunOptions, model: "gpt-5.5-pro" },
       browserConfig: { desiredModel: "GPT-5.5 Pro" },
       inputTokens: 42_641,

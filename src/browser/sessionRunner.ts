@@ -1,11 +1,9 @@
-import type { ProviderNativeCaptureSummary } from "./chatgptConversation.js";
 import chalk from "chalk";
-import type { RunOracleOptions } from "../oracle.js";
-import { formatTokenCount } from "../oracle/runUtils.js";
+import type { RunOracleOptions, UsageSummary } from "../oracle.js";
+import { formatTokenSummary } from "../oracle/runUtils.js";
 import { formatFinishLine } from "../oracle/finishLine.js";
 import type {
   BrowserModelSelectionEvidence,
-  BrowserThinkingSelectionEvidence,
   BrowserRunWarning,
   BrowserSessionConfig,
   BrowserRuntimeMetadata,
@@ -21,7 +19,7 @@ import {
   materializeBrowserFallback,
 } from "./prompt.js";
 import { BrowserAutomationError, BrowserRunCancelledError } from "../oracle/errors.js";
-import type { BrowserArchiveResult, BrowserLogger, SavedBrowserFile } from "./types.js";
+import type { BrowserLogger } from "./types.js";
 import {
   appendArtifacts,
   saveBrowserTranscriptArtifact,
@@ -34,25 +32,21 @@ import {
   resolveBrowserModelDisplayName,
 } from "./modelDisplay.js";
 
-export interface BrowserExecutionResult {
-  usage: {
-    inputTokens: number;
-    outputTokens: number;
-    reasoningTokens: number;
-    totalTokens: number;
-  };
+export interface BrowserExecutionResult extends Pick<
+  BrowserRunResult,
+  | "archive"
+  | "modelSelection"
+  | "thinkingSelection"
+  | "providerNativeCapture"
+  | "warnings"
+  | "answerText"
+  | "artifacts"
+  | "savedFiles"
+  | "noFocus"
+> {
+  usage: UsageSummary;
   elapsedMs: number;
   runtime: BrowserRuntimeMetadata;
-  archive?: BrowserArchiveResult;
-  modelSelection?: BrowserModelSelectionEvidence;
-  thinkingSelection?: BrowserThinkingSelectionEvidence;
-  providerNativeCapture?: ProviderNativeCaptureSummary;
-  warnings?: BrowserRunWarning[];
-  answerText: string;
-  artifacts?: SessionArtifact[];
-  savedFiles?: SavedBrowserFile[];
-  /** The no-focus setting a remote host ran with; local runs leave it unset. */
-  noFocus?: boolean;
 }
 
 interface RunBrowserSessionArgs {
@@ -106,17 +100,7 @@ function isRequestedProBrowserRun(
   return candidates.some((value) => typeof value === "string" && /\bpro\b/i.test(value));
 }
 
-export function buildBrowserRunWarningsForTest(args: {
-  runOptions: RunOracleOptions;
-  browserConfig: BrowserSessionConfig;
-  inputTokens: number;
-  elapsedMs: number;
-  modelSelection?: BrowserModelSelectionEvidence;
-}): BrowserRunWarning[] {
-  return buildBrowserRunWarnings(args);
-}
-
-function buildBrowserRunWarnings(args: {
+export function buildBrowserRunWarnings(args: {
   runOptions: RunOracleOptions;
   browserConfig: BrowserSessionConfig;
   inputTokens: number;
@@ -150,7 +134,7 @@ export async function runBrowserSessionExecution(
   deps: BrowserSessionRunnerDeps = {},
 ): Promise<BrowserExecutionResult> {
   const assemblePrompt = deps.assemblePrompt ?? assembleBrowserPrompt;
-  const persistRuntimeHint = deps.persistRuntimeHint ?? (() => {});
+  const persistRuntimeHint = deps.persistRuntimeHint;
   const inputTimeoutMs = browserConfig.inputTimeoutMs ?? DEFAULT_BROWSER_CONFIG.inputTimeoutMs;
   let preparationAbandoned = false;
   let preparationTimeout: ReturnType<typeof setTimeout> | undefined;
@@ -229,8 +213,8 @@ async function executeAssembledBrowserSession({
   browserConfig: BrowserSessionConfig;
   log: (message?: string) => void;
   promptArtifacts: Awaited<ReturnType<typeof assembleBrowserPrompt>>;
-  executeBrowser: NonNullable<BrowserSessionRunnerDeps["executeBrowser"]>;
-  persistRuntimeHint: NonNullable<BrowserSessionRunnerDeps["persistRuntimeHint"]>;
+  executeBrowser: BrowserExecutor;
+  persistRuntimeHint: BrowserSessionRunnerDeps["persistRuntimeHint"];
   signal?: AbortSignal;
 }): Promise<BrowserExecutionResult> {
   if (runOptions.verbose) {
@@ -277,7 +261,7 @@ async function executeAssembledBrowserSession({
     modelStrategy: browserConfig.modelStrategy,
   });
   const headerLine = `Launching browser mode (${launchModel}) with ~${promptArtifacts.estimatedInputTokens.toLocaleString()} tokens.`;
-  const automationLogger: BrowserLogger = ((message?: string) => {
+  const automationLogger: BrowserLogger = (message) => {
     if (typeof message !== "string") return;
     const shouldAlwaysPrint =
       message.startsWith("[browser] ") &&
@@ -286,7 +270,7 @@ async function executeAssembledBrowserSession({
       );
     if (!runOptions.verbose && !shouldAlwaysPrint) return;
     log(message);
-  }) as BrowserLogger;
+  };
   automationLogger.verbose = Boolean(runOptions.verbose);
   automationLogger.sessionLog = runOptions.verbose ? log : () => {};
 
@@ -331,6 +315,7 @@ async function executeAssembledBrowserSession({
       signal,
       closeOwnedTabOnCancel: !executionBrowserConfig.keepBrowser,
       runtimeHintCb: async (runtime, modelSelection) => {
+        if (!persistRuntimeHint) return;
         const runtimeWithController = {
           ...runtime,
           controllerPid: runtime.controllerPid ?? process.pid,
@@ -372,12 +357,12 @@ async function executeAssembledBrowserSession({
   for (const warning of warnings) {
     log(chalk.yellow(`[browser] ${warning.message}`));
   }
+  const answerText = browserResult.answerMarkdown || browserResult.answerText || "";
   if (!runOptions.silent) {
     log(chalk.bold("Answer:"));
-    log(browserResult.answerMarkdown || browserResult.answerText || chalk.dim("(no text output)"));
+    log(answerText || chalk.dim("(no text output)"));
     log("");
   }
-  const answerText = browserResult.answerMarkdown || browserResult.answerText || "";
   const savedArtifacts = await ensureSessionArtifacts({
     sessionId: runOptions.sessionId,
     prompt: promptArtifacts.composerText,
@@ -393,23 +378,10 @@ async function executeAssembledBrowserSession({
     reasoningTokens: 0,
     totalTokens: promptArtifacts.estimatedInputTokens + browserResult.answerTokens,
   };
-  const tokensDisplay = [
-    usage.inputTokens,
-    usage.outputTokens,
-    usage.reasoningTokens,
-    usage.totalTokens,
-  ]
-    .map((value) => formatTokenCount(value))
-    .join("/");
-  const tokensPart = (() => {
-    const parts = tokensDisplay.split("/");
-    if (parts.length !== 4) return tokensDisplay;
-    return `↑${parts[0]} ↓${parts[1]} ↻${parts[2]} Δ${parts[3]}`;
-  })();
   const { line1, line2 } = formatFinishLine({
     elapsedMs: browserResult.tookMs,
     model: `${resolveBrowserModelDisplayName({ model: runOptions.model, evidence: modelSelection })}[browser]`,
-    tokensPart,
+    tokensPart: formatTokenSummary(usage),
     detailParts: [
       runOptions.file && runOptions.file.length > 0 ? `files=${runOptions.file.length}` : null,
     ],
