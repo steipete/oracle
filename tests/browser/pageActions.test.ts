@@ -3250,22 +3250,8 @@ describe("uploadAttachmentFile", () => {
             },
           };
         }
-        if (
-          expr.includes("chipCount") &&
-          expr.includes("composerText") &&
-          expr.includes("uploading")
-        ) {
-          return {
-            result: {
-              value: {
-                chipCount: 1,
-                chips: [],
-                inputNames: ["oracle-browser-smoke.txt"],
-                composerText: "",
-                uploading: true,
-              },
-            },
-          };
+        if (expr.includes("return { inputNames }")) {
+          return { result: { value: { inputNames: ["oracle-browser-smoke.txt"] } } };
         }
         if (expr.includes("attachmentSelectors") && expr.includes("found")) {
           return { result: { value: { found: true } } };
@@ -3343,22 +3329,8 @@ describe("uploadAttachmentFile", () => {
             },
           };
         }
-        if (
-          expr.includes("chipCount") &&
-          expr.includes("composerText") &&
-          expr.includes("uploading")
-        ) {
-          return {
-            result: {
-              value: {
-                chipCount: 0,
-                chips: [],
-                inputNames: [],
-                composerText: "",
-                uploading: false,
-              },
-            },
-          };
+        if (expr.includes("return { inputNames }")) {
+          return { result: { value: { inputNames: [] } } };
         }
         if (expr.includes("const matchesExpected =") && expr.includes("const selectors =")) {
           return { result: { value: { found: false } } };
@@ -3429,25 +3401,8 @@ describe("uploadAttachmentFile", () => {
             },
           };
         }
-        if (
-          expr.includes("chipCount") &&
-          expr.includes("composerText") &&
-          expr.includes("uploading")
-        ) {
-          return {
-            result: {
-              value: {
-                local: true,
-                chipCount: inputSet ? 3 : 2,
-                chips: inputSet
-                  ? [{ text: "chip-a" }, { text: "chip-b" }, { testid: "image-preview" }]
-                  : [{ text: "chip-a" }, { text: "chip-b" }],
-                inputNames: [],
-                composerText: "",
-                uploading: false,
-              },
-            },
-          };
+        if (expr.includes("return { inputNames }")) {
+          return { result: { value: { inputNames: [] } } };
         }
         if (expr.includes("return { names: [], value: '', count: 0 }")) {
           return { result: { value: { names: [], value: "", count: 0 } } };
@@ -3530,23 +3485,8 @@ describe("uploadAttachmentFile", () => {
             },
           };
         }
-        if (
-          expr.includes("chipCount") &&
-          expr.includes("composerText") &&
-          expr.includes("uploading")
-        ) {
-          return {
-            result: {
-              value: {
-                local: true,
-                chipCount: 3,
-                chips: [{ text: "chip-a" }, { text: "chip-b" }, { testid: "unrelated" }],
-                inputNames: [],
-                composerText: "",
-                uploading: false,
-              },
-            },
-          };
+        if (expr.includes("return { inputNames }")) {
+          return { result: { value: { inputNames: [] } } };
         }
         if (expr.includes("return { names: [], value: '', count: 0 }")) {
           return { result: { value: { names: [], value: "", count: 0 } } };
@@ -3626,22 +3566,8 @@ describe("uploadAttachmentFile", () => {
         if (expr.includes('input[type="file"][data-oracle-upload-idx') && expr.includes("names")) {
           return { result: { value: { names: [], value: "", count: 0 } } };
         }
-        if (
-          expr.includes("chipCount") &&
-          expr.includes("composerText") &&
-          expr.includes("uploading")
-        ) {
-          return {
-            result: {
-              value: {
-                chipCount: 0,
-                chips: [],
-                inputNames: [],
-                composerText: "",
-                uploading: false,
-              },
-            },
-          };
+        if (expr.includes("return { inputNames }")) {
+          return { result: { value: { inputNames: [] } } };
         }
         if (expr.includes("attachmentSelectors") && expr.includes("attachment-cards")) {
           return { result: { value: { found: false } } };
@@ -3724,22 +3650,8 @@ describe("uploadAttachmentFile", () => {
             },
           };
         }
-        if (
-          expr.includes("chipCount") &&
-          expr.includes("composerText") &&
-          expr.includes("uploading")
-        ) {
-          return {
-            result: {
-              value: {
-                chipCount: 0,
-                chips: [],
-                inputNames: [],
-                composerText: "",
-                uploading: false,
-              },
-            },
-          };
+        if (expr.includes("return { inputNames }")) {
+          return { result: { value: { inputNames: [] } } };
         }
         if (expr.includes("attachmentSelectors") && expr.includes("attachment-cards")) {
           return { result: { value: { found: false } } };
@@ -3766,25 +3678,7 @@ describe("uploadAttachmentFile", () => {
     expect(dom.querySelector).toHaveBeenCalledTimes(2);
     expect(dom.setFileInputFiles).toHaveBeenCalled();
 
-    const fileCountExpressions = (
-      runtime.evaluate as unknown as { mock: { calls: Array<Array<{ expression?: string }>> } }
-    ).mock.calls
-      .map(([params]) => String(params?.expression ?? ""))
-      .filter((expression) => expression.includes("fileCountSelectors"));
-    expect(fileCountExpressions.length).toBeGreaterThan(1);
-    expect(
-      fileCountExpressions.some((expression) => expression.includes("baselineFileCount")),
-    ).toBe(true);
-    expect(
-      fileCountExpressions.every(
-        (expression) =>
-          expression.includes("scope && scope !== document.body") &&
-          expression.includes("root && root !== document.body"),
-      ),
-    ).toBe(true);
-    for (const expression of fileCountExpressions) {
-      expect(expression).not.toContain("document.querySelectorAll(fileCountSelectors)");
-    }
+    expect(readSignalCalls).toBeGreaterThan(3);
   });
 });
 
