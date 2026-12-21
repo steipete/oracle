@@ -78,7 +78,7 @@ import {
   deriveNotificationSettingsFromMetadata,
   type NotificationSettings,
 } from "../src/cli/notifier.js";
-import { loadUserConfig, type UserConfig } from "../src/config.js";
+import { loadUserConfig } from "../src/config.js";
 import { shouldBlockDuplicatePrompt } from "../src/cli/duplicatePromptGuard.js";
 import { resolveRemoteServiceConfig } from "../src/remote/remoteServiceConfig.js";
 import { resolveConfiguredMaxFileSizeBytes } from "../src/cli/fileSize.js";
@@ -2440,12 +2440,7 @@ async function runRootCommand(options: CliOptions): Promise<void> {
     return;
   }
 
-  // Decide whether the original CLI stays attached until completion:
-  // - explicit --wait / --no-wait wins
-  // - otherwise stay attached for fast models and browser runs
-  // Local Pro browser work may still use a detached worker so CLI interruption
-  // cannot terminate the browser controller.
-  let waitPreference = resolveWaitFlag({
+  let waitPreference = resolveWaitPreference({
     waitFlag: options.wait,
     model: activeModel,
     engine,
@@ -2467,12 +2462,6 @@ async function runRootCommand(options: CliOptions): Promise<void> {
     validateApiProviderRoutingForCli(baseRunOptions);
   }
   enforceBrowserSearchFlag(baseRunOptions, sessionMode, console.log);
-  if (sessionMode === "browser" && baseRunOptions.search === false) {
-    console.log(
-      chalk.dim("Note: search is not available in browser engine; ignoring search=false."),
-    );
-    baseRunOptions.search = undefined;
-  }
   const sessionMeta = await sessionStore.createSession(
     {
       ...baseRunOptions,
@@ -2491,17 +2480,50 @@ async function runRootCommand(options: CliOptions): Promise<void> {
     sessionId: sessionMeta.id,
     effectiveModelId: resolvedOptions.effectiveModelId ?? effectiveModelId,
   };
-  const disableDetachEnv = process.env.ORACLE_NO_DETACH === "1";
+  await startCliSession({
+    sessionMeta,
+    runOptions: liveRunOptions,
+    mode: sessionMode,
+    browserConfig,
+    browserDeps,
+    cwd: process.cwd(),
+    notifications,
+    waitPreference,
+    remoteHost,
+  });
+}
+
+async function startCliSession({
+  sessionMeta,
+  runOptions,
+  mode,
+  browserConfig,
+  browserDeps,
+  cwd,
+  notifications,
+  waitPreference,
+  remoteHost,
+}: {
+  sessionMeta: SessionMetadata;
+  runOptions: RunOracleOptions;
+  mode: SessionMode;
+  browserConfig?: BrowserSessionConfig;
+  browserDeps?: BrowserSessionRunnerDeps;
+  cwd: string;
+  notifications: NotificationSettings;
+  waitPreference: boolean;
+  remoteHost?: string;
+}): Promise<void> {
+  const engine = mode === "browser" ? "browser" : "api";
   const detachAllowed =
-    browserConfig && (remoteHost || activeModel.startsWith("gemini"))
-      ? false
-      : shouldDetachSession({
-          engine,
-          model: activeModel,
-          reasoningMode: resolvedOptions.reasoningMode,
-          waitPreference,
-          disableDetachEnv,
-        });
+    !(browserConfig && (remoteHost || runOptions.model.startsWith("gemini"))) &&
+    shouldDetachSession({
+      engine,
+      model: runOptions.model,
+      reasoningMode: runOptions.reasoningMode,
+      waitPreference,
+      disableDetachEnv: process.env.ORACLE_NO_DETACH === "1",
+    });
   let lifecycle = buildSessionLifecycle({
     engine,
     detached: false,
@@ -2551,88 +2573,33 @@ async function runRootCommand(options: CliOptions): Promise<void> {
     return;
   }
 
-  if (detached === false) {
-    await runInteractiveSession(
-      sessionWithLifecycle,
-      liveRunOptions,
-      sessionMode,
-      browserConfig,
-      false,
-      notifications,
-      userConfig,
-      true,
-      browserDeps,
-    );
-    return;
-  }
   if (detached) {
     console.log(chalk.blue(`Reattach via: oracle session ${sessionMeta.id}`));
     await attachToDetachedSession(sessionMeta.id, workerPid);
+    return;
   }
-}
 
-async function runInteractiveSession(
-  sessionMeta: SessionMetadata,
-  runOptions: RunOracleOptions,
-  mode: SessionMode,
-  browserConfig?: BrowserSessionConfig,
-  showReattachHint = true,
-  notifications?: NotificationSettings,
-  userConfig?: UserConfig,
-  suppressSummary = false,
-  browserDeps?: BrowserSessionRunnerDeps,
-  cwd: string = process.cwd(),
-): Promise<void> {
   const { logLine, writeChunk, stream } = sessionStore.createLogWriter(sessionMeta.id);
-  let headerAugmented = false;
-  const combinedLog = (message = ""): void => {
-    if (!headerAugmented && message.startsWith("oracle (")) {
-      headerAugmented = true;
-      if (showReattachHint) {
-        console.log(`${message}\n${chalk.blue(`Reattach via: oracle session ${sessionMeta.id}`)}`);
-      } else {
-        console.log(message);
-      }
-      logLine(message);
-      return;
-    }
+  const log = (message = ""): void => {
     console.log(message);
     logLine(message);
   };
-  const combinedWrite = (chunk: string): boolean => {
-    // runOracle handles stdout; keep this write hook for session logs only to avoid double-printing
-    writeChunk(chunk);
-    return true;
-  };
-  for (const line of formatSessionLifecycleBlock(sessionMeta)) {
-    console.log(line);
-    logLine(line);
-  }
   try {
+    for (const line of formatSessionLifecycleBlock(sessionWithLifecycle)) log(line);
     const { performSessionRun } = await import("../src/cli/sessionRunner.js");
     await performSessionRun({
-      sessionMeta,
+      sessionMeta: sessionWithLifecycle,
       runOptions,
       mode,
       browserConfig,
       cwd,
-      log: combinedLog,
-      write: combinedWrite,
+      log,
+      // runOracle writes to stdout, so only mirror chunks to the log.
+      write: writeChunk,
       version: VERSION,
-      notifications:
-        notifications ??
-        deriveNotificationSettingsFromMetadata(sessionMeta, process.env, userConfig?.notify),
+      notifications,
       browserDeps,
     });
-    const latest = await sessionStore.readSession(sessionMeta.id);
-    if (!suppressSummary) {
-      const { formatCompletionSummary } = await import("../src/cli/sessionDisplay.js");
-      const summary = latest ? formatCompletionSummary(latest, { includeSlug: true }) : null;
-      if (summary) {
-        console.log("\n" + chalk.green.bold(summary));
-        logLine(summary); // plain text in log, colored on stdout
-      }
-    }
   } finally {
     stream.end();
   }
@@ -2745,7 +2712,7 @@ async function restartSession(sessionId: string, options: RestartCommandOptions)
 
   enforceBrowserSearchFlag(runOptions, sessionMode, console.log);
 
-  let waitPreference = resolveRestartWaitPreference({
+  let waitPreference = resolveWaitPreference({
     waitFlag: options.wait,
     storedPreference: storedOptions.waitPreference,
     model: runOptions.model,
@@ -2819,85 +2786,17 @@ async function restartSession(sessionId: string, options: RestartCommandOptions)
     effectiveModelId: resolveEffectiveModelIdForRun(runOptions.model, runOptions.effectiveModelId),
   };
 
-  const disableDetachEnv = process.env.ORACLE_NO_DETACH === "1";
-  const detachAllowed =
-    browserConfig && (remoteHost || runOptions.model.startsWith("gemini"))
-      ? false
-      : shouldDetachSession({
-          engine,
-          model: runOptions.model,
-          reasoningMode: runOptions.reasoningMode,
-          waitPreference,
-          disableDetachEnv,
-        });
-  let lifecycle = buildSessionLifecycle({
-    engine,
-    detached: false,
-    workerPid: process.pid,
-    reattachCommand: `oracle session ${sessionMeta.id}`,
+  await startCliSession({
+    sessionMeta,
+    runOptions: liveRunOptions,
+    mode: sessionMode,
+    browserConfig,
+    browserDeps,
+    cwd,
+    notifications,
+    waitPreference,
+    remoteHost,
   });
-  const workerPid = !detachAllowed
-    ? undefined
-    : await launchDetachedSession({
-        sessionId: sessionMeta.id,
-        cliEntrypoint: CLI_ENTRYPOINT,
-        env: buildDetachedPerfTraceEnv(process.env, perfTraceArgs.value, sessionMeta.id),
-        prepare: async (pid) => {
-          lifecycle = buildSessionLifecycle({
-            engine,
-            detached: true,
-            workerPid: pid,
-            reattachCommand: `oracle session ${sessionMeta.id}`,
-          });
-          await sessionStore.updateSession(sessionMeta.id, { lifecycle });
-        },
-      }).catch((error) => {
-        const message = error instanceof Error ? error.message : String(error);
-        console.log(
-          chalk.yellow(`Unable to detach session runner (${message}). Running inline...`),
-        );
-        return undefined;
-      });
-  const detached = workerPid !== undefined;
-  if (!detached) {
-    await sessionStore.updateSession(sessionMeta.id, { lifecycle });
-  }
-  const sessionWithLifecycle: SessionMetadata = { ...sessionMeta, lifecycle };
-
-  if (!waitPreference) {
-    if (!detached) {
-      console.log(chalk.red("Unable to start in background; use --wait to run inline."));
-      process.exitCode = 1;
-      return;
-    }
-    for (const line of formatSessionLifecycleBlock(sessionWithLifecycle)) {
-      console.log(line);
-    }
-    console.log(
-      chalk.dim("Pro runs can take up to 60 minutes (usually 10-15). Add --wait to stay attached."),
-    );
-    return;
-  }
-
-  if (detached === false) {
-    await runInteractiveSession(
-      sessionWithLifecycle,
-      liveRunOptions,
-      sessionMode,
-      browserConfig,
-      false,
-      notifications,
-      userConfig,
-      true,
-      browserDeps,
-      cwd,
-    );
-    return;
-  }
-  if (detached) {
-    console.log(chalk.blue(`Reattach via: oracle session ${sessionMeta.id}`));
-    await attachToDetachedSession(sessionMeta.id, workerPid);
-  }
 }
 
 async function executeSession(sessionId: string) {
@@ -3085,23 +2984,7 @@ function printDebugOptionGroup(entries: Array<[string, string]>): void {
   });
 }
 
-function resolveWaitFlag({
-  waitFlag,
-  model,
-  engine,
-  reasoningMode,
-}: {
-  waitFlag?: boolean;
-  model: ModelName;
-  engine: EngineMode;
-  reasoningMode?: ReasoningMode;
-}): boolean {
-  if (waitFlag === true) return true;
-  if (waitFlag === false) return false;
-  return defaultWaitPreference(model, engine, reasoningMode);
-}
-
-function resolveRestartWaitPreference({
+function resolveWaitPreference({
   waitFlag,
   storedPreference,
   model,
@@ -3114,8 +2997,7 @@ function resolveRestartWaitPreference({
   engine: EngineMode;
   reasoningMode?: ReasoningMode;
 }): boolean {
-  if (waitFlag === true) return true;
-  if (waitFlag === false) return false;
+  if (typeof waitFlag === "boolean") return waitFlag;
   if (typeof storedPreference === "boolean") return storedPreference;
   return defaultWaitPreference(model, engine, reasoningMode);
 }

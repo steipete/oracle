@@ -828,15 +828,11 @@ export async function initializeSession(
 }
 
 export async function readSessionMetadata(sessionId: string): Promise<SessionMetadata | null> {
-  const modern = await readModernSessionMetadata(sessionId, { reconcile: true, persist: false });
-  if (modern) {
-    return modern;
-  }
-  const legacy = await readLegacySessionMetadata(sessionId, { reconcile: true, persist: false });
-  if (legacy) {
-    return legacy;
-  }
-  return null;
+  const options = { reconcile: true, persist: false };
+  return (
+    (await readModernSessionMetadata(sessionId, options)) ??
+    readLegacySessionMetadata(sessionId, options)
+  );
 }
 
 export async function updateSessionMetadata(
@@ -844,9 +840,7 @@ export async function updateSessionMetadata(
   updates: Partial<SessionMetadata>,
 ): Promise<SessionMetadata> {
   const existing =
-    (await readModernSessionMetadata(sessionId, { reconcile: false, persist: false })) ??
-    (await readLegacySessionMetadata(sessionId, { reconcile: false, persist: false })) ??
-    ({ id: sessionId } as SessionMetadata);
+    (await readRawSessionMetadata(sessionId)) ?? ({ id: sessionId } as SessionMetadata);
   const next = { ...existing, ...updates };
   await writeSessionMetadataFile(sessionId, next);
   return next;
@@ -902,14 +896,14 @@ async function reconcileSessionMetadata(
   let current = meta;
   const workerPid = current.lifecycle?.workerPid;
   if (workerPid) {
-    if (isProcessAlive(workerPid)) {
+    if (isSessionProcessAlive(workerPid)) {
       return current;
     }
     current = (await readRawSessionMetadata(current.id)) ?? current;
     if (current.status !== "running") {
       return current;
     }
-    if (current.lifecycle?.workerPid && isProcessAlive(current.lifecycle.workerPid)) {
+    if (current.lifecycle?.workerPid && isSessionProcessAlive(current.lifecycle.workerPid)) {
       return current;
     }
     if (current.lifecycle?.execution === "foreground") {
@@ -1174,7 +1168,7 @@ async function markZombie(meta: SessionMetadata): Promise<SessionMetadata> {
     if (runtime) {
       const signals: boolean[] = [];
       if (runtime.chromePid) {
-        signals.push(isProcessAlive(runtime.chromePid));
+        signals.push(isSessionProcessAlive(runtime.chromePid));
       }
       if (runtime.chromePort) {
         const host = runtime.chromeHost ?? "127.0.0.1";
@@ -1205,18 +1199,15 @@ async function markDeadBrowser(meta: SessionMetadata): Promise<SessionMetadata> 
   }
   const signals: boolean[] = [];
   if (runtime.chromePid) {
-    signals.push(isProcessAlive(runtime.chromePid));
+    signals.push(isSessionProcessAlive(runtime.chromePid));
   }
   if (runtime.chromePort) {
     const host = runtime.chromeHost ?? "127.0.0.1";
     signals.push(await isPortOpen(host, runtime.chromePort));
   }
-  // controllerPid: the foreground process that launched this browser run.
-  // When neither chromePid nor chromePort are recorded (common on Linux),
-  // signals[] is empty and the early-return below would skip the reap.
-  // Use the same isProcessAlive() primitive to fill that gap.
+  // On Linux, the controller may be the only recorded process.
   if (signals.length === 0 && runtime.controllerPid) {
-    signals.push(isProcessAlive(runtime.controllerPid));
+    signals.push(isSessionProcessAlive(runtime.controllerPid));
   }
   if (signals.length === 0 || signals.some(Boolean)) {
     return meta;
@@ -1311,20 +1302,15 @@ async function getLastActivityMs(meta: SessionMetadata): Promise<number | null> 
   return sawStat ? latest : null;
 }
 
-function isProcessAlive(pid?: number): boolean {
+export function isSessionProcessAlive(pid?: number): boolean {
   if (!pid) return false;
   try {
     process.kill(pid, 0);
     return true;
   } catch (error) {
-    const code = error instanceof Error ? (error as NodeJS.ErrnoException).code : undefined;
-    if (code === "ESRCH" || code === "EINVAL") {
-      return false;
-    }
-    if (code === "EPERM") {
-      return true;
-    }
-    return true;
+    // A permission failure still means the worker may own the session.
+    const code = error instanceof Error && "code" in error ? error.code : undefined;
+    return code !== "ESRCH" && code !== "EINVAL";
   }
 }
 
