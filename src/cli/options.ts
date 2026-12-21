@@ -218,11 +218,8 @@ export function parseDurationOption(value: string | undefined, label: string): n
 }
 
 function isGeminiDeepThinkAlias(normalized: string): boolean {
-  return (
-    (normalized.includes("gemini") && normalized.includes("deep")) ||
-    normalized.includes("deep-think") ||
-    normalized.includes("deep_think") ||
-    normalized.includes("deepthink")
+  return /^(?:gemini(?:-3(?:\.1)?(?:-pro)?)?-)?deep-?think$/.test(
+    normalized.replace(/[_\s]+/g, "-"),
   );
 }
 
@@ -257,6 +254,14 @@ function resolveCurrentModelAlias(normalized: string): ModelName | undefined {
 
 const PRO_LABEL_FALLBACK: ModelName = "gpt-6.2-astra";
 
+// Engine discovery precedes API validation for single-model requests.
+export function resolveEngineModel(modelValue: string): ModelName {
+  const normalized = normalizeModelOption(modelValue).toLowerCase();
+  if (isGpt6ProAlias(normalized) || isGeminiDeepThinkAlias(normalized))
+    return inferModelFromLabel(normalized);
+  return resolveApiModel(normalized);
+}
+
 export function resolveApiModel(modelValue: string): ModelName {
   const normalized = normalizeModelOption(modelValue).toLowerCase();
   if (normalized in MODEL_CONFIGS) {
@@ -268,7 +273,17 @@ export function resolveApiModel(modelValue: string): ModelName {
   const currentAlias = resolveCurrentModelAlias(normalized);
   if (currentAlias) return currentAlias;
   if (normalized.startsWith("claude-")) return normalized;
-  if (/^gemini-[0-9]/.test(normalized) && !isGeminiDeepThinkAlias(normalized)) return normalized;
+  if (isGeminiDeepThinkAlias(normalized)) {
+    throw new InvalidArgumentError(
+      "Gemini Deep Think is browser-only today. Use --engine browser --model gemini-3-deep-think.",
+    );
+  }
+  if (normalized.includes("gemini") && normalized.includes("deep")) {
+    throw new InvalidArgumentError(
+      `Unsupported Gemini model "${modelValue}". Use gemini-3-deep-think for Deep Think.`,
+    );
+  }
+  if (/^gemini-[0-9]/.test(normalized)) return normalized;
   if (isGpt6ProAlias(normalized)) {
     throw new InvalidArgumentError(
       "GPT-6 Pro is an API reasoning mode, not a model slug. Use --model gpt-6-astra --reasoning-mode pro (or --engine browser --model gpt-6-pro).",
@@ -329,11 +344,6 @@ export function resolveApiModel(modelValue: string): ModelName {
       );
     }
     return "gpt-5.1-codex";
-  }
-  if (isGeminiDeepThinkAlias(normalized)) {
-    throw new InvalidArgumentError(
-      "Gemini Deep Think is browser-only today. Use --engine browser --model gemini-3-deep-think.",
-    );
   }
   if (normalized.includes("gemini")) {
     if (normalized.includes("3.5") && normalized.includes("flash")) {

@@ -36,6 +36,7 @@ import {
   normalizeModelOption,
   normalizeBaseUrl,
   resolveApiModel,
+  resolveEngineModel,
   inferModelFromLabel,
   parseHeartbeatOption,
   parseTimeoutOption,
@@ -44,7 +45,7 @@ import {
   dedupePathInputs,
 } from "../src/cli/options.js";
 import { copyToClipboard } from "../src/cli/clipboard.js";
-import { DEFAULT_BROWSER_MODEL, isGpt6ProAlias } from "../src/cli/browserConfig.js";
+import { DEFAULT_BROWSER_MODEL } from "../src/cli/browserConfig.js";
 import { buildMarkdownBundle } from "../src/cli/markdownBundle.js";
 import {
   detachedCancellationExitCode,
@@ -1924,16 +1925,15 @@ async function runRootCommand(options: CliOptions): Promise<void> {
   }
 
   const providerMode = resolveApiProviderMode(options);
-  // Engine discovery must not apply API-only validation to browser aliases.
   const engineModelInputs = multiModelProvided
     ? options.models!
     : [normalizeModelOption(options.model) || DEFAULT_MODEL];
   const engineModels = Array.from(
     new Set(
-      engineModelInputs.map((entry) =>
-        isGpt6ProAlias(entry) && !options.route && !options.preflight
-          ? ("gpt-6-pro" as ModelName)
-          : resolveApiModel(entry),
+      engineModelInputs.map(
+        options.route || options.preflight || multiModelProvided
+          ? resolveApiModel
+          : resolveEngineModel,
       ),
     ),
   );
@@ -2054,9 +2054,7 @@ async function runRootCommand(options: CliOptions): Promise<void> {
     throw new Error("--browser-tab requires --engine browser.");
   }
 
-  const normalizedMultiModels: ModelName[] = multiModelProvided
-    ? Array.from(new Set(options.models!.map((entry) => resolveApiModel(entry))))
-    : [];
+  const normalizedMultiModels = multiModelProvided ? engineModels : [];
   const cliModelArg =
     normalizeModelOption(options.model) ||
     (multiModelProvided ? "" : engine === "browser" ? DEFAULT_BROWSER_MODEL : DEFAULT_MODEL);
@@ -2065,10 +2063,9 @@ async function runRootCommand(options: CliOptions): Promise<void> {
     : engine === "browser"
       ? inferModelFromLabel(cliModelArg || DEFAULT_MODEL)
       : resolveApiModel(cliModelArg || DEFAULT_MODEL);
-  const primaryModelCandidate = normalizedMultiModels[0] ?? resolvedModelCandidate;
-  const isGemini = primaryModelCandidate.startsWith("gemini");
-  const isCodex = primaryModelCandidate.startsWith("gpt-5.1-codex");
-  const isClaude = primaryModelCandidate.startsWith("claude");
+  const isGemini = resolvedModelCandidate.startsWith("gemini");
+  const isCodex = resolvedModelCandidate.startsWith("gpt-5.1-codex");
+  const isClaude = resolvedModelCandidate.startsWith("claude");
   const userForcedBrowser = options.browser || options.engine === "browser";
   const browserExplicitlyRequested = browserEngineRequested;
   const isBrowserCompatible = (model: string) =>
@@ -2099,8 +2096,8 @@ async function runRootCommand(options: CliOptions): Promise<void> {
   if (remoteHost && normalizedMultiModels.length > 0) {
     throw new Error("--remote-host does not support --models yet. Use API engine locally instead.");
   }
-  const resolvedModel: ModelName =
-    normalizedMultiModels[0] ?? (isGemini ? resolveApiModel(cliModelArg) : resolvedModelCandidate);
+  // Keep explicit Gemini IDs, including browser-only Deep Think, through label inference.
+  const resolvedModel = isGemini ? engineModels[0] : resolvedModelCandidate;
   if (options.geminiBrowserMode && (engine !== "browser" || !isGemini)) {
     throw new Error("--gemini-browser-mode requires --engine browser and a Gemini model.");
   }

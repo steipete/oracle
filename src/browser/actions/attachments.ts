@@ -1,6 +1,8 @@
 import { withoutBrowserCancellation } from "../cancellation.js";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
+import { decodeNamedCharacterReference } from "decode-named-character-reference";
+import { Lexer, type Token, type Tokens } from "marked";
 import type { ChromeClient, BrowserAttachment, BrowserLogger } from "../types.js";
 import { INPUT_SELECTORS, SEND_BUTTON_SELECTORS, UPLOAD_STATUS_SELECTORS } from "../constants.js";
 import { buildConversationTurnListExpression } from "../conversationTurns.js";
@@ -1857,9 +1859,7 @@ export async function waitForUserTurnAttachments(
     typeof options?.minTurnIndex === "number" && Number.isFinite(options.minTurnIndex)
       ? Math.max(0, Math.floor(options.minTurnIndex))
       : null;
-  const expectedPromptPrefix = options?.expectedPrompt
-    ? options.expectedPrompt.toLowerCase().replace(/\s+/g, " ").trim().slice(0, 80)
-    : "";
+  const expectedPrompt = options?.expectedPrompt ?? "";
   const expectedConversationId =
     typeof options?.expectedConversationId === "string" &&
     options.expectedConversationId.trim().length > 0
@@ -1867,12 +1867,13 @@ export async function waitForUserTurnAttachments(
       : null;
   const expression = buildUserTurnAttachmentExpression({
     minTurnIndex,
-    expectedPromptPrefix,
+    expectedPrompt,
     expectedConversationId,
   });
 
   const deadline = Date.now() + timeoutMs;
   let sawAttachmentUi = false;
+  let sawMatchingPrompt = false;
   while (Date.now() < deadline) {
     const { result } = await Runtime.evaluate({ expression, returnByValue: true });
     const value = result?.value as
@@ -1902,7 +1903,8 @@ export async function waitForUserTurnAttachments(
     const fileCount = typeof value.fileCount === "number" ? value.fileCount : 0;
     const attachmentUiCount =
       typeof value.attachmentUiCount === "number" ? value.attachmentUiCount : 0;
-    const promptMatches = expectedPromptPrefix ? value.promptMatches !== false : true;
+    const promptMatches = !expectedPrompt || value.promptMatches === true;
+    if (promptMatches && value.hasAttachmentUi) sawMatchingPrompt = true;
     const fileCountSatisfied =
       fileCount >= expectedNormalized.length && expectedNormalized.length > 0;
     const attachmentUiSatisfied =
@@ -1921,24 +1923,71 @@ export async function waitForUserTurnAttachments(
     return false;
   }
 
+  if (expectedPrompt && !sawMatchingPrompt) {
+    throw new Error("Could not match the sent prompt to the user message with attachments.");
+  }
   logger?.("Sent user message did not show expected attachment names in time.");
   await logDomFailure(Runtime, logger ?? (() => {}), "attachment-missing-user-turn");
   throw new Error("Attachment was not present on the sent user message.");
 }
 
+function promptTokenText(token: Token): string {
+  if (token.type === "image") return "";
+  if (
+    token.type === "checkbox" ||
+    token.type === "hr" ||
+    token.type === "br" ||
+    token.type === "def"
+  )
+    return " ";
+  if (token.type === "table") {
+    const cells: Tokens.TableCell[] = [token.header, ...token.rows].flat();
+    return cells.map((cell) => cell.tokens.map(promptTokenText).join("")).join(" ");
+  }
+  if (token.type === "list") return token.items.map(promptTokenText).join(" ");
+  if ("tokens" in token && token.tokens) {
+    const block = token.type === "blockquote" || token.type === "list_item";
+    return token.tokens.map(promptTokenText).join(block ? " " : "");
+  }
+  if (token.type === "text") {
+    return token.text.replace(
+      /&([a-zA-Z][a-zA-Z0-9]+);/g,
+      (source: string, name: string) => decodeNamedCharacterReference(name) || source,
+    );
+  }
+  return "text" in token ? token.text : token.raw;
+}
+
+const USER_TURN_PREFIX_LENGTH = 80;
+
+function userTurnPromptPrefixes(prompt: string): string[] {
+  const prefix = (text: string) =>
+    text.toLowerCase().replace(/\s+/g, " ").trim().slice(0, USER_TURN_PREFIX_LENGTH);
+  const raw = prefix(prompt);
+  if (!raw) return [];
+  // Reference links can be defined anywhere in the submitted prompt.
+  try {
+    const rendered = prefix(Lexer.lex(prompt).map(promptTokenText).join(" "));
+    return rendered && rendered !== raw ? [raw, rendered] : [raw];
+  } catch {
+    // A parser failure after Send must still require the literal prompt.
+    return [raw];
+  }
+}
+
 function buildUserTurnAttachmentExpression(options: {
   minTurnIndex: number | null;
-  expectedPromptPrefix: string;
+  expectedPrompt: string;
   expectedConversationId: string | null;
 }): string {
   const minTurnLiteral = options.minTurnIndex === null ? "null" : String(options.minTurnIndex);
-  const expectedPromptLiteral = JSON.stringify(options.expectedPromptPrefix);
+  const expectedPromptLiteral = JSON.stringify(userTurnPromptPrefixes(options.expectedPrompt));
   const expectedConversationLiteral = options.expectedConversationId
     ? JSON.stringify(options.expectedConversationId)
     : "null";
   return `(() => {
     const MIN_TURN_INDEX = ${minTurnLiteral};
-    const EXPECTED_PROMPT_PREFIX = ${expectedPromptLiteral};
+    const EXPECTED_PROMPT_PREFIXES = ${expectedPromptLiteral};
     const EXPECTED_CONVERSATION_ID = ${expectedConversationLiteral};
     const currentHref = typeof location === 'object' && location.href ? location.href : '';
     const currentConversationId = currentHref.match(/\\/c\\/([a-zA-Z0-9-]+)/)?.[1] ?? null;
@@ -1950,73 +1999,115 @@ function buildUserTurnAttachmentExpression(options: {
       return { ok: false, conversationMismatch: true };
     }
     const turns = ${buildConversationTurnListExpression()};
+    const userSelector = ':is([data-message-author-role="user"], [data-content-search-unit-key$=":user"], [data-chatgpt-search-unit-key$=":user"])';
     const userTurns = turns.map((node, index) => ({ node, index })).filter(({ node }) => {
       const attr = (node.getAttribute('data-message-author-role') || (node.getAttribute?.('data-content-search-unit-key') || node.getAttribute?.('data-chatgpt-search-unit-key'))?.split(':').at(-1) || node.getAttribute('data-turn') || node.dataset?.turn || '').toLowerCase();
       if (attr === 'user') return true;
-      return Boolean(node.querySelector(':is([data-message-author-role="user"], [data-content-search-unit-key$=":user"], [data-chatgpt-search-unit-key$=":user"])'));
+      return Boolean(node.querySelector(userSelector));
     });
     const eligibleTurns =
       MIN_TURN_INDEX === null ? userTurns : userTurns.filter(({ index }) => index >= MIN_TURN_INDEX);
     const lastUser = eligibleTurns[eligibleTurns.length - 1];
     if (!lastUser) return { ok: false };
-    const text = (lastUser.node.innerText || '').toLowerCase().replace(/\\s+/g, ' ').trim();
-    const textPrefix = text.slice(0, Math.min(text.length, EXPECTED_PROMPT_PREFIX.length));
-    const promptMatches =
-      !EXPECTED_PROMPT_PREFIX ||
-      (text.length > 0 &&
-        (text.includes(EXPECTED_PROMPT_PREFIX) ||
-          (textPrefix.length > 0 && EXPECTED_PROMPT_PREFIX.includes(textPrefix))));
-    const attrs = Array.from(lastUser.node.querySelectorAll('[aria-label],[title]')).map((el) => {
-      const aria = el.getAttribute('aria-label') || '';
-      const title = el.getAttribute('title') || '';
-      return (aria + ' ' + title).trim().toLowerCase();
-    }).filter(Boolean);
-    const attachmentSelectors = [
-      '[data-testid*="attachment"]',
-      '[data-testid*="upload"]',
+    const normalize = value => (value || '').toLowerCase().replace(/\\s+/g, ' ').trim();
+    const bubble = lastUser.node.querySelector?.('[data-user-message-bubble="true"],.user-message-bubble-color');
+    const cardSelector = [
+      '.border-token-border-default.border.rounded-xl:has(.truncate.font-semibold)',
+      'a[download]',
       '[data-testid*="chip"]',
-      '[aria-label*="file"]',
-      '[aria-label*="attachment"]',
-      '[title*="file"]',
-      '[title*="attachment"]',
+      '[data-testid="attachment"]',
+      '[data-testid="file-attachment"]',
+      '[data-testid*="attachment-tile"]',
+      '[data-testid*="attachment-item"]',
+    ].join(',');
+    const tileSelector = cardSelector + ',[data-testid*="attachment"],[data-testid*="upload"]';
+    const attachmentSelectors = [
+      tileSelector,
+      '[aria-label*="file" i]',
+      '[aria-label*="attachment" i]',
+      '[title*="file" i]',
+      '[title*="attachment" i]',
     ];
-    const attachmentUiCount = lastUser.node.querySelectorAll(attachmentSelectors.join(',')).length;
-    const hasAttachmentUi =
-      attachmentUiCount > 0 || attrs.some((attr) => attr.includes('file') || attr.includes('attachment'));
-    const countRegex = /(?:^|\\b)(\\d+)\\s+(?:files?|attachments?)\\b/;
-    const fileCountNodes = Array.from(lastUser.node.querySelectorAll('button,span,div,[aria-label],[title]'));
-    let fileCount = 0;
-    for (const node of fileCountNodes) {
-      if (!(node instanceof HTMLElement)) continue;
-      if (node.matches('textarea,input,[contenteditable="true"]')) continue;
-      const dataTestId = node.getAttribute?.('data-testid') ?? '';
-      const aria = node.getAttribute?.('aria-label') ?? '';
-      const title = node.getAttribute?.('title') ?? '';
-      const tooltip =
-        node.getAttribute?.('data-tooltip') ?? node.getAttribute?.('data-tooltip-content') ?? '';
-      const nodeText = node.textContent ?? '';
-      const candidates = [nodeText, aria, title, tooltip, dataTestId];
-      let hasFileHint = false;
-      for (const raw of candidates) {
-        if (!raw) continue;
-        const lowered = String(raw).toLowerCase();
-        if (lowered.includes('file') || lowered.includes('attachment')) {
-          hasFileHint = true;
-          break;
-        }
+    // A filename or a file count in the prompt cannot verify an upload.
+    const selector = attachmentSelectors.join(',');
+    const outsidePrompt = node => {
+      if (bubble && node.contains(bubble)) return false;
+      if (node.closest(tileSelector)) return true;
+      if (bubble) return !bubble.contains(node);
+      if (/^(?:download|open) (?:attachment|file)\\b/i.test(node.getAttribute?.('aria-label') ?? '')) return true;
+      return !node.closest?.('a[href]:not([download]), .markdown, pre, code, blockquote');
+    };
+    const buttonSelector = 'button,[role="button"]';
+    const labels = ['aria-label', 'title', 'data-tooltip', 'data-tooltip-content'];
+    const readLabels = node => labels.map(name => normalize(node.getAttribute?.(name))).filter(Boolean);
+    const readCount = node => {
+      if (node.closest(cardSelector)) return undefined;
+      const values = [normalize(node.innerText), ...readLabels(node)];
+      for (const value of values) {
+        if (/\\.\\w+\\b/.test(value)) continue;
+        const count = value.match(/\\b(\\d+) (?:files?|attachments?)\\b/);
+        if (count) return Number(count[1]);
       }
-      if (!hasFileHint) continue;
-      for (const raw of candidates) {
-        if (!raw) continue;
-        const match = String(raw).toLowerCase().match(countRegex);
-        if (match) {
-          const count = Number(match[1]);
-          if (Number.isFinite(count)) {
-            fileCount = Math.max(fileCount, count);
-          }
+      return undefined;
+    };
+    const candidates = Array.from(lastUser.node.querySelectorAll(selector + ',' + buttonSelector + ',span,div')).filter(node => {
+      if (!outsidePrompt(node)) return false;
+      if (node.matches(selector)) return true;
+      const countButton = node.matches(buttonSelector);
+      const countLabel = bubble && !node.childElementCount && !node.closest?.(buttonSelector);
+      return (countButton || countLabel) && readCount(node) !== undefined;
+    });
+    // A summary can live inside a tile group. Read it before grouping the controls.
+    const counts = new Map(candidates.map(node => [node, readCount(node)]));
+    const fileCount = candidates.reduce((max, node) => Math.max(max, counts.get(node) ?? 0), 0);
+    const outermost = nodes => {
+      const selected = new Set(nodes);
+      return nodes.filter(node => {
+        for (let parent = node.parentElement; parent; parent = parent.parentElement) {
+          if (selected.has(parent)) return false;
         }
+        return true;
+      });
+    };
+    const controls = outermost(candidates);
+    // Count distinct tiles in a group, never the group plus its children.
+    const attachmentUiCount = controls.reduce((total, control) => {
+      if (counts.get(control) !== undefined) return total;
+      if (control.matches(cardSelector)) return total + 1;
+      const children = candidates.filter(node => node !== control && control.contains(node));
+      const items = children.filter(node =>
+        counts.get(node) === undefined && node.matches(tileSelector + ',' + buttonSelector));
+      if (items.length) return total + outermost(items).length;
+      const summary = children.some(node => counts.get(node) !== undefined);
+      return summary ? total : total + 1;
+    }, 0);
+    const hasAttachmentUi = controls.length > 0;
+    // Older layouts put the tiles beside the prompt without a separate bubble.
+    const excluded = [...controls, ...lastUser.node.querySelectorAll(':is(h1,h2,h3,h4,h5,h6,[role="heading"]).sr-only')];
+    const readPrompt = node => {
+      if (excluded.includes(node)) return ' ';
+      if (!excluded.some(child => node === lastUser.node || node.contains?.(child))) {
+        return node.innerText ?? node.textContent ?? '';
       }
-    }
+      return Array.from(node.childNodes ?? [], child => {
+        if (child.nodeType === 8) return '';
+        const display = child.nodeType === 1 ? getComputedStyle(child).display : 'inline';
+        if (display === 'none') return '';
+        const content = readPrompt(child);
+        const inline = display.startsWith('inline') || display === 'contents';
+        return inline && child.tagName !== 'BR' ? content : ' ' + content + ' ';
+      }).join('');
+    };
+    const message = bubble ?? lastUser.node.querySelector?.(userSelector) ?? lastUser.node;
+    const promptText = normalize(readPrompt(message));
+    const matchesPrompt = value => EXPECTED_PROMPT_PREFIXES.includes(value.slice(0, ${USER_TURN_PREFIX_LENGTH}));
+    const promptMatches = EXPECTED_PROMPT_PREFIXES.length === 0 || matchesPrompt(promptText) ||
+      (!bubble && promptText.startsWith('you said: ') && matchesPrompt(promptText.slice('you said: '.length)));
+    const text = controls.map(node => normalize(node.innerText)).join(' ');
+    const labelSelector = labels.map(name => '[' + name + ']').join(',');
+    const attrs = Array.from(lastUser.node.querySelectorAll(labelSelector))
+      .filter(outsidePrompt)
+      .flatMap(readLabels);
     return {
       ok: true,
       text,
@@ -2040,7 +2131,7 @@ export function buildUserTurnAttachmentExpressionForTest(options?: {
       typeof options?.minTurnIndex === "number" && Number.isFinite(options.minTurnIndex)
         ? Math.max(0, Math.floor(options.minTurnIndex))
         : null,
-    expectedPromptPrefix: options?.expectedPromptPrefix ?? "",
+    expectedPrompt: options?.expectedPromptPrefix ?? "",
     expectedConversationId:
       typeof options?.expectedConversationId === "string" &&
       options.expectedConversationId.trim().length > 0

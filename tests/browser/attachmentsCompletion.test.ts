@@ -532,7 +532,7 @@ describe("sent turn attachment verification", () => {
         expectedPrompt: "expected prompt text",
       },
     );
-    const assertion = expect(promise).rejects.toThrow(/Attachment was not present/i);
+    const assertion = expect(promise).rejects.toThrow(/Could not match the sent prompt/i);
     await vi.advanceTimersByTimeAsync(2_000);
     await assertion;
     useRealTime();

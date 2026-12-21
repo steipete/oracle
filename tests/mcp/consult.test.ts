@@ -667,6 +667,27 @@ describe("summarizeModelRunsForConsult", () => {
     );
   });
 
+  test.each(["gemini-3-deep-think", "gemini-3-pro-deep-think"])(
+    "previews browser-only %s without API validation",
+    async (model) => {
+      const home = mkdtempSync(path.join(tmpdir(), "oracle-home-"));
+      setOracleHomeDirOverrideForTest(home);
+      try {
+        const result = await runConsultTool(
+          { dryRun: true, engine: "browser", model, prompt: "review this", files: [] },
+          { log: vi.fn(async () => undefined) },
+        );
+        expect(result.structuredContent).toMatchObject({
+          status: "dry-run",
+          resolved: { resolvedEngine: "browser", model: "gemini-3-pro-deep-think" },
+        });
+      } finally {
+        setOracleHomeDirOverrideForTest(null);
+        rmSync(home, { recursive: true, force: true });
+      }
+    },
+  );
+
   test("returns resolved dry-run details from the registered MCP consult tool", async () => {
     const home = mkdtempSync(path.join(tmpdir(), "oracle-home-"));
     setOracleHomeDirOverrideForTest(home);

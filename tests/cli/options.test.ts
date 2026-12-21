@@ -9,6 +9,7 @@ import {
   parseThinkingTimeOption,
   resolvePreviewMode,
   resolveApiModel,
+  resolveEngineModel,
   inferModelFromLabel,
   isGpt56BrowserLabel,
   normalizeModelOption,
@@ -244,6 +245,15 @@ describe("resolveApiModel", () => {
     expect(() => resolveApiModel("gpt-5.1-codex-max")).toThrow(
       "gpt-5.1-codex-max is not available yet",
     );
+  });
+
+  test("preserves unrelated API IDs during browser engine discovery", () => {
+    expect(resolveEngineModel("claude-sonnet-deep-think")).toBe("claude-sonnet-deep-think");
+  });
+
+  test("resolves the spaced Deep Think label only in browser mode", () => {
+    expect(inferModelFromLabel("Deep Think")).toBe("gemini-3-pro-deep-think");
+    expect(() => resolveApiModel("Deep Think")).toThrow(/browser-only/);
   });
 
   test("rejects Gemini deep-think aliases in API mode", () => {

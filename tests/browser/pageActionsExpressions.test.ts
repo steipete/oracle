@@ -1,3 +1,4 @@
+import { runInNewContext } from "node:vm";
 import { describe, expect, test } from "vitest";
 import {
   buildAssistantExtractorForTest,
@@ -170,12 +171,51 @@ describe("browser automation expressions", () => {
     expect(expression).toContain("copy-turn-action-button");
   });
 
-  test("user-turn attachment expression requires non-empty prompt text for prefix fallback", () => {
-    const expression = buildUserTurnAttachmentExpressionForTest({
-      expectedPromptPrefix: "expected prompt text",
-    });
-    expect(expression).toContain("const textPrefix = text.slice");
-    expect(expression).toContain("text.length > 0");
-    expect(expression).toContain("textPrefix.length > 0");
-  });
+  test.each([
+    [
+      "Follow up on `previous-session` before editing",
+      "Follow up on previous-session before editing",
+      true,
+    ],
+    [
+      "### Title\nCheck **bold** and [reference](https://example.org).",
+      "Title\nCheck bold and reference.",
+      true,
+    ],
+    ["Check **one**", "Check **one**", true],
+    [`Read \`${"x".repeat(90)}\` today`, `Read ${"x".repeat(90)} today`, true],
+    ["Review _this_ and *that*", "Review this and that", true],
+    [
+      "Review ![diagram](https://example.org/a.png) against the spec.",
+      "Review against the spec.",
+      true,
+    ],
+    ["```ts\nconst value = 1;\n```\nReview it", "const value = 1;\nReview it", true],
+    ["Review **this example**\n```md\n# Heading\n```", "Review this example\n# Heading", true],
+    ["Keep `**literal**` beside **bold**", "Keep **literal** beside bold", true],
+    ["| Key | Value |\n| --- | --- |\n| **Version** | 2 |", "Key\tValue\nVersion\t2", true],
+    ["- [ ] Review\n- [x] Build", "Review\nBuild", true],
+    ["Compare **R&amp;D** to `&amp;`", "Compare R&D to &amp;", true],
+    ["Compare A&#39;s &#x26; B with `&#39;`", "Compare A's & B with &#39;", true],
+    [
+      `Review [the guide][guide]\n\n${"x".repeat(2200)}\n\n[guide]: https://example.org`,
+      `Review the guide\n${"x".repeat(2200)}`,
+      true,
+    ],
+    ["Check **one**", "Check two", false],
+    ["Compare file_name to a*b", "Compare filename to ab", false],
+    ["expected prompt text", "", false],
+  ])(
+    "matches attachment prompts against the rendered user turn (case %#)",
+    (prompt, rendered, match) => {
+      const expression = buildUserTurnAttachmentExpressionForTest({ expectedPromptPrefix: prompt });
+      const turn = {
+        innerText: rendered,
+        getAttribute: () => "user",
+        querySelectorAll: () => [],
+      };
+      const result = runInNewContext(expression, { document: { querySelectorAll: () => [turn] } });
+      expect(result.promptMatches).toBe(match);
+    },
+  );
 });
