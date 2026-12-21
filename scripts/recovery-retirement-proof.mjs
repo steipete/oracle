@@ -4,7 +4,6 @@ import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import http from "node:http";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { launch } from "chrome-launcher";
@@ -19,15 +18,39 @@ const root = await fs.mkdtemp(path.join(os.tmpdir(), "oracle-retirement-proof-")
 process.env.ORACLE_HOME_DIR = path.join(root, "home");
 const { sessionStore } = await import("../dist/src/sessionStore.js");
 const answer = "ORACLE_RECOVERY_SAVED";
-const server = http.createServer((req, res) => {
-  res.setHeader("content-type", "text/html");
-  res.end(`<!doctype html><title>ChatGPT synthetic recovery</title>
+const fixture = (mode) => `<!doctype html><title>ChatGPT synthetic recovery</title>
   <article data-testid="conversation-turn-0" data-turn="user"><div data-message-author-role="user" data-message-id="recovery-user">Recovery proof</div></article>
   <article data-testid="conversation-turn-1" data-turn="assistant"><div data-message-author-role="assistant" data-message-id="answer"><div class="markdown"><p>${answer}</p></div></div></article>
-  <form><textarea id="prompt-textarea"></textarea><button data-testid="send-button">Send</button>${req.url.includes("generating") ? '<button data-testid="composer-stop-button">Stop generating</button>' : ""}</form>`);
-});
-await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  <form><textarea id="prompt-textarea"></textarea><button data-testid="send-button">Send</button>${mode === "generating" ? '<button data-testid="composer-stop-button">Stop generating</button>' : ""}</form>`;
 let chrome;
+
+async function openFixture(mode) {
+  // Discovery accepts only HTTPS ChatGPT tabs. Fulfill the document in the disposable profile.
+  const url = `https://chatgpt.com/c/${mode}`;
+  const target = await CDP.New({ port: chrome.port, url: "about:blank" });
+  const page = await CDP({ port: chrome.port, target: target.id });
+  try {
+    await page.Runtime.enable();
+    await page.Page.enable();
+    await page.Fetch.enable({ patterns: [{ urlPattern: "*" }] });
+    page.Fetch.requestPaused(({ requestId, request }) =>
+      page.Fetch.fulfillRequest({
+        requestId,
+        responseCode: request.url === url ? 200 : 404,
+        responseHeaders: [{ name: "Content-Type", value: "text/html; charset=utf-8" }],
+        body: Buffer.from(request.url === url ? fixture(mode) : "").toString("base64"),
+      }),
+    );
+    const loaded = page.Page.loadEventFired();
+    await page.Page.navigate({ url });
+    await loaded;
+    return { target, page, url };
+  } catch (error) {
+    await page.close();
+    throw error;
+  }
+}
+
 const results = [];
 try {
   await fs.mkdir(path.join(root, "chrome"), { recursive: true });
@@ -35,6 +58,7 @@ try {
     userDataDir: path.join(root, "chrome"),
     chromeFlags: [
       "--headless=new",
+      "--host-resolver-rules=MAP * ~NOTFOUND",
       "--disable-gpu",
       "--no-first-run",
       "--no-default-browser-check",
@@ -44,22 +68,10 @@ try {
   for (const mode of baselineCli
     ? ["owned"]
     : ["owned", "borrowed", "kept", "generating", "active-controller", "reclaimed"]) {
-    const url = `http://127.0.0.1:${server.address().port}/c/${mode}`;
-    const target = await CDP.New({ port: chrome.port, url });
-    const page = await CDP({ port: chrome.port, target: target.id });
+    const { page, target, url } = await openFixture(mode);
     try {
-      await page.Runtime.enable();
-      for (let tries = 0; tries < 100; tries++) {
-        const state = await page.Runtime.evaluate({
-          expression: "document.readyState",
-          returnByValue: true,
-        });
-        if (state.result.value === "complete") break;
-        await new Promise((resolve) => setTimeout(resolve, 50));
-      }
       await claimBrowserTarget(page.Runtime, "proof-claim");
-      await page.Page.enable();
-      const reloaded = new Promise((resolve) => page.Page.loadEventFired(resolve));
+      const reloaded = page.Page.loadEventFired();
       await page.Page.reload();
       await reloaded;
       if (mode === "reclaimed") await claimBrowserTarget(page.Runtime, "other-controller");
@@ -131,13 +143,8 @@ try {
     if (retained) await CDP.Close({ port: chrome.port, id: target.id });
   }
   if (!baselineCli) {
-    const target = await CDP.New({
-      port: chrome.port,
-      url: `http://127.0.0.1:${server.address().port}/c/reservation`,
-    });
-    const page = await CDP({ port: chrome.port, target: target.id });
+    const { page, target } = await openFixture("reservation");
     try {
-      await page.Runtime.enable();
       await claimBrowserTarget(page.Runtime, "reservation-owner");
       const locked = await page.Runtime.evaluate({
         expression: buildTargetRetirementExpression(
@@ -158,6 +165,5 @@ try {
   console.log(JSON.stringify(results, null, 2));
 } finally {
   await chrome?.kill();
-  await new Promise((resolve) => server.close(resolve));
   await fs.rm(root, { recursive: true, force: true });
 }
