@@ -1,4 +1,4 @@
-# oracle 🧿 — Bring a second brain, not a second briefing
+# Oracle
 
 <p align="center">
   <img src="./README-header.png" alt="Oracle CLI header banner" width="1100">
@@ -12,7 +12,7 @@
   <a href="https://github.com/steipete/homebrew-tap/blob/main/Formula/oracle.rb"><img src="https://img.shields.io/badge/homebrew-steipete%2Ftap-orange?style=flat-square" alt="Homebrew tap"></a>
 </p>
 
-Oracle is a CLI and MCP server that bundles a prompt with the files you select, sends that context to an AI model through an API or a signed-in browser, and stores the result as a session. It is for developers and coding agents that need a second-model review grounded in the actual project.
+Oracle is a CLI and MCP server that bundles a prompt with the files you select, sends the bundle through an API or a signed-in browser, and saves the answer in a session.
 
 Full documentation is at [askoracle.sh](https://askoracle.sh).
 
@@ -59,7 +59,7 @@ oracle \
   --file "!**/*.test.ts"
 ```
 
-Oracle chooses API mode when an OpenAI key is available and browser mode otherwise. Use `--engine api` or `--engine browser` to make the choice explicit. The [quickstart](docs/quickstart.md) covers the first API and browser runs.
+For a single model that supports both engines, a fresh install uses the API when `OPENAI_API_KEY` or `OPENROUTER_API_KEY` is set. Otherwise it uses the browser. Use `--engine api` or `--engine browser` to choose explicitly. See the [quickstart](docs/quickstart.md) for examples.
 
 ## Choose an engine
 

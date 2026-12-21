@@ -26,8 +26,6 @@ export const THINKING_TIME_INPUT_VALUES = [
   ...THINKING_TIME_ALIASES,
 ] as const;
 
-export type ThinkingTimeInput = (typeof THINKING_TIME_INPUT_VALUES)[number];
-
 export function assertSupportedThinkingLevel(
   model: string | null | undefined,
   level?: string | null,

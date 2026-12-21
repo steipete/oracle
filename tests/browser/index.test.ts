@@ -17,6 +17,46 @@ import {
 import { resolveBrowserConfig } from "../../src/browser/config.js";
 import { redactBrowserConfigForDebugLog } from "../../src/browser/configLogging.js";
 import { BrowserAutomationError } from "../../src/oracle/errors.js";
+import { buildPromptEchoMatcher } from "../../src/browser/reattachHelpers.js";
+
+describe("prompt echo recovery", () => {
+  const prompt = "Review this change";
+  const input = {
+    answerText: prompt,
+    answerMarkdown: prompt,
+    matcher: buildPromptEchoMatcher(prompt),
+    copied: false,
+    logger: () => {},
+  };
+
+  test("waits for two repeats of the longest non-echo snapshot", async ({ onTestFinished }) => {
+    vi.useFakeTimers();
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    const readSnapshot = vi
+      .fn()
+      .mockResolvedValueOnce({ text: prompt })
+      .mockResolvedValueOnce({ text: "Part" })
+      .mockResolvedValue({ text: "Complete answer" });
+    const answer = __test__.recoverPromptEcho({ ...input, readSnapshot });
+    await vi.runAllTimersAsync();
+    expect(await answer).toEqual({
+      answerText: "Complete answer",
+      answerMarkdown: "Complete answer",
+    });
+    expect(readSnapshot).toHaveBeenCalledTimes(5);
+  });
+
+  test("surfaces a terminal UI failure during echo recovery", async () => {
+    await expect(
+      __test__.recoverPromptEcho({
+        ...input,
+        readSnapshot: async () => ({ uiError: "temporary_unavailable" }),
+      }),
+    ).rejects.toMatchObject({ details: { stage: "assistant-ui-error" } });
+  });
+});
 
 describe("generated image response failures", () => {
   test("completes image generation when a detached gallery appears without answer text", async () => {

@@ -1,9 +1,9 @@
 ---
 title: CLI Reference
-description: "Every flag you'll actually use, grouped by what it does. Run `oracle --help --verbose` for the full hidden list."
+description: "Oracle commands and options for prompts, files, sessions, providers, and browser automation."
 ---
 
-This is the curated cheatsheet. The authoritative source is always `oracle --help` (and `oracle --help --verbose` for advanced flags).
+Run `oracle --help` for common options and `oracle --debug-help` for advanced options.
 
 ## Commands
 
@@ -26,7 +26,7 @@ This is the curated cheatsheet. The authoritative source is always `oracle --hel
 | `-p, --prompt <text>`             | Required prompt.                                                                                                                    |
 | `-f, --file <paths...>`           | Files / dirs / globs. Repeatable. `!` prefix = exclude.                                                                             |
 | `-e, --engine <api\|browser>`     | Force engine. Default: auto-pick.                                                                                                   |
-| `-m, --model <name>`              | Single model. See [Mythical Pro Agents](mythical-pro-agents.md).                                                                    |
+| `-m, --model <name>`              | Single model. See the [model catalog](models.md).                                                                                   |
 | `--models <list>`                 | Comma-separated multi-model run (API only).                                                                                         |
 | `--slug <name>`                   | Stable session slug.                                                                                                                |
 | `--render`                        | Print the assembled bundle to stdout.                                                                                               |
