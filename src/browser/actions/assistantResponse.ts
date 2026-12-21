@@ -481,7 +481,7 @@ export async function waitForAssistantResponse(
 }
 
 export async function readAssistantSnapshot(
-  Runtime: ChromeClient["Runtime"],
+  Runtime: Pick<ChromeClient["Runtime"], "evaluate">,
   minTurnIndex?: number,
   expectedConversationId?: string,
 ): Promise<AssistantSnapshot | null> {
