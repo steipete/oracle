@@ -6,12 +6,10 @@ import type { WriteStream } from "node:fs";
 import { randomUUID } from "node:crypto";
 import net from "node:net";
 import type {
-  BrowserArchiveMode,
+  BrowserAutomationConfig,
   BrowserArchiveResult,
   BrowserModelStrategy,
   BrowserResearchPlanMetadata,
-  BrowserResearchMode,
-  CookieParam,
 } from "./browser/types.js";
 import type {
   TransportFailureReason,
@@ -32,69 +30,11 @@ import { getOracleHomeDir } from "./oracleHome.js";
 
 export type SessionMode = "api" | "browser";
 
-export interface BrowserSessionConfig {
-  chromeProfile?: string | null;
-  chromePath?: string | null;
-  chromeCookiePath?: string | null;
-  attachRunning?: boolean;
-  browserTabRef?: string | null;
-  chatgptUrl?: string | null;
-  url?: string;
-  timeoutMs?: number;
-  debugPort?: number | null;
-  inputTimeoutMs?: number;
-  /** Time budget for each Chrome remote-debugging approval prompt. */
-  approvalWaitMs?: number;
-  /** Time budget for attachment upload/readiness before clicking send. */
-  attachmentTimeoutMs?: number;
-  /** Delay before rechecking the conversation after an assistant timeout. */
-  assistantRecheckDelayMs?: number;
-  /** Time budget for the delayed recheck attempt. */
-  assistantRecheckTimeoutMs?: number;
-  /** Wait for an existing shared Chrome to appear before launching a new one. */
-  reuseChromeWaitMs?: number;
-  /** Max time to wait for a shared manual-login profile lock (serializes parallel runs). */
-  profileLockTimeoutMs?: number;
-  /** Soft limit for concurrent ChatGPT tabs sharing one manual-login profile. */
-  maxConcurrentTabs?: number;
-  /** Delay before starting periodic auto-reattach attempts after a timeout. */
-  autoReattachDelayMs?: number;
-  /** Interval between auto-reattach attempts (0 disables). */
-  autoReattachIntervalMs?: number;
-  /** Time budget for each auto-reattach attempt. */
-  autoReattachTimeoutMs?: number;
-  cookieSync?: boolean;
-  cookieNames?: string[] | null;
-  cookieSyncWaitMs?: number;
-  inlineCookies?: CookieParam[] | null;
-  inlineCookiesSource?: string | null;
-  headless?: boolean;
-  keepBrowser?: boolean;
-  hideWindow?: boolean;
-  noFocus?: boolean;
-  desiredModel?: string | null;
-  /** The caller omitted a model and inherited Oracle's browser default. */
-  modelIsImplicitDefault?: boolean;
-  modelStrategy?: BrowserModelStrategy;
-  debug?: boolean;
-  allowCookieErrors?: boolean;
-  remoteChrome?: { host: string; port: number } | null;
-  manualLogin?: boolean;
-  manualLoginProfileDir?: string | null;
-  manualLoginCookieSync?: boolean;
-  /** Copy this signed-in Chrome user-data dir to a throwaway profile and run against it (login-free). */
-  copyProfileSource?: string | null;
-  /** Thinking time intensity: 'light', 'standard', 'extended', 'heavy' */
-  thinkingTime?: ThinkingTimeLevel;
-  /** Browser-only research mode. "deep" activates ChatGPT Deep Research. */
-  researchMode?: BrowserResearchMode;
-  /** Archive completed ChatGPT conversations after local artifacts are saved. */
-  archiveConversations?: BrowserArchiveMode;
-  /** Browser-only: existing ChatGPT conversation URL to resume before submitting. */
-  resumeConversationUrl?: string | null;
-  /** Capture ChatGPT's own conversation document plus independent per-turn digests. */
-  captureProviderNative?: boolean;
-}
+/** Browser discovery endpoints belong to the runtime, not the saved launch settings. */
+export type BrowserSessionConfig = Omit<
+  BrowserAutomationConfig,
+  "remoteChromeBrowserWSEndpoint" | "remoteChromeProfileRoot"
+>;
 
 export interface BrowserRecoveryTarget {
   host: string;

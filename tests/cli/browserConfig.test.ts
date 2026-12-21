@@ -350,46 +350,36 @@ describe("buildBrowserConfig", () => {
     logSpy.mockRestore();
   });
 
-  test("warns and uses the fallback for a malformed explicit browser duration", async () => {
-    const logSpy = vi.spyOn(console, "log").mockImplementation(() => undefined);
-    const config = await buildBrowserConfig({
-      model: "gpt-5.5-pro",
-      browserTimeout: "1h!30m",
-    });
-
-    expect(config.timeoutMs).toBe(1_200_000);
-    expect(logSpy).toHaveBeenCalledWith(
-      'Warning: invalid --browser-timeout duration "1h!30m"; using fallback 1200000ms.',
+  test.each([
+    ["browserTimeout", "timeoutMs", "--browser-timeout", 1_200_000],
+    ["browserInputTimeout", "inputTimeoutMs", "--browser-input-timeout", 60_000],
+    ["browserAttachmentTimeout", "attachmentTimeoutMs", "--browser-attachment-timeout", 45_000],
+    ["browserRecheckDelay", "assistantRecheckDelayMs", "--browser-recheck-delay", 0],
+    ["browserRecheckTimeout", "assistantRecheckTimeoutMs", "--browser-recheck-timeout", 120_000],
+    ["browserReuseWait", "reuseChromeWaitMs", "--browser-reuse-wait", 0],
+    ["browserProfileLockTimeout", "profileLockTimeoutMs", "--browser-profile-lock-timeout", 0],
+    ["browserAutoReattachDelay", "autoReattachDelayMs", "--browser-auto-reattach-delay", 0],
+    [
+      "browserAutoReattachInterval",
+      "autoReattachIntervalMs",
+      "--browser-auto-reattach-interval",
+      0,
+    ],
+    [
+      "browserAutoReattachTimeout",
+      "autoReattachTimeoutMs",
+      "--browser-auto-reattach-timeout",
+      120_000,
+    ],
+    ["browserCookieWait", "cookieSyncWaitMs", "--browser-cookie-wait", 0],
+  ] as const)("warns and falls back for malformed %s", async (key, field, flag, fallback) => {
+    const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
+    const config = await buildBrowserConfig({ model: "custom", [key]: "1h!30m" });
+    expect(config[field]).toBe(fallback);
+    expect(log).toHaveBeenCalledWith(
+      `Warning: invalid ${flag} duration "1h!30m"; using fallback ${fallback}ms.`,
     );
-    logSpy.mockRestore();
-  });
-
-  test("warns and uses the zero fallback for a malformed browser-recheck-delay duration", async () => {
-    const logSpy = vi.spyOn(console, "log").mockImplementation(() => undefined);
-    const config = await buildBrowserConfig({
-      model: "gpt-5.5-pro",
-      browserRecheckDelay: "zzz",
-    });
-
-    expect(config.assistantRecheckDelayMs).toBe(0);
-    expect(logSpy).toHaveBeenCalledWith(
-      'Warning: invalid --browser-recheck-delay duration "zzz"; using fallback 0ms.',
-    );
-    logSpy.mockRestore();
-  });
-
-  test("warns and uses the fallback for a malformed browser-auto-reattach-timeout duration", async () => {
-    const logSpy = vi.spyOn(console, "log").mockImplementation(() => undefined);
-    const config = await buildBrowserConfig({
-      model: "gpt-5.5-pro",
-      browserAutoReattachTimeout: "zzz",
-    });
-
-    expect(config.autoReattachTimeoutMs).toBe(120_000);
-    expect(logSpy).toHaveBeenCalledWith(
-      'Warning: invalid --browser-auto-reattach-timeout duration "zzz"; using fallback 120000ms.',
-    );
-    logSpy.mockRestore();
+    log.mockRestore();
   });
 
   test("warns independently for each malformed duration when several are supplied together", async () => {
