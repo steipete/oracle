@@ -3,6 +3,7 @@ import kleur from "kleur";
 import fs from "node:fs/promises";
 import type {
   SessionMetadata,
+  SessionModelRun,
   SessionTransportMetadata,
   SessionUserErrorMetadata,
 } from "../sessionStore.js";
@@ -10,6 +11,7 @@ import type { OracleResponseMetadata } from "../oracle.js";
 import { renderMarkdownAnsi } from "./markdownRenderer.js";
 import { formatFinishLine } from "../oracle/finishLine.js";
 import { sessionStore, wait } from "../sessionStore.js";
+import { isSessionProcessAlive } from "../sessionManager.js";
 import { formatTokenCount, formatTokenValue } from "../oracle/runUtils.js";
 import type { BrowserLogger } from "../browser/types.js";
 import { resumeBrowserSession } from "../browser/reattach.js";
@@ -42,23 +44,6 @@ import {
 const isTty = (): boolean => Boolean(process.stdout.isTTY);
 const dim = (text: string): string => (isTty() ? kleur.dim(text) : text);
 export const MAX_RENDER_BYTES = 200_000;
-
-function isProcessAlive(pid?: number): boolean {
-  if (!pid) return false;
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (error) {
-    const code = error instanceof Error ? (error as NodeJS.ErrnoException).code : undefined;
-    if (code === "ESRCH" || code === "EINVAL") {
-      return false;
-    }
-    if (code === "EPERM") {
-      return true;
-    }
-    return true;
-  }
-}
 
 function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
@@ -277,8 +262,8 @@ export async function attachSession(
   const wantsRender = Boolean(options?.renderMarkdown);
   const isVerbose = Boolean(process.env.ORACLE_VERBOSE_RENDER);
   const runtime = metadata.browser?.runtime;
-  const controllerAlive = isProcessAlive(runtime?.controllerPid);
-  const workerAlive = isProcessAlive(metadata.lifecycle?.workerPid);
+  const controllerAlive = isSessionProcessAlive(runtime?.controllerPid);
+  const workerAlive = isSessionProcessAlive(metadata.lifecycle?.workerPid);
 
   const hasChromeDisconnect = metadata.response?.incompleteReason === "chrome-disconnected";
   const hasIncompleteCapture = metadata.response?.incompleteReason === "incomplete-capture";
@@ -435,14 +420,7 @@ export async function attachSession(
     if (metadata.models && metadata.models.length > 0) {
       console.log("Models:");
       for (const run of metadata.models) {
-        const usage = run.usage
-          ? ` tok=${formatTokenCount(run.usage.outputTokens ?? 0)}/${formatTokenCount(run.usage.totalTokens ?? 0)}`
-          : "";
-        const modelLabel =
-          (metadata.mode ?? metadata.options?.mode) === "browser"
-            ? formatSessionBrowserModelWithRequestedKey(metadata, run.model)
-            : run.model;
-        console.log(`- ${chalk.cyan(modelLabel)} — ${run.status}${usage}`);
+        console.log(`- ${formatSessionModelRun(metadata, run)}`);
       }
     } else if (metadata.model) {
       const modelLabel =
@@ -660,7 +638,7 @@ export async function attachSession(
       break;
     }
     const controllerPid = latest.lifecycle?.workerPid ?? latest.browser?.runtime?.controllerPid;
-    if (latest.lifecycle?.detached && controllerPid && !isProcessAlive(controllerPid)) {
+    if (latest.lifecycle?.detached && controllerPid && !isSessionProcessAlive(controllerPid)) {
       const settled = await sessionStore.readSession(sessionId);
       if (!settled) {
         break;
@@ -1131,7 +1109,18 @@ export function formatCompletionSummary(
   return line2 ? `${line1} | ${line2}` : line1;
 }
 
-async function readStoredPrompt(sessionId: string): Promise<string | null> {
+export function formatSessionModelRun(meta: SessionMetadata, run: SessionModelRun): string {
+  const usage = run.usage
+    ? ` tok=${formatTokenCount(run.usage.outputTokens ?? 0)}/${formatTokenCount(run.usage.totalTokens ?? 0)}`
+    : "";
+  const model =
+    (meta.mode ?? meta.options?.mode) === "browser"
+      ? formatSessionBrowserModelWithRequestedKey(meta, run.model)
+      : run.model;
+  return `${chalk.cyan(model)} — ${run.status}${usage}`;
+}
+
+export async function readStoredPrompt(sessionId: string): Promise<string | null> {
   const request = await sessionStore.readRequest(sessionId);
   if (request?.prompt && request.prompt.trim().length > 0) {
     return request.prompt;
