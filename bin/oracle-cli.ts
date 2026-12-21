@@ -45,7 +45,7 @@ import {
   dedupePathInputs,
 } from "../src/cli/options.js";
 import { copyToClipboard } from "../src/cli/clipboard.js";
-import { DEFAULT_BROWSER_MODEL } from "../src/cli/browserConfig.js";
+import { DEFAULT_BROWSER_MODEL, type BrowserFlagOptions } from "../src/cli/browserConfig.js";
 import { buildMarkdownBundle } from "../src/cli/markdownBundle.js";
 import {
   detachedCancellationExitCode,
@@ -95,7 +95,7 @@ import {
 import { resolveBrowserFollowupReference } from "../src/cli/followup.js";
 import { BrowserRunCancelledError } from "../src/oracle/errors.js";
 
-interface CliOptions extends OptionValues {
+interface CliOptions extends OptionValues, BrowserFlagOptions {
   prompt?: string;
   message?: string;
   file?: string[];
@@ -105,7 +105,6 @@ interface CliOptions extends OptionValues {
   path?: string[];
   paths?: string[];
   render?: boolean;
-  model: string;
   models?: string[];
   reasoningEffort?: ReasoningEffort;
   reasoningMode?: ReasoningMode;
@@ -135,46 +134,11 @@ interface CliOptions extends OptionValues {
   httpTimeout?: number;
   zombieTimeout?: number;
   zombieLastActivity?: boolean;
-  browserChromeProfile?: string;
-  browserChromePath?: string;
-  browserCookiePath?: string;
-  browserAttachRunning?: boolean;
-  chatgptUrl?: string;
-  browserUrl?: string;
-  browserTimeout?: string;
-  browserInputTimeout?: string;
-  browserApprovalWait?: string;
-  browserAttachmentTimeout?: string;
-  browserProfileLockTimeout?: string;
-  browserMaxConcurrentTabs?: string;
-  browserCookieWait?: string;
-  browserCookieSync?: boolean;
-  browserNoCookieSync?: boolean;
-  browserInlineCookiesFile?: string;
-  browserCookieNames?: string;
-  browserInlineCookies?: string;
-  browserHeadless?: boolean;
-  browserHideWindow?: boolean;
-  browserNoFocus?: boolean;
-  browserKeepBrowser?: boolean;
-  browserTab?: string;
-  browserModelStrategy?: "select" | "current" | "ignore";
-  browserManualLogin?: boolean;
-  browserManualLoginProfileDir?: string;
-  copyProfile?: string;
-  browserThinkingTime?: "light" | "standard" | "extended" | "extra-high" | "pro" | "heavy";
-  browserCaptureProviderNative?: boolean;
-  browserResearch?: "off" | "search" | "deep";
   browserFollowUp?: string[];
-  browserAllowCookieErrors?: boolean;
   browserAttachments?: string;
   browserInlineFiles?: boolean;
   browserBundleFiles?: boolean;
   browserBundleFormat?: "auto" | "text" | "zip";
-  remoteChrome?: string;
-  browserPort?: number;
-  browserDebugPort?: number;
-  remoteHost?: string;
   remoteToken?: string;
   youtube?: string;
   generateImage?: string;
@@ -186,7 +150,6 @@ interface CliOptions extends OptionValues {
   geminiBrowserMode?: "auto" | "http" | "dom";
   copyMarkdown?: boolean;
   copy?: boolean;
-  verbose?: boolean;
   debugHelp?: boolean;
   heartbeat?: number;
   status?: boolean;

@@ -1,4 +1,4 @@
-import { afterAll, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -7,10 +7,19 @@ import { setOracleHomeDirOverrideForTest } from "../src/oracleHome.js";
 
 describe("loadUserConfig", () => {
   let tempDir: string;
+  let repoDir: string;
 
   beforeEach(async () => {
     tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "oracle-config-"));
     setOracleHomeDirOverrideForTest(tempDir);
+    repoDir = path.join(tempDir, "repo");
+    await fs.mkdir(path.join(repoDir, ".oracle"), { recursive: true });
+  });
+
+  afterEach(async () => {
+    vi.restoreAllMocks();
+    setOracleHomeDirOverrideForTest(null);
+    await fs.rm(tempDir, { recursive: true, force: true });
   });
 
   it("parses JSON5 config with comments", async () => {
@@ -27,7 +36,7 @@ describe("loadUserConfig", () => {
       "utf8",
     );
 
-    const result = await loadUserConfig();
+    const result = await loadUserConfig({ cwd: repoDir });
     expect(result.loaded).toBe(true);
     expect(result.config.engine).toBe("browser");
     expect(result.config.notify?.sound).toBe(true);
@@ -37,24 +46,29 @@ describe("loadUserConfig", () => {
     expect(result.config.browser?.remoteToken).toBe("abc");
   });
 
-  it("supports browser remote defaults", async () => {
-    const configPath = path.join(tempDir, "config.json");
-    await fs.writeFile(
-      configPath,
-      `{
-        browser: { remoteHost: "alias:9999", remoteToken: "secret" }
-      }`,
-      "utf8",
-    );
-
-    const result = await loadUserConfig();
-    expect(result.loaded).toBe(true);
-    expect(result.config.browser?.remoteHost).toBe("alias:9999");
-    expect(result.config.browser?.remoteToken).toBe("secret");
+  it("distinguishes an empty file value from a missing or malformed config", async () => {
+    const filename = path.join(tempDir, "config.json");
+    await fs.writeFile(filename, "null");
+    expect(await loadUserConfig({ cwd: repoDir })).toEqual({
+      config: {},
+      path: filename,
+      paths: [filename],
+      loaded: true,
+    });
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    await fs.writeFile(filename, "{");
+    await fs.writeFile(path.join(repoDir, PROJECT_CONFIG_RELATIVE_PATH), "{ background: false }");
+    expect(await loadUserConfig({ cwd: repoDir })).toEqual({
+      config: { background: false },
+      path: filename,
+      paths: [path.join(repoDir, PROJECT_CONFIG_RELATIVE_PATH)],
+      loaded: false,
+    });
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining(filename));
   });
 
   it("returns empty config when file is missing", async () => {
-    const result = await loadUserConfig();
+    const result = await loadUserConfig({ cwd: repoDir });
     expect(result.loaded).toBe(false);
     expect(result.config).toEqual({});
     expect(result.paths).toEqual([]);
@@ -67,18 +81,12 @@ describe("loadUserConfig", () => {
         path.join(tempDir, "config.json"),
         JSON.stringify({ browser: { captureProviderNative } }),
       );
-      const repoDir = await fs.mkdtemp(path.join(os.tmpdir(), "oracle-provider-config-"));
-      try {
-        await fs.mkdir(path.join(repoDir, ".oracle"));
-        await fs.writeFile(
-          path.join(repoDir, PROJECT_CONFIG_RELATIVE_PATH),
-          JSON.stringify({ browser: { captureProviderNative: !captureProviderNative } }),
-        );
-        const result = await loadUserConfig({ cwd: repoDir });
-        expect(result.config.browser?.captureProviderNative).toBe(captureProviderNative);
-      } finally {
-        await fs.rm(repoDir, { recursive: true, force: true });
-      }
+      await fs.writeFile(
+        path.join(repoDir, PROJECT_CONFIG_RELATIVE_PATH),
+        JSON.stringify({ browser: { captureProviderNative: !captureProviderNative } }),
+      );
+      const result = await loadUserConfig({ cwd: repoDir });
+      expect(result.config.browser?.captureProviderNative).toBe(captureProviderNative);
     },
   );
 
@@ -96,9 +104,7 @@ describe("loadUserConfig", () => {
       }`,
       "utf8",
     );
-    const repoDir = await fs.mkdtemp(path.join(os.tmpdir(), "oracle-repo-"));
     const nestedDir = path.join(repoDir, "packages", "web");
-    await fs.mkdir(path.join(repoDir, ".oracle"), { recursive: true });
     await fs.mkdir(path.join(nestedDir, ".oracle"), { recursive: true });
     await fs.writeFile(
       path.join(repoDir, PROJECT_CONFIG_RELATIVE_PATH),
@@ -156,8 +162,6 @@ describe("loadUserConfig", () => {
       }`,
       "utf8",
     );
-    const repoDir = await fs.mkdtemp(path.join(os.tmpdir(), "oracle-repo-"));
-    await fs.mkdir(path.join(repoDir, ".oracle"), { recursive: true });
     await fs.writeFile(
       path.join(repoDir, PROJECT_CONFIG_RELATIVE_PATH),
       `{
@@ -184,8 +188,6 @@ describe("loadUserConfig", () => {
       }`,
       "utf8",
     );
-    const repoDir = await fs.mkdtemp(path.join(os.tmpdir(), "oracle-repo-"));
-    await fs.mkdir(path.join(repoDir, ".oracle"), { recursive: true });
     await fs.writeFile(
       path.join(repoDir, PROJECT_CONFIG_RELATIVE_PATH),
       `{
@@ -220,8 +222,6 @@ describe("loadUserConfig", () => {
       }`,
       "utf8",
     );
-    const repoDir = await fs.mkdtemp(path.join(os.tmpdir(), "oracle-repo-"));
-    await fs.mkdir(path.join(repoDir, ".oracle"), { recursive: true });
     await fs.writeFile(
       path.join(repoDir, PROJECT_CONFIG_RELATIVE_PATH),
       `{
@@ -258,10 +258,8 @@ describe("loadUserConfig", () => {
   });
 
   it("inherits project configs from arbitrary parent folders", async () => {
-    const workspaceDir = await fs.mkdtemp(path.join(os.tmpdir(), "oracle-workspace-"));
-    const repoDir = path.join(workspaceDir, "repo");
+    const workspaceDir = tempDir;
     await fs.mkdir(path.join(workspaceDir, ".oracle"), { recursive: true });
-    await fs.mkdir(repoDir, { recursive: true });
     await fs.writeFile(
       path.join(workspaceDir, PROJECT_CONFIG_RELATIVE_PATH),
       `{ model: "gpt-5.4" }`,
@@ -278,8 +276,6 @@ describe("loadUserConfig", () => {
 
   it("can disable project discovery", async () => {
     await fs.writeFile(path.join(tempDir, "config.json"), `{ model: "gpt-5.5-pro" }`, "utf8");
-    const repoDir = await fs.mkdtemp(path.join(os.tmpdir(), "oracle-repo-"));
-    await fs.mkdir(path.join(repoDir, ".oracle"), { recursive: true });
     await fs.writeFile(
       path.join(repoDir, PROJECT_CONFIG_RELATIVE_PATH),
       `{ model: "gpt-5.4" }`,
@@ -308,7 +304,7 @@ describe("loadUserConfig", () => {
       "utf8",
     );
 
-    const result = await loadUserConfig();
+    const result = await loadUserConfig({ cwd: repoDir });
     expect(result.loaded).toBe(true);
     expect(result.config.modelOverrides?.["gpt-5.5"]).toEqual({
       apiModel: "gateway-model",
@@ -319,8 +315,6 @@ describe("loadUserConfig", () => {
 
   it("does not let project configs set modelOverrides", async () => {
     await fs.writeFile(path.join(tempDir, "config.json"), `{ model: "gpt-5.5" }`, "utf8");
-    const repoDir = await fs.mkdtemp(path.join(os.tmpdir(), "oracle-repo-"));
-    await fs.mkdir(path.join(repoDir, ".oracle"), { recursive: true });
     await fs.writeFile(
       path.join(repoDir, PROJECT_CONFIG_RELATIVE_PATH),
       `{
@@ -347,8 +341,6 @@ describe("loadUserConfig", () => {
       }`,
       "utf8",
     );
-    const repoDir = await fs.mkdtemp(path.join(os.tmpdir(), "oracle-repo-"));
-    await fs.mkdir(path.join(repoDir, ".oracle"), { recursive: true });
     await fs.writeFile(
       path.join(repoDir, PROJECT_CONFIG_RELATIVE_PATH),
       `{ model: "gpt-5.4" }`,
@@ -357,13 +349,7 @@ describe("loadUserConfig", () => {
 
     const result = await loadUserConfig({ cwd: repoDir });
 
-    // Project config can change the allowed `model` setting...
     expect(result.config.model).toBe("gpt-5.4");
-    // ...but the user's modelOverrides must survive intact.
     expect(result.config.modelOverrides?.["gpt-5.5"]?.apiModel).toBe("gateway-model");
-  });
-
-  afterAll(() => {
-    setOracleHomeDirOverrideForTest(null);
   });
 });
