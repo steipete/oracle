@@ -1,98 +1,33 @@
-# MCP Smoke Tests (local oracle-mcp)
+# Test the MCP server
 
-Use these steps to validate CLI + MCP end-to-end before releasing. The npm package now ships `oracle-mcp`, but the local build remains the fastest path for development (see the `oracle-local` entry in `config/mcporter.json`).
+Run these checks from the repository root with Node 24 or 26. Use an isolated Oracle home to keep test sessions separate from your own runs.
 
-## Checklist (run all four lanes)
+## Local checks
 
-1. CLI (API engine)
-2. CLI (browser engine)
-3. MCP via mcporter (API + browser)
-4. Claude Code via MCP (API defaults)
+After `pnpm install --frozen-lockfile`, run the following commands.
 
-Shared prereqs
+```bash
+pnpm build
+pnpm test:mcp:unit
+node scripts/mcp-lifecycle-proof.mjs
+```
 
-- `pnpm build` (ensures `dist/bin/oracle-mcp.js` exists)
-- `OPENAI_API_KEY` set in env
-- `config/mcporter.json` contains the `oracle` entry pointing to `npx -y @steipete/oracle oracle-mcp` (already committed).
-- mcporter available at `/Users/steipete/Library/pnpm/global/5/node_modules/.bin/mcporter`
-- For browser runs: Chrome installed; macOS host (headful).
-- macOS notifications: `vendor/oracle-notifier/OracleNotifier.app` ships with the package (preferred); falls back to toasted-notifier if missing/broken.
+The lifecycle check starts the built server and CLI against a local API fixture. It checks that a timeout or cancelled waiter leaves the worker running, a new client can read the completed session and the provider receives one request.
 
-## CLI smokes
+## Check a client configuration
 
-- API:
-  ```bash
-  pnpm run oracle -- --engine api --model gpt-5.2 --prompt "API smoke: say two words"
-  ```
-- Browser:
-  ```bash
-  pnpm run oracle -- --engine browser --model "GPT-5.2" --prompt "Browser smoke: say two words"
-  ```
+The `oracle-local` entry in `config/mcporter.json` starts the built server. Run `pnpm test:mcp:mcporter` to list the schema and request one session. The list can be empty on a fresh install.
 
-## MCP via mcporter
+In a configured MCP client, call `consult` with the following input.
 
-1. List tools/schema to confirm discovery (use the local entry):
+```json
+{ "prompt": "Check the preview", "engine": "browser", "dryRun": true }
+```
 
-   ```bash
-   mcporter list oracle-local --schema --config config/mcporter.json
-   ```
+Confirm that the response reports `status: "dry-run"` and shows the browser control plan. Repeat with `"engine": "api"` and check the token estimate. Neither preview creates a session or submits a prompt.
 
-2. API consult (GPT-5.2):
+## Live checks
 
-   ```bash
-   mcporter call oracle-local.consult \
-     prompt:"Say hello from GPT-5.2" \
-     model:"gpt-5.2" \
-     engine:"api" \
-     --config config/mcporter.json
-   ```
+For a provider test, configure the corresponding API key or sign in to the test browser profile. Remove `dryRun` and use a short synthetic prompt. This can incur charges. For a detached run, set `waitForCompletion` to `false` and pass the returned `sessionId` to `wait` as `id`. Compare the final answer with `oracle session <id>`.
 
-3. Sessions list:
-
-   ```bash
-   mcporter call oracle-local.sessions hours:12 limit:3 --config config/mcporter.json
-   ```
-
-4. Session detail:
-
-   ```bash
-   mcporter call oracle-local.sessions id:"say-hello-from-gpt-5-2" detail:true --config config/mcporter.json
-   ```
-
-5. Browser smoke:
-   ```bash
-   mcporter call oracle-local.consult \
-     prompt:"Browser smoke" \
-     model:"GPT-5.2" \
-     engine:"browser" \
-     --config config/mcporter.json
-   ```
-   Uses a built-in browserConfig (ChatGPT URL + cookie sync) and the provided model label for the picker (heads-up: if the ChatGPT UI renames the model label, this may need an update).
-
-## Claude Code smoke (tmux + cli)
-
-Use this to verify Claude Code can reach the Oracle MCP server end-to-end.
-
-Prereqs
-
-- `pnpm build`
-- `OPENAI_API_KEY` exported (for the API engine default)
-- Oracle MCP registered with Claude (once per project):  
-  `claude mcp add --transport stdio oracle -- oracle-mcp`
-
-Steps
-
-1. Start Claude in tmux:
-   ```bash
-   tmux new -s claude-smoke 'cd /Users/steipete/Projects/oracle && OPENAI_API_KEY=$OPENAI_API_KEY claude --permission-mode bypassPermissions --mcp-config ~/.mcp/oracle.json'
-   ```
-2. From another shell, use the helper to drive it:
-   ```bash
-   bun scripts/agent-send.ts --session claude-smoke --wait-ms 800 --entry double -- \
-     'Call the oracle sessions MCP tool with {"limit":1,"detail":true} and show the result'
-   ```
-3. Validate the pane shows a successful `oracle sessions` tool call (or adjust `--mcp-config` if it reports no tools). When finished, `tmux kill-session -t claude-smoke`.
-
-See `docs/mcp.md` for full tool/resource schemas and behavior.
-
-Tip: The MCP consult tool pulls defaults from your `~/.oracle/config.json` (engine/model/search/prompt suffix/heartbeat/background/filesReport) when the call doesn’t override them.
+See [MCP setup](../mcp.md) for client configuration, tool inputs and resource URIs.
