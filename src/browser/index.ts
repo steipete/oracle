@@ -14,6 +14,7 @@ import net from "node:net";
 import { randomUUID } from "node:crypto";
 import { claimBrowserTarget } from "./targetClaim.js";
 import { resolveBrowserConfig } from "./config.js";
+import { isWsl } from "./wslHost.js";
 import { maybeReuseRunningChrome } from "./reuseChrome.js";
 import { redactBrowserConfigForDebugLog } from "./configLogging.js";
 import { copyChromeProfile } from "./profileCopy.js";
@@ -87,11 +88,7 @@ import {
   waitForResearchPlanAutoConfirm,
 } from "./actions/deepResearch.js";
 import { estimateTokenCount, withRetries, delay } from "./utils.js";
-import type {
-  BrowserModelSelectionEvidence,
-  BrowserThinkingSelectionEvidence,
-  SessionArtifact,
-} from "../sessionStore.js";
+import type { BrowserModelSelectionEvidence, SessionArtifact } from "../sessionStore.js";
 import { CHATGPT_URL, DEFAULT_MODEL_STRATEGY } from "./constants.js";
 import type { LaunchedChrome } from "chrome-launcher";
 import { BrowserAutomationError, BrowserRunCancelledError } from "../oracle/errors.js";
@@ -1014,7 +1011,257 @@ async function saveAnswerArtifacts({
   };
 }
 
-type TurnCaptureContext = {
+type SelectionEvidence = Pick<BrowserRunResult, "modelSelection" | "thinkingSelection">;
+
+function retryOptions({ logger, options }: TurnContext, label: string, delayMs: number) {
+  return {
+    retries: 2,
+    delayMs,
+    onRetry: (attempt: number, error: unknown) => {
+      if (options.verbose)
+        logger(
+          `[retry] ${label} attempt ${attempt + 1}: ${error instanceof Error ? error.message : error}`,
+        );
+    },
+  };
+}
+
+async function configureComposer(
+  context: TurnContext,
+  selection: SelectionEvidence,
+  prompt: string,
+) {
+  const {
+    client: { Runtime },
+    logger,
+    config,
+    raceWithDisconnect,
+  } = context;
+  const { desiredModel } = config;
+  const modelStrategy = config.modelStrategy ?? DEFAULT_MODEL_STRATEGY;
+  const resuming = Boolean(config.resumeConversationUrl);
+  if (desiredModel && modelStrategy !== "ignore" && (!resuming || modelStrategy === "strict")) {
+    try {
+      selection.modelSelection = await raceWithDisconnect(
+        withRetries(
+          () =>
+            ensureModelSelection(Runtime, desiredModel, logger, modelStrategy, {
+              implicitDefault: config.modelIsImplicitDefault,
+              observeOnly: resuming,
+            }),
+          retryOptions(context, "Model picker", 300),
+        ),
+      );
+    } catch (error) {
+      // The local flow has already verified login.
+      throw context.mode === "local" ? normalizeAuthenticatedModelSelectionError(error) : error;
+    }
+    await raceWithDisconnect(ensurePromptReady(Runtime, config.inputTimeoutMs, logger));
+    logger(
+      `Prompt textarea ready (after model switch, ${prompt.length.toLocaleString()} chars queued)`,
+    );
+  } else if (modelStrategy === "ignore" || resuming) {
+    selection.modelSelection = buildSkippedModelSelectionEvidence(desiredModel, modelStrategy);
+    logger(
+      resuming
+        ? "Model picker: skipped (resumed conversation)"
+        : "Model picker: skipped (strategy=ignore)",
+    );
+  }
+  if (shouldApplyThinkingTimeSelection(config)) {
+    const target = modelStrategy === "select" || modelStrategy === "strict" ? desiredModel : null;
+    selection.thinkingSelection = await raceWithDisconnect(
+      withRetries(
+        () => ensureThinkingTime(Runtime, config.thinkingTime, logger, target),
+        retryOptions(context, `Thinking time (${config.thinkingTime})`, 300),
+      ),
+    );
+  }
+}
+
+function createTurnSubmitter(
+  context: TurnContext,
+  attachments: BrowserAttachment[],
+  fallbackSubmission?: BrowserSubmissionFallback,
+) {
+  const {
+    client,
+    logger,
+    config,
+    targetClaimId,
+    focusEmulated,
+    markPromptSubmitted,
+    raceWithDisconnect,
+  } = context;
+  const { Runtime, Page, Input, DOM } = client;
+  const deepResearch = config.researchMode === "deep";
+  const submitOnce = async (prompt: string, submissionAttachments: BrowserAttachment[]) => {
+    await claimBrowserTarget(Runtime, targetClaimId);
+    const baselineSnapshot = await readAssistantSnapshot(Runtime).catch(() => null);
+    const baselineAssistantText =
+      typeof baselineSnapshot?.text === "string" ? baselineSnapshot.text.trim() : "";
+    const attachmentExpectations = submissionAttachments.map((a) => ({
+      name: path.basename(a.path),
+      generatedBundle: a.generatedBundle === true,
+    }));
+    const attachmentNames = attachmentExpectations.map((entry) => entry.name);
+    let inputOnlyAttachments = false;
+    let attachmentNavigationUrl: string | undefined;
+    await clearComposer();
+    if (submissionAttachments.length > 0) {
+      if (!DOM) {
+        throw new Error("Chrome DOM domain unavailable while uploading attachments.");
+      }
+      attachmentNavigationUrl = await raceWithDisconnect(captureComposerNavigationUrl(Runtime));
+      await clearComposerAttachments(Runtime, 5_000, logger);
+      for (const [attachmentIndex, attachment] of submissionAttachments.entries()) {
+        await raceWithDisconnect(assertComposerPlusStayedInPlace(Runtime, attachmentNavigationUrl));
+        logger(`Uploading attachment: ${attachment.displayPath}`);
+        if (context.mode === "remote") {
+          await uploadAttachmentViaDataTransfer(
+            { runtime: Runtime, dom: DOM, navigationUrl: attachmentNavigationUrl },
+            attachment,
+            logger,
+          );
+        } else {
+          const confirmed = await uploadAttachmentFile(
+            { runtime: Runtime, dom: DOM, input: Input },
+            attachment,
+            logger,
+            { expectedCount: attachmentIndex + 1, navigationUrl: attachmentNavigationUrl },
+          );
+          if (!confirmed) inputOnlyAttachments = true;
+        }
+        await delay(500);
+      }
+      const firstFileMs = context.mode === "local" ? 45_000 : 30_000;
+      const additionalFileMs = context.mode === "local" ? 20_000 : 15_000;
+      const waitBudget =
+        Math.max(config.inputTimeoutMs ?? 30_000, firstFileMs) +
+        (submissionAttachments.length - 1) * additionalFileMs;
+      const attachmentWaitBudget = Math.max(config.attachmentTimeoutMs ?? 0, waitBudget);
+      await waitForAttachmentCompletion(Runtime, attachmentWaitBudget, attachmentNames, logger);
+      logger("All attachments uploaded");
+    }
+    if (deepResearch) {
+      await raceWithDisconnect(
+        withRetries(
+          () => activateDeepResearch(Runtime, Input, logger),
+          retryOptions(context, "Deep Research activation", 500),
+        ),
+      );
+      await raceWithDisconnect(ensurePromptReady(Runtime, config.inputTimeoutMs, logger));
+      logger(
+        `Prompt textarea ready (after Deep Research activation, ${prompt.length.toLocaleString()} chars queued)`,
+      );
+    }
+    let baselineTurns = await readConversationTurnCount(Runtime, logger);
+    const providerState: Record<string, unknown> = {
+      runtime: Runtime,
+      input: Input,
+      page: Page,
+      // Focus fallback was already logged at tab setup.
+      activateBeforeTrustedInput: shouldActivateBeforeTrustedInput(
+        config.noFocus,
+        focusEmulated,
+        () => undefined,
+      ),
+      logger,
+      timeoutMs: config.timeoutMs,
+      inputTimeoutMs: config.inputTimeoutMs ?? undefined,
+      attachmentTimeoutMs: config.attachmentTimeoutMs ?? undefined,
+      baselineTurns: baselineTurns ?? undefined,
+      attachmentNames: attachmentExpectations,
+      attachmentNavigationUrl,
+      onPromptSubmitted: markPromptSubmitted,
+      webSearch: config.researchMode === "search",
+    };
+    const deepResearchTargetBaseline = deepResearch
+      ? await captureDeepResearchTargetBaseline(client, logger)
+      : undefined;
+    const previousUserMessageIds = await readUserMessageIds(Runtime, config.inputTimeoutMs);
+    await runProviderSubmissionFlow(chatgptDomProvider, {
+      prompt,
+      evaluate: async () => undefined,
+      delay,
+      log: logger,
+      state: providerState,
+    });
+    await markPromptSubmitted();
+    const providerBaselineTurns = providerState.baselineTurns;
+    const renderedPromptHash = await readSubmittedPromptFingerprint(
+      Runtime,
+      previousUserMessageIds,
+      config.inputTimeoutMs,
+    );
+    if (renderedPromptHash) {
+      await context.recordPromptHash(renderedPromptHash);
+    }
+    if (typeof providerBaselineTurns === "number" && Number.isFinite(providerBaselineTurns)) {
+      baselineTurns = providerBaselineTurns;
+    }
+    if (context.mode === "local" && attachmentNames.length > 0) {
+      if (inputOnlyAttachments) {
+        logger(
+          "Attachment UI did not render before send; skipping user-turn attachment verification.",
+        );
+      } else {
+        const lastUrl = context.conversationUrl();
+        const verified = await waitForUserTurnAttachments(
+          Runtime,
+          attachmentNames,
+          20_000,
+          logger,
+          {
+            minTurnIndex: baselineTurns ?? undefined,
+            expectedPrompt: prompt,
+            expectedConversationId: lastUrl ? extractConversationIdFromUrl(lastUrl) : undefined,
+          },
+        );
+        if (!verified) {
+          logger("Sent user message did not expose attachment UI; continuing after upload check.");
+        } else {
+          logger("Verified attachments present on sent user message");
+        }
+      }
+    }
+    return {
+      baselineTurns,
+      baselineAssistantText,
+      deepResearchTargetKeys: deepResearchTargetBaseline?.targetKeys,
+      deepResearchTargetBaselineCaptured: deepResearchTargetBaseline?.captured,
+    };
+  };
+  const reloadPromptComposer = async () => {
+    logger("[browser] Composer became unresponsive; reloading page and retrying once.");
+    await raceWithDisconnect(Page.reload({ ignoreCache: true }));
+    await raceWithDisconnect(ensurePromptReady(Runtime, config.inputTimeoutMs, logger));
+  };
+
+  const clearComposer = async () => {
+    await raceWithDisconnect(clearPromptComposer(Runtime, logger));
+    await raceWithDisconnect(ensurePromptReady(Runtime, config.inputTimeoutMs, logger));
+  };
+  return async (prompt: string, initial = false) => {
+    if (!initial) await clearComposer();
+    return runSubmissionWithRecovery({
+      prompt,
+      attachments: initial ? attachments : [],
+      fallbackSubmission: initial ? fallbackSubmission : undefined,
+      submit: (text, files) => raceWithDisconnect(submitOnce(text, files)),
+      reloadPromptComposer,
+      prepareFallbackSubmission: clearComposer,
+      logger,
+    });
+  };
+}
+
+type TurnContext = {
+  targetClaimId: string;
+  focusEmulated: boolean;
+  markPromptSubmitted: () => Promise<void>;
+  recordPromptHash: (hash: string) => Promise<void>;
+  raceWithDisconnect: <T>(operation: Promise<T>) => Promise<T>;
   client: ChromeClient;
   logger: BrowserLogger;
   config: ResolvedBrowserConfig;
@@ -1026,14 +1273,69 @@ type TurnCaptureContext = {
 } & (
   | {
       mode: "local";
-      raceWithDisconnect: <T>(operation: Promise<T>) => Promise<T>;
       captureRuntimeSnapshot: () => Promise<void>;
     }
   | { mode: "remote"; setConversationUrl: (url: string) => void }
 );
 
+function monitorConversation(
+  Runtime: ChromeClient["Runtime"],
+  logger: BrowserLogger,
+  persistUrl: (url: string) => Promise<void>,
+): ConversationUrlMonitor {
+  return createConversationUrlMonitor({
+    readUrl: async () => {
+      const { result } = await Runtime.evaluate({
+        expression: "location.href",
+        returnByValue: true,
+      });
+      return typeof result?.value === "string" ? result.value : null;
+    },
+    persistUrl,
+    logger,
+  });
+}
+
+async function captureResearch(
+  { client, config, logger, raceWithDisconnect, updateConversationHint }: TurnContext,
+  {
+    baselineTurns,
+    deepResearchTargetKeys = [],
+    deepResearchTargetBaselineCaptured = false,
+  }: BrowserSubmissionResult,
+  onPlan: (plan: BrowserResearchPlanMetadata) => Promise<void>,
+) {
+  const { Runtime, Page } = client;
+  const baseline = {
+    ignoredTargetKeys: deepResearchTargetKeys,
+    targetBaselineCaptured: deepResearchTargetBaselineCaptured,
+  };
+  await raceWithDisconnect(
+    waitForResearchPlanAutoConfirm(Runtime, logger, undefined, {
+      Page,
+      client,
+      ...baseline,
+      minTurnIndex: baselineTurns,
+      onPlan,
+    }),
+  );
+  const report = await raceWithDisconnect(
+    waitForDeepResearchCompletion(
+      Runtime,
+      logger,
+      config.timeoutMs,
+      baselineTurns,
+      Page,
+      client,
+      baseline,
+    ),
+  );
+  await updateConversationHint("post-deep-research", 15_000).catch(() => false);
+  return report;
+}
+
 async function captureAssistantTurn(
-  context: TurnCaptureContext,
+  context: TurnContext,
   { baselineTurns, baselineAssistantText }: BrowserSubmissionResult,
   turnPrompt: string,
   label: string,
@@ -1048,8 +1350,7 @@ async function captureAssistantTurn(
     emitRuntimeHint,
     buildRuntimeDiagnostics,
   } = context;
-  const raceWithDisconnect =
-    context.mode === "local" ? context.raceWithDisconnect : <T>(operation: Promise<T>) => operation;
+  const { raceWithDisconnect } = context;
   const minTurnIndex = baselineTurns ?? undefined;
   // Navigation can finish between any two reads, especially after a delayed recheck.
   const expectedConversationId = () => extractConversationIdFromUrl(conversationUrl() ?? "");
@@ -1255,7 +1556,7 @@ async function refreshShortAnswer(
 }
 
 async function captureConversationTurns(
-  context: TurnCaptureContext,
+  context: TurnContext,
   initial: BrowserSubmissionResult,
   promptText: string,
   followUps: string[],
@@ -1328,8 +1629,7 @@ async function runBrowserModeInternal(
   let submittedPromptHash: string | null = null;
   let ownedRecoveryTarget: BrowserRunResult["ownedRecoveryTarget"];
   const targetClaimId = randomUUID();
-  let modelSelectionEvidence: BrowserModelSelectionEvidence | undefined;
-  let thinkingSelectionEvidence: BrowserThinkingSelectionEvidence | undefined;
+  const selection: SelectionEvidence = {};
   let researchPlan: BrowserResearchPlanMetadata | undefined;
   let tabLease: BrowserTabLease | null = null;
   let conversationUrlMonitor: ConversationUrlMonitor | null = null;
@@ -1366,7 +1666,7 @@ async function runBrowserModeInternal(
       researchPlan,
     };
     try {
-      await runtimeHintCb?.(hint, modelSelectionEvidence);
+      await runtimeHintCb?.(hint, selection.modelSelection);
       await tabLease?.update({
         chromeHost,
         chromePort: chrome.port,
@@ -1904,89 +2204,32 @@ async function runBrowserModeInternal(
         await emitRuntimeHint();
       }
     };
-    const activeConversationUrlMonitor = createConversationUrlMonitor({
-      readUrl: async () => {
-        const { result } = await Runtime.evaluate({
-          expression: "location.href",
-          returnByValue: true,
-        });
-        return typeof result?.value === "string" ? result.value : null;
-      },
-      persistUrl: async (url) => {
-        lastUrl = url;
+    conversationUrlMonitor = monitorConversation(Runtime, logger, async (url) => {
+      lastUrl = url;
+      await emitRuntimeHint();
+    });
+    await captureRuntimeSnapshot();
+    const context: TurnContext = {
+      client,
+      config,
+      logger,
+      options,
+      mode: "local",
+      raceWithDisconnect,
+      captureRuntimeSnapshot,
+      conversationUrl: () => lastUrl,
+      updateConversationHint: conversationUrlMonitor.update,
+      emitRuntimeHint,
+      buildRuntimeDiagnostics,
+      targetClaimId,
+      focusEmulated,
+      markPromptSubmitted,
+      recordPromptHash: async (hash) => {
+        submittedPromptHash = hash;
         await emitRuntimeHint();
       },
-      logger,
-    });
-    conversationUrlMonitor = activeConversationUrlMonitor;
-    const updateConversationHint = conversationUrlMonitor.update;
-    await captureRuntimeSnapshot();
-    const modelStrategy = config.modelStrategy ?? DEFAULT_MODEL_STRATEGY;
-    if (
-      config.desiredModel &&
-      modelStrategy !== "ignore" &&
-      (!isResumingConversation || modelStrategy === "strict")
-    ) {
-      modelSelectionEvidence = await raceWithDisconnect(
-        withRetries(
-          () =>
-            ensureModelSelection(Runtime, config.desiredModel as string, logger, modelStrategy, {
-              implicitDefault: config.modelIsImplicitDefault,
-              observeOnly: isResumingConversation,
-            }),
-          {
-            retries: 2,
-            delayMs: 300,
-            onRetry: (attempt, error) => {
-              if (options.verbose) {
-                logger(
-                  `[retry] Model picker attempt ${attempt + 1}: ${error instanceof Error ? error.message : error}`,
-                );
-              }
-            },
-          },
-        ),
-      ).catch((error) => {
-        // Login has already been verified above. Preserve the picker failure instead of
-        // misdiagnosing an unavailable model as missing cookies.
-        throw normalizeAuthenticatedModelSelectionError(error);
-      });
-      await raceWithDisconnect(ensurePromptReady(Runtime, config.inputTimeoutMs, logger));
-      logger(
-        `Prompt textarea ready (after model switch, ${promptText.length.toLocaleString()} chars queued)`,
-      );
-    } else if (modelStrategy === "ignore" || isResumingConversation) {
-      modelSelectionEvidence = buildSkippedModelSelectionEvidence(
-        config.desiredModel,
-        modelStrategy,
-      );
-      logger(
-        isResumingConversation
-          ? "Model picker: skipped (resumed conversation)"
-          : "Model picker: skipped (strategy=ignore)",
-      );
-    }
-    const deepResearch = config.researchMode === "deep";
-    if (shouldApplyThinkingTimeSelection(config)) {
-      const thinkingTargetModel =
-        modelStrategy === "select" || modelStrategy === "strict" ? config.desiredModel : null;
-      thinkingSelectionEvidence = await raceWithDisconnect(
-        withRetries(
-          () => ensureThinkingTime(Runtime, config.thinkingTime, logger, thinkingTargetModel),
-          {
-            retries: 2,
-            delayMs: 300,
-            onRetry: (attempt, error) => {
-              if (options.verbose) {
-                logger(
-                  `[retry] Thinking time (${config.thinkingTime}) attempt ${attempt + 1}: ${error instanceof Error ? error.message : error}`,
-                );
-              }
-            },
-          },
-        ),
-      );
-    }
+    };
+    await configureComposer(context, selection, promptText);
     const profileLockTimeoutMs = manualLogin ? (config.profileLockTimeoutMs ?? 0) : 0;
     let profileLock: ProfileRunLock | null = null;
     const acquireProfileLockIfNeeded = async () => {
@@ -2009,217 +2252,22 @@ async function runBrowserModeInternal(
       profileLock = null;
       await withoutBrowserCancellation(() => handle.release()).catch(() => undefined);
     };
-    const submitOnce = async (prompt: string, submissionAttachments: BrowserAttachment[]) => {
-      await claimBrowserTarget(Runtime, targetClaimId);
-      const baselineSnapshot = await readAssistantSnapshot(Runtime).catch(() => null);
-      const baselineAssistantText =
-        typeof baselineSnapshot?.text === "string" ? baselineSnapshot.text.trim() : "";
-      const attachmentNames = submissionAttachments.map((a) => path.basename(a.path));
-      const attachmentExpectations = submissionAttachments.map((a) => ({
-        name: path.basename(a.path),
-        generatedBundle: a.generatedBundle === true,
-      }));
-      let inputOnlyAttachments = false;
-      let attachmentNavigationUrl: string | undefined;
-      await raceWithDisconnect(clearPromptComposer(Runtime, logger));
-      await raceWithDisconnect(ensurePromptReady(Runtime, config.inputTimeoutMs, logger));
-      if (submissionAttachments.length > 0) {
-        if (!DOM) {
-          throw new Error("Chrome DOM domain unavailable while uploading attachments.");
-        }
-        attachmentNavigationUrl = await raceWithDisconnect(captureComposerNavigationUrl(Runtime));
-        await clearComposerAttachments(Runtime, 5_000, logger);
-        for (
-          let attachmentIndex = 0;
-          attachmentIndex < submissionAttachments.length;
-          attachmentIndex += 1
-        ) {
-          const attachment = submissionAttachments[attachmentIndex];
-          await raceWithDisconnect(
-            assertComposerPlusStayedInPlace(Runtime, attachmentNavigationUrl),
-          );
-          logger(`Uploading attachment: ${attachment.displayPath}`);
-          const uiConfirmed = await uploadAttachmentFile(
-            { runtime: Runtime, dom: DOM, input: Input },
-            attachment,
-            logger,
-            { expectedCount: attachmentIndex + 1, navigationUrl: attachmentNavigationUrl },
-          );
-          if (!uiConfirmed) {
-            inputOnlyAttachments = true;
-          }
-          await delay(500);
-        }
-        // Scale timeout based on number of files: base 45s + 20s per additional file.
-        const baseTimeout = config.inputTimeoutMs ?? 30_000;
-        const perFileTimeout = 20_000;
-        const waitBudget =
-          Math.max(baseTimeout, 45_000) + (submissionAttachments.length - 1) * perFileTimeout;
-        const attachmentWaitBudget = Math.max(config.attachmentTimeoutMs ?? 0, waitBudget);
-        await waitForAttachmentCompletion(Runtime, attachmentWaitBudget, attachmentNames, logger);
-        logger("All attachments uploaded");
-      }
-      if (deepResearch) {
-        await raceWithDisconnect(
-          withRetries(() => activateDeepResearch(Runtime, Input, logger), {
-            retries: 2,
-            delayMs: 500,
-            onRetry: (attempt, error) => {
-              if (options.verbose) {
-                logger(
-                  `[retry] Deep Research activation attempt ${attempt + 1}: ${error instanceof Error ? error.message : error}`,
-                );
-              }
-            },
-          }),
-        );
-        await raceWithDisconnect(ensurePromptReady(Runtime, config.inputTimeoutMs, logger));
-        logger(
-          `Prompt textarea ready (after Deep Research activation, ${prompt.length.toLocaleString()} chars queued)`,
-        );
-      }
-      let baselineTurns = await readConversationTurnCount(Runtime, logger);
-      const providerState: Record<string, unknown> = {
-        runtime: Runtime,
-        input: Input,
-        page: Page,
-        // Still activates before the send; the fallback line was logged when the tab was set up.
-        activateBeforeTrustedInput: shouldActivateBeforeTrustedInput(
-          config.noFocus,
-          focusEmulated,
-          () => undefined,
-        ),
-        logger,
-        timeoutMs: config.timeoutMs,
-        inputTimeoutMs: config.inputTimeoutMs ?? undefined,
-        attachmentTimeoutMs: config.attachmentTimeoutMs ?? undefined,
-        baselineTurns: baselineTurns ?? undefined,
-        attachmentNames: attachmentExpectations,
-        attachmentNavigationUrl,
-        onPromptSubmitted: markPromptSubmitted,
-        webSearch: config.researchMode === "search",
-      };
-      const deepResearchTargetBaseline =
-        deepResearch && client
-          ? await captureDeepResearchTargetBaseline(client, logger)
-          : undefined;
-      const previousUserMessageIds = await readUserMessageIds(Runtime, config.inputTimeoutMs);
-      await runProviderSubmissionFlow(chatgptDomProvider, {
-        prompt,
-        evaluate: async () => undefined,
-        delay,
-        log: logger,
-        state: providerState,
-      });
-      await markPromptSubmitted();
-      const providerBaselineTurns = providerState.baselineTurns;
-      const renderedPromptHash = await readSubmittedPromptFingerprint(
-        Runtime,
-        previousUserMessageIds,
-        config.inputTimeoutMs,
-      );
-      if (renderedPromptHash) {
-        submittedPromptHash = renderedPromptHash;
-        await emitRuntimeHint();
-      }
-      if (typeof providerBaselineTurns === "number" && Number.isFinite(providerBaselineTurns)) {
-        baselineTurns = providerBaselineTurns;
-      }
-      if (attachmentNames.length > 0) {
-        if (inputOnlyAttachments) {
-          logger(
-            "Attachment UI did not render before send; skipping user-turn attachment verification.",
-          );
-        } else {
-          const verified = await waitForUserTurnAttachments(
-            Runtime,
-            attachmentNames,
-            20_000,
-            logger,
-            {
-              minTurnIndex: baselineTurns ?? undefined,
-              expectedPrompt: prompt,
-              expectedConversationId: lastUrl ? extractConversationIdFromUrl(lastUrl) : undefined,
-            },
-          );
-          if (!verified) {
-            logger(
-              "Sent user message did not expose attachment UI; continuing after upload check.",
-            );
-          } else {
-            logger("Verified attachments present on sent user message");
-          }
-        }
-      }
-      return {
-        baselineTurns,
-        baselineAssistantText,
-        deepResearchTargetKeys: deepResearchTargetBaseline?.targetKeys,
-        deepResearchTargetBaselineCaptured: deepResearchTargetBaseline?.captured,
-      };
-    };
-    const reloadPromptComposer = async () => {
-      logger("[browser] Composer became unresponsive; reloading page and retrying once.");
-      await raceWithDisconnect(Page.reload({ ignoreCache: true }));
-      await raceWithDisconnect(ensurePromptReady(Runtime, config.inputTimeoutMs, logger));
-    };
-
-    const clearComposer = async () => {
-      await raceWithDisconnect(clearPromptComposer(Runtime, logger));
-      await raceWithDisconnect(ensurePromptReady(Runtime, config.inputTimeoutMs, logger));
-    };
+    const submit = createTurnSubmitter(context, attachments, fallbackSubmission);
     const submitTurn = async (prompt: string, initial = false) => {
       await acquireProfileLockIfNeeded();
       try {
-        if (!initial) await clearComposer();
-        return await runSubmissionWithRecovery({
-          prompt,
-          attachments: initial ? attachments : [],
-          fallbackSubmission: initial ? fallbackSubmission : undefined,
-          submit: (text, files) => raceWithDisconnect(submitOnce(text, files)),
-          reloadPromptComposer,
-          prepareFallbackSubmission: clearComposer,
-          logger,
-        });
+        return await submit(prompt, initial);
       } finally {
         await releaseProfileLockIfHeld();
       }
     };
     const submission = await submitTurn(promptText, true);
-    const {
-      baselineTurns,
-      deepResearchTargetKeys = [],
-      deepResearchTargetBaselineCaptured = false,
-    } = submission;
-    if (deepResearch) {
-      await raceWithDisconnect(
-        waitForResearchPlanAutoConfirm(Runtime, logger, undefined, {
-          Page,
-          client,
-          ignoredTargetKeys: deepResearchTargetKeys,
-          targetBaselineCaptured: deepResearchTargetBaselineCaptured,
-          minTurnIndex: baselineTurns,
-          onPlan: async (plan) => {
-            researchPlan = plan;
-            await emitRuntimeHint();
-          },
-        }),
-      );
-      const researchResult = await raceWithDisconnect(
-        waitForDeepResearchCompletion(
-          Runtime,
-          logger,
-          config.timeoutMs,
-          baselineTurns,
-          Page,
-          client,
-          {
-            ignoredTargetKeys: deepResearchTargetKeys,
-            targetBaselineCaptured: deepResearchTargetBaselineCaptured,
-          },
-        ),
-      );
-      await updateConversationHint("post-deep-research", 15_000).catch(() => false);
+    const { baselineTurns } = submission;
+    if (config.researchMode === "deep") {
+      const researchResult = await captureResearch(context, submission, async (plan) => {
+        researchPlan = plan;
+        await emitRuntimeHint();
+      });
       runStatus = "complete";
       const durationMs = Date.now() - startedAt;
       const tokens = estimateTokenCount(researchResult.text);
@@ -2239,8 +2287,8 @@ async function runBrowserModeInternal(
         artifacts: savedArtifacts,
         providerNativeCapture: providerCapture.summary,
         archive,
-        modelSelection: modelSelectionEvidence,
-        thinkingSelection: thinkingSelectionEvidence,
+        modelSelection: selection.modelSelection,
+        thinkingSelection: selection.thinkingSelection,
         tookMs: durationMs,
         answerTokens: tokens,
         answerChars: researchResult.text.length,
@@ -2259,19 +2307,7 @@ async function runBrowserModeInternal(
       };
     }
     const turns = await captureConversationTurns(
-      {
-        client,
-        config,
-        logger,
-        options,
-        mode: "local",
-        raceWithDisconnect,
-        captureRuntimeSnapshot,
-        conversationUrl: () => lastUrl,
-        updateConversationHint,
-        emitRuntimeHint,
-        buildRuntimeDiagnostics,
-      },
+      context,
       submission,
       promptText,
       followUpPrompts,
@@ -2320,8 +2356,8 @@ async function runBrowserModeInternal(
       downloadableFiles: fileArtifacts.files,
       savedFiles: fileArtifacts.savedFiles,
       archive,
-      modelSelection: modelSelectionEvidence,
-      thinkingSelection: thinkingSelectionEvidence,
+      modelSelection: selection.modelSelection,
+      thinkingSelection: selection.thinkingSelection,
       tookMs: durationMs,
       answerTokens,
       answerChars,
@@ -2865,8 +2901,7 @@ async function runRemoteBrowserMode(
   let submittedPromptHash: string | null = null;
   let ownedRecoveryTarget: BrowserRunResult["ownedRecoveryTarget"];
   const targetClaimId = randomUUID();
-  let modelSelectionEvidence: BrowserModelSelectionEvidence | undefined;
-  let thinkingSelectionEvidence: BrowserThinkingSelectionEvidence | undefined;
+  const selection: SelectionEvidence = {};
   let researchPlan: BrowserResearchPlanMetadata | undefined;
   let attachedExistingTab = false;
   let ownsTarget = true;
@@ -2890,7 +2925,7 @@ async function runRemoteBrowserMode(
           controllerPid: process.pid,
           researchPlan,
         },
-        modelSelectionEvidence,
+        selection.modelSelection,
       );
       await tabLease?.update({
         chromeHost: host,
@@ -3018,23 +3053,11 @@ async function runRemoteBrowserMode(
     const focusEmulated = await enableFocusEmulation(client, logger, "remote target");
     await activateWithoutFocusEmulation(Page, config.noFocus, focusEmulated, logger);
 
-    const activeConversationUrlMonitor = createConversationUrlMonitor({
-      readUrl: async () => {
-        const { result } = await Runtime.evaluate({
-          expression: "location.href",
-          returnByValue: true,
-        });
-        return typeof result?.value === "string" ? result.value : null;
-      },
-      persistUrl: async (url) => {
-        lastUrl = url;
-        await emitRuntimeHint();
-      },
-      logger,
+    conversationUrlMonitor = monitorConversation(Runtime, logger, async (url) => {
+      lastUrl = url;
+      await emitRuntimeHint();
     });
-    conversationUrlMonitor = activeConversationUrlMonitor;
 
-    // Skip cookie sync for remote Chrome - it already has cookies
     logger("Skipping cookie sync for remote Chrome (using existing session)");
     await clearStaleChatGptConversationCookies(Network, Target, logger, {
       preserveConversationIds: [
@@ -3086,227 +3109,37 @@ async function runRemoteBrowserMode(
       // ignore
     }
 
-    const modelStrategy = config.modelStrategy ?? DEFAULT_MODEL_STRATEGY;
-    if (
-      config.desiredModel &&
-      modelStrategy !== "ignore" &&
-      (!config.resumeConversationUrl || modelStrategy === "strict")
-    ) {
-      modelSelectionEvidence = await withRetries(
-        () =>
-          ensureModelSelection(Runtime, config.desiredModel as string, logger, modelStrategy, {
-            implicitDefault: config.modelIsImplicitDefault,
-            observeOnly: Boolean(config.resumeConversationUrl),
-          }),
-        {
-          retries: 2,
-          delayMs: 300,
-          onRetry: (attempt, error) => {
-            if (options.verbose) {
-              logger(
-                `[retry] Model picker attempt ${attempt + 1}: ${error instanceof Error ? error.message : error}`,
-              );
-            }
-          },
-        },
-      );
-      await ensurePromptReady(Runtime, config.inputTimeoutMs, logger);
-      logger(
-        `Prompt textarea ready (after model switch, ${promptText.length.toLocaleString()} chars queued)`,
-      );
-    } else if (modelStrategy === "ignore" || config.resumeConversationUrl) {
-      modelSelectionEvidence = buildSkippedModelSelectionEvidence(
-        config.desiredModel,
-        modelStrategy,
-      );
-      logger(
-        config.resumeConversationUrl
-          ? "Model picker: skipped (resumed conversation)"
-          : "Model picker: skipped (strategy=ignore)",
-      );
-    }
-    const deepResearch = config.researchMode === "deep";
-    if (shouldApplyThinkingTimeSelection(config)) {
-      const thinkingTargetModel =
-        modelStrategy === "select" || modelStrategy === "strict" ? config.desiredModel : null;
-      thinkingSelectionEvidence = await withRetries(
-        () => ensureThinkingTime(Runtime, config.thinkingTime, logger, thinkingTargetModel),
-        {
-          retries: 2,
-          delayMs: 300,
-          onRetry: (attempt, error) => {
-            if (options.verbose) {
-              logger(
-                `[retry] Thinking time (${config.thinkingTime}) attempt ${attempt + 1}: ${error instanceof Error ? error.message : error}`,
-              );
-            }
-          },
-        },
-      );
-    }
-    const submitOnce = async (prompt: string, submissionAttachments: BrowserAttachment[]) => {
-      await claimBrowserTarget(Runtime, targetClaimId);
-      const baselineSnapshot = await readAssistantSnapshot(Runtime).catch(() => null);
-      const baselineAssistantText =
-        typeof baselineSnapshot?.text === "string" ? baselineSnapshot.text.trim() : "";
-      const attachmentNames = submissionAttachments.map((a) => path.basename(a.path));
-      const attachmentExpectations = submissionAttachments.map((a) => ({
-        name: path.basename(a.path),
-        generatedBundle: a.generatedBundle === true,
-      }));
-      let attachmentNavigationUrl: string | undefined;
-      await clearPromptComposer(Runtime, logger);
-      await ensurePromptReady(Runtime, config.inputTimeoutMs, logger);
-      if (submissionAttachments.length > 0) {
-        if (!DOM) {
-          throw new Error("Chrome DOM domain unavailable while uploading attachments.");
-        }
-        attachmentNavigationUrl = await captureComposerNavigationUrl(Runtime);
-        await clearComposerAttachments(Runtime, 5_000, logger);
-        // Use remote file transfer for remote Chrome (reads local files and injects via CDP)
-        for (const attachment of submissionAttachments) {
-          await assertComposerPlusStayedInPlace(Runtime, attachmentNavigationUrl);
-          logger(`Uploading attachment: ${attachment.displayPath}`);
-          await uploadAttachmentViaDataTransfer(
-            { runtime: Runtime, dom: DOM, navigationUrl: attachmentNavigationUrl },
-            attachment,
-            logger,
-          );
-          await delay(500);
-        }
-        // Scale timeout based on number of files: base 30s + 15s per additional file
-        const baseTimeout = config.inputTimeoutMs ?? 30_000;
-        const perFileTimeout = 15_000;
-        const waitBudget =
-          Math.max(baseTimeout, 30_000) + (submissionAttachments.length - 1) * perFileTimeout;
-        const attachmentWaitBudget = Math.max(config.attachmentTimeoutMs ?? 0, waitBudget);
-        await waitForAttachmentCompletion(Runtime, attachmentWaitBudget, attachmentNames, logger);
-        logger("All attachments uploaded");
-      }
-      if (deepResearch) {
-        await withRetries(() => activateDeepResearch(Runtime, Input, logger), {
-          retries: 2,
-          delayMs: 500,
-          onRetry: (attempt, error) => {
-            if (options.verbose) {
-              logger(
-                `[retry] Deep Research activation attempt ${attempt + 1}: ${error instanceof Error ? error.message : error}`,
-              );
-            }
-          },
-        });
-        await ensurePromptReady(Runtime, config.inputTimeoutMs, logger);
-        logger(
-          `Prompt textarea ready (after Deep Research activation, ${prompt.length.toLocaleString()} chars queued)`,
-        );
-      }
-      let baselineTurns = await readConversationTurnCount(Runtime, logger);
-      const providerState: Record<string, unknown> = {
-        runtime: Runtime,
-        input: Input,
-        page: Page,
-        // Still activates before the send; the fallback line was logged when the tab was set up.
-        activateBeforeTrustedInput: shouldActivateBeforeTrustedInput(
-          config.noFocus,
-          focusEmulated,
-          () => undefined,
-        ),
-        logger,
-        timeoutMs: config.timeoutMs,
-        inputTimeoutMs: config.inputTimeoutMs ?? undefined,
-        attachmentTimeoutMs: config.attachmentTimeoutMs ?? undefined,
-        baselineTurns: baselineTurns ?? undefined,
-        attachmentNames: attachmentExpectations,
-        attachmentNavigationUrl,
-        onPromptSubmitted: markPromptSubmitted,
-        webSearch: config.researchMode === "search",
-      };
-      const deepResearchTargetBaseline =
-        deepResearch && client
-          ? await captureDeepResearchTargetBaseline(client, logger)
-          : undefined;
-      const previousUserMessageIds = await readUserMessageIds(Runtime, config.inputTimeoutMs);
-      await runProviderSubmissionFlow(chatgptDomProvider, {
-        prompt,
-        evaluate: async () => undefined,
-        delay,
-        log: logger,
-        state: providerState,
-      });
-      await markPromptSubmitted();
-      const providerBaselineTurns = providerState.baselineTurns;
-      const renderedPromptHash = await readSubmittedPromptFingerprint(
-        Runtime,
-        previousUserMessageIds,
-        config.inputTimeoutMs,
-      );
-      if (renderedPromptHash) {
-        submittedPromptHash = renderedPromptHash;
+    const context: TurnContext = {
+      client,
+      config,
+      logger,
+      options,
+      mode: "remote",
+      setConversationUrl: (url) => {
+        lastUrl = url;
+      },
+      conversationUrl: () => lastUrl,
+      updateConversationHint: conversationUrlMonitor.update,
+      emitRuntimeHint,
+      buildRuntimeDiagnostics,
+      targetClaimId,
+      focusEmulated,
+      markPromptSubmitted,
+      recordPromptHash: async (hash) => {
+        submittedPromptHash = hash;
         await emitRuntimeHint();
-      }
-      if (typeof providerBaselineTurns === "number" && Number.isFinite(providerBaselineTurns)) {
-        baselineTurns = providerBaselineTurns;
-      }
-      return {
-        baselineTurns,
-        baselineAssistantText,
-        deepResearchTargetKeys: deepResearchTargetBaseline?.targetKeys,
-        deepResearchTargetBaselineCaptured: deepResearchTargetBaseline?.captured,
-      };
+      },
+      raceWithDisconnect: (operation) => operation,
     };
-    const reloadPromptComposer = async () => {
-      logger("[browser] Composer became unresponsive; reloading page and retrying once.");
-      await Page.reload({ ignoreCache: true });
-      await ensurePromptReady(Runtime, config.inputTimeoutMs, logger);
-    };
-
-    const clearComposer = async () => {
-      await clearPromptComposer(Runtime, logger);
-      await ensurePromptReady(Runtime, config.inputTimeoutMs, logger);
-    };
-    const submitTurn = async (prompt: string, initial = false) => {
-      if (!initial) await clearComposer();
-      return runSubmissionWithRecovery({
-        prompt,
-        attachments: initial ? attachments : [],
-        fallbackSubmission: initial ? options.fallbackSubmission : undefined,
-        submit: submitOnce,
-        reloadPromptComposer,
-        prepareFallbackSubmission: clearComposer,
-        logger,
-      });
-    };
+    await configureComposer(context, selection, promptText);
+    const submitTurn = createTurnSubmitter(context, attachments, options.fallbackSubmission);
     const submission = await submitTurn(promptText, true);
-    const {
-      baselineTurns,
-      deepResearchTargetKeys = [],
-      deepResearchTargetBaselineCaptured = false,
-    } = submission;
-    if (deepResearch) {
-      await waitForResearchPlanAutoConfirm(Runtime, logger, undefined, {
-        Page,
-        client,
-        ignoredTargetKeys: deepResearchTargetKeys,
-        targetBaselineCaptured: deepResearchTargetBaselineCaptured,
-        minTurnIndex: baselineTurns,
-        onPlan: async (plan) => {
-          researchPlan = plan;
-          await emitRuntimeHint();
-        },
+    const { baselineTurns } = submission;
+    if (config.researchMode === "deep") {
+      const researchResult = await captureResearch(context, submission, async (plan) => {
+        researchPlan = plan;
+        await emitRuntimeHint();
       });
-      const researchResult = await waitForDeepResearchCompletion(
-        Runtime,
-        logger,
-        config.timeoutMs,
-        baselineTurns,
-        Page,
-        client,
-        {
-          ignoredTargetKeys: deepResearchTargetKeys,
-          targetBaselineCaptured: deepResearchTargetBaselineCaptured,
-        },
-      );
-      await activeConversationUrlMonitor.update("post-deep-research", 15_000).catch(() => false);
       const durationMs = Date.now() - startedAt;
       const tokens = estimateTokenCount(researchResult.text);
       const { savedArtifacts, providerCapture, archive } = await saveResearchArtifacts({
@@ -3326,8 +3159,8 @@ async function runRemoteBrowserMode(
         artifacts: savedArtifacts,
         providerNativeCapture: providerCapture.summary,
         archive,
-        modelSelection: modelSelectionEvidence,
-        thinkingSelection: thinkingSelectionEvidence,
+        modelSelection: selection.modelSelection,
+        thinkingSelection: selection.thinkingSelection,
         tookMs: durationMs,
         answerTokens: tokens,
         answerChars: researchResult.text.length,
@@ -3344,20 +3177,7 @@ async function runRemoteBrowserMode(
       };
     }
     const turns = await captureConversationTurns(
-      {
-        client,
-        config,
-        logger,
-        options,
-        mode: "remote",
-        setConversationUrl: (url) => {
-          lastUrl = url;
-        },
-        conversationUrl: () => lastUrl,
-        updateConversationHint: activeConversationUrlMonitor.update,
-        emitRuntimeHint,
-        buildRuntimeDiagnostics,
-      },
+      context,
       submission,
       promptText,
       normalizeBrowserFollowUpPrompts(options.followUpPrompts),
@@ -3419,8 +3239,8 @@ async function runRemoteBrowserMode(
       downloadableFiles: fileArtifacts.files,
       savedFiles: fileArtifacts.savedFiles,
       archive,
-      modelSelection: modelSelectionEvidence,
-      thinkingSelection: thinkingSelectionEvidence,
+      modelSelection: selection.modelSelection,
+      thinkingSelection: selection.thinkingSelection,
       controllerPid: process.pid,
     };
   } catch (error) {
@@ -3829,12 +3649,6 @@ function describeDevtoolsFirewallHint(host: string, port: number): string | null
     "",
     "Re-run the same oracle command after adding the rule.",
   ].join("\n");
-}
-
-function isWsl(): boolean {
-  if (process.platform !== "linux") return false;
-  if (process.env.WSL_DISTRO_NAME) return true;
-  return os.release().toLowerCase().includes("microsoft");
 }
 
 async function resolveUserDataBaseDir(): Promise<string> {
