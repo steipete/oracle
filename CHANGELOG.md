@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Browser: verify attachments when ChatGPT renders Markdown in the sent prompt and distinguish a mismatched prompt from missing files. Thanks @Sogl (#660).
+- Browser: wait for a late Send button before using the Enter fallback for text-only prompts. Thanks @liby (#662).
+- Gemini: accept Deep Think in CLI and MCP browser runs while keeping it unavailable in API mode. Thanks @ha-quang-vu (#665).
+- MCP: resolve each panel member’s provider URL independently when no shared API endpoint is configured.
 - Dependencies: refresh the OpenAI and MCP clients, browser tools, and TypeScript while keeping Node 24 support and the two-day release cooldown.
 
 ## 0.27.0 - 2026-12-12

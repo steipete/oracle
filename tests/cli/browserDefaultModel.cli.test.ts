@@ -36,6 +36,19 @@ test("CLI preserves model and engine precedence with a browser-only default", as
     expect((await cli("--engine", "browser")).stdout).toContain('"model": "gpt-6-pro"');
     expect((await cli()).stdout).toContain('"model": "gpt-6-pro"');
     expect((await cli("--engine", "api")).stdout).toContain(`would call ${DEFAULT_MODEL} with`);
+    const deepThink = ["--model", "gemini-3-deep-think"];
+    const preview = await cli(
+      "--engine",
+      "browser",
+      ...deepThink,
+      "--gemini-browser-mode",
+      "dom",
+      "--no-gemini-fallback",
+    );
+    expect(preview.stdout).toContain('"model": "gemini-3-pro-deep-think"');
+    await expect(cli("--engine", "api", ...deepThink)).rejects.toThrow(
+      /Deep Think is browser-only/,
+    );
     await writeFile(path.join(home, "config.json"), JSON.stringify({ model: "gpt-5.6-sol" }));
     expect((await cli("--engine", "browser")).stdout).toContain('"model": "gpt-5.6-sol"');
     expect((await cli("--engine", "browser", "--model", "gpt-5.5-pro")).stdout).toContain(

@@ -6,6 +6,55 @@ import { DEFAULT_MODEL } from "../../src/oracle/config.js";
 import type { UserConfig } from "../../src/config.js";
 
 describe("engine-specific implicit model defaults", () => {
+  it("leaves provider URLs to each panel member unless configured explicitly", () => {
+    const input = {
+      engine: "api" as const,
+      models: ["claude-sonnet-4-6", "gpt-5.5"],
+      prompt: "Review",
+      env: {
+        ANTHROPIC_BASE_URL: "https://claude.example/v1",
+        OPENAI_BASE_URL: "https://openai.example/v1",
+      },
+    };
+    expect(resolveRunOptionsFromConfig(input).runOptions.baseUrl).toBeUndefined();
+    const userConfig = { apiBaseUrl: "https://shared.example/v1" };
+    expect(resolveRunOptionsFromConfig({ ...input, userConfig }).runOptions.baseUrl).toBe(
+      userConfig.apiBaseUrl,
+    );
+  });
+
+  it("does not substitute Deep Think for Gemini Deep Research", () => {
+    expect(() =>
+      resolveRunOptionsFromConfig({
+        engine: "browser",
+        model: "Gemini Deep Research",
+        prompt: "Review",
+        env: {},
+      }),
+    ).toThrow(/Deep Research/i);
+  });
+
+  it("does not apply a saved browser-only model to an explicit API panel", () => {
+    const result = resolveRunOptionsFromConfig({
+      engine: "api",
+      models: ["gemini-3.1-pro", "gpt-5.5"],
+      prompt: "Review",
+      userConfig: { model: "gemini-3-deep-think" },
+      env: {},
+    });
+    expect(result.runOptions.models).toEqual(["gemini-3.1-pro", "gpt-5.5"]);
+    expect(result.runOptions.model).toBe("gemini-3.1-pro");
+  });
+
+  it.each([
+    { engine: "api" as const, model: "gemini-3-deep-think" },
+    { engine: "browser" as const, models: ["gemini-3-pro-deep-think", "gemini-3.1-pro"] },
+  ])("rejects Deep Think on API routes: %j", (input) => {
+    expect(() => resolveRunOptionsFromConfig({ ...input, prompt: "Review", env: {} })).toThrow(
+      /Deep Think is browser-only/,
+    );
+  });
+
   it.each([
     { engine: "browser" as const, env: {} },
     { userConfig: { engine: "browser" as const }, env: { OPENAI_API_KEY: "synthetic" } },

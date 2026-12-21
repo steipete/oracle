@@ -1082,6 +1082,26 @@ describe("promptComposer", () => {
     }
   });
 
+  test("clicks the send button when it appears after the first few polls", async () => {
+    vi.useFakeTimers();
+    try {
+      const missing = { result: { value: { status: "missing" } } };
+      const evaluate = vi
+        .fn()
+        .mockResolvedValueOnce(missing)
+        .mockResolvedValueOnce(missing)
+        .mockResolvedValue({ result: { value: { status: "point", x: 10, y: 20 } } });
+      const input = { dispatchMouseEvent: vi.fn() };
+      const result = promptComposer.attemptSendButton({ evaluate } as never, input as never);
+      await vi.runAllTimersAsync();
+
+      await expect(result).resolves.toBe(true);
+      expect(input.dispatchMouseEvent).toHaveBeenCalledTimes(3);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   test("uses one Enter key sequence only when no send-button click was issued", async () => {
     vi.useFakeTimers();
     try {
@@ -1136,7 +1156,8 @@ describe("promptComposer", () => {
         logger as never,
       );
       await vi.advanceTimersByTimeAsync(1_000);
-
+      expect(input.dispatchKeyEvent).not.toHaveBeenCalled();
+      await vi.runAllTimersAsync();
       await expect(result).resolves.toBe(1);
       expect(input.dispatchKeyEvent).toHaveBeenCalledTimes(2);
       expect(input.dispatchKeyEvent).toHaveBeenNthCalledWith(

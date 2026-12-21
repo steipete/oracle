@@ -844,9 +844,6 @@ async function attemptSendButton(
     if (status === "clicked") {
       return true;
     }
-    if (status === "missing") {
-      break;
-    }
     previousPoint = undefined;
     await delay(100);
   }
