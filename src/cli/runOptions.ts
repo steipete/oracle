@@ -7,6 +7,7 @@ import {
   normalizeModelOption,
   inferModelFromLabel,
   resolveApiModel,
+  resolveModelForEngineDiscovery,
   normalizeBaseUrl,
 } from "./options.js";
 import { resolveGeminiModelId } from "../oracle/gemini.js";
@@ -63,10 +64,9 @@ export function resolveRunOptionsFromConfig({
     .filter(Boolean);
 
   const cliModelArg = normalizeModelOption(model ?? userConfig?.model) || DEFAULT_MODEL;
-  const isGpt6Pro = isGpt6ProAlias(cliModelArg);
   const apiModel =
-    isGpt6Pro && (resolvedEngine === "browser" || browserEngineRequested)
-      ? ("gpt-6-pro" as ModelName)
+    resolvedEngine === "browser" && normalizedRequestedModels.length === 0
+      ? resolveModelForEngineDiscovery(cliModelArg)
       : resolveApiModel(cliModelArg);
   // Browser label inference is intentionally engine-scoped: API model ids such as
   // gpt-5.6-luna must remain provider values even though browser mode rejects

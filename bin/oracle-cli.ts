@@ -36,6 +36,7 @@ import {
   normalizeModelOption,
   normalizeBaseUrl,
   resolveApiModel,
+  resolveModelForEngineDiscovery,
   inferModelFromLabel,
   parseHeartbeatOption,
   parseTimeoutOption,
@@ -44,7 +45,7 @@ import {
   dedupePathInputs,
 } from "../src/cli/options.js";
 import { copyToClipboard } from "../src/cli/clipboard.js";
-import { DEFAULT_BROWSER_MODEL, isGpt6ProAlias } from "../src/cli/browserConfig.js";
+import { DEFAULT_BROWSER_MODEL } from "../src/cli/browserConfig.js";
 import { buildMarkdownBundle } from "../src/cli/markdownBundle.js";
 import {
   detachedCancellationExitCode,
@@ -1931,9 +1932,9 @@ async function runRootCommand(options: CliOptions): Promise<void> {
   const engineModels = Array.from(
     new Set(
       engineModelInputs.map((entry) =>
-        isGpt6ProAlias(entry) && !options.route && !options.preflight
-          ? ("gpt-6-pro" as ModelName)
-          : resolveApiModel(entry),
+        options.route || options.preflight || multiModelProvided
+          ? resolveApiModel(entry)
+          : resolveModelForEngineDiscovery(entry),
       ),
     ),
   );
@@ -2100,7 +2101,8 @@ async function runRootCommand(options: CliOptions): Promise<void> {
     throw new Error("--remote-host does not support --models yet. Use API engine locally instead.");
   }
   const resolvedModel: ModelName =
-    normalizedMultiModels[0] ?? (isGemini ? resolveApiModel(cliModelArg) : resolvedModelCandidate);
+    normalizedMultiModels[0] ??
+    (isGemini && engine === "browser" ? engineModels[0] : resolvedModelCandidate);
   if (options.geminiBrowserMode && (engine !== "browser" || !isGemini)) {
     throw new Error("--gemini-browser-mode requires --engine browser and a Gemini model.");
   }

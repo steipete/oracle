@@ -257,6 +257,16 @@ function resolveCurrentModelAlias(normalized: string): ModelName | undefined {
 
 const PRO_LABEL_FALLBACK: ModelName = "gpt-6.2-astra";
 
+// Defer API validation for browser-only aliases until the engine is final.
+// Other provider IDs must survive discovery even when they are not valid picker labels.
+export function resolveModelForEngineDiscovery(modelValue: string): ModelName {
+  const normalized = normalizeModelOption(modelValue).toLowerCase();
+  if (isGpt6ProAlias(normalized) || isGeminiDeepThinkAlias(normalized)) {
+    return inferModelFromLabel(normalized);
+  }
+  return resolveApiModel(modelValue);
+}
+
 export function resolveApiModel(modelValue: string): ModelName {
   const normalized = normalizeModelOption(modelValue).toLowerCase();
   if (normalized in MODEL_CONFIGS) {
