@@ -2,7 +2,6 @@ import {
   GoogleGenAI,
   HarmCategory,
   HarmBlockThreshold,
-  type Tool,
   type GenerateContentResponse,
   type GenerateContentResponseUsageMetadata,
 } from "@google/genai";
@@ -12,7 +11,6 @@ import type {
   OracleRequestBody,
   OracleResponse,
   ResponseStreamLike,
-  ResponseOutputItem,
 } from "./types.js";
 import { resolveGeminiModelId } from "./geminiModels.js";
 import { DEFAULT_GEMINI_MODEL } from "./config.js";
@@ -45,44 +43,18 @@ export function createGeminiClient(
     const contents = body.input.map((inputItem) => ({
       role: inputItem.role === "user" ? "user" : "model",
       parts: inputItem.content
-        .map((contentPart) => {
-          if (contentPart.type === "input_text") {
-            return { text: contentPart.text };
-          }
-          return null;
-        })
-        .filter((part) => part !== null),
+        .filter((part) => part.type === "input_text")
+        .map(({ text }) => ({ text })),
     }));
-
     const tools = body.tools
-      ?.map((tool) => {
-        if (tool.type === "web_search_preview") {
-          return {
-            googleSearch: {},
-          };
-        }
-        return {};
-      })
-      .filter((t) => Object.keys(t).length > 0) as Tool[] | undefined;
-
+      ?.filter((tool) => tool.type === "web_search_preview")
+      .map(() => ({ googleSearch: {} }));
     const safetySettings = [
-      {
-        category: HarmCategory.HARM_CATEGORY_HARASSMENT,
-        threshold: HarmBlockThreshold.BLOCK_NONE,
-      },
-      {
-        category: HarmCategory.HARM_CATEGORY_HATE_SPEECH,
-        threshold: HarmBlockThreshold.BLOCK_NONE,
-      },
-      {
-        category: HarmCategory.HARM_CATEGORY_SEXUALLY_EXPLICIT,
-        threshold: HarmBlockThreshold.BLOCK_NONE,
-      },
-      {
-        category: HarmCategory.HARM_CATEGORY_DANGEROUS_CONTENT,
-        threshold: HarmBlockThreshold.BLOCK_NONE,
-      },
-    ];
+      HarmCategory.HARM_CATEGORY_HARASSMENT,
+      HarmCategory.HARM_CATEGORY_HATE_SPEECH,
+      HarmCategory.HARM_CATEGORY_SEXUALLY_EXPLICIT,
+      HarmCategory.HARM_CATEGORY_DANGEROUS_CONTENT,
+    ].map((category) => ({ category, threshold: HarmBlockThreshold.BLOCK_NONE }));
 
     const systemInstruction = body.instructions
       ? { role: "system", parts: [{ text: body.instructions }] }
@@ -100,40 +72,16 @@ export function createGeminiClient(
     };
   };
 
-  const adaptGeminiResponseToOracle = (geminiResponse: GenerateContentResponse): OracleResponse => {
-    const outputText: string[] = [];
-    const output: ResponseOutputItem[] = [];
-    geminiResponse.candidates?.forEach((candidate) => {
-      candidate.content?.parts?.forEach((part) => {
-        if (part.text) {
-          outputText.push(part.text);
-          output.push({ type: "text", text: part.text });
-        }
-      });
-    });
-
-    return {
-      id: geminiResponse.responseId ?? `gemini-${Date.now()}`,
-      status: "completed",
-      output_text: outputText,
-      output,
-      usage: adaptGeminiUsage(geminiResponse.usageMetadata),
-    };
-  };
-
-  const adaptAggregatedTextToOracle = (
-    text: string,
-    usageMetadata?: GenerateContentResponseUsageMetadata,
-    responseId?: string,
-  ): OracleResponse => {
-    return {
-      id: responseId ?? `gemini-${Date.now()}`,
-      status: "completed",
-      output_text: [text],
-      output: [{ type: "text", text }],
-      usage: adaptGeminiUsage(usageMetadata),
-    };
-  };
+  const responseFor = (
+    texts: string[],
+    { responseId, usageMetadata }: Pick<GenerateContentResponse, "responseId" | "usageMetadata">,
+  ): OracleResponse => ({
+    id: responseId ?? `gemini-${Date.now()}`,
+    status: "completed",
+    output_text: texts,
+    output: texts.map((text) => ({ type: "text", text })),
+    usage: adaptGeminiUsage(usageMetadata),
+  });
 
   const enrichGeminiError = (error: unknown): Error => {
     const message = error instanceof Error ? error.message : String(error);
@@ -149,7 +97,7 @@ export function createGeminiClient(
     responses: {
       stream: (body: OracleRequestBody): ResponseStreamLike => {
         const geminiBody = adaptBodyToGemini(body);
-        let finalResponsePromise: Promise<OracleResponse> | null = null;
+        let result: OracleResponse | undefined;
         let aggregatedText = "";
         let lastUsage: GenerateContentResponseUsageMetadata | undefined;
         let responseId: string | undefined;
@@ -173,9 +121,7 @@ export function createGeminiClient(
               responseId = chunk.responseId;
             }
           }
-          finalResponsePromise = Promise.resolve(
-            adaptAggregatedTextToOracle(aggregatedText, lastUsage, responseId),
-          );
+          result = responseFor([aggregatedText], { responseId, usageMetadata: lastUsage });
         }
 
         const generator = iterator();
@@ -183,17 +129,14 @@ export function createGeminiClient(
         return {
           [Symbol.asyncIterator]: () => generator,
           finalResponse: async () => {
-            // Ensure the stream has been consumed or at least started to get the promise
-            if (!finalResponsePromise) {
-              // In case the user calls finalResponse before iterating, we need to consume the stream
-              // This is a bit edge-casey but safe.
+            // finalResponse can be the first consumer of the stream.
+            if (!result) {
               for await (const _ of generator) {
+                /* drain the remaining chunks */
               }
             }
-            if (!finalResponsePromise) {
-              throw new Error("Response promise not initialized");
-            }
-            return finalResponsePromise;
+            if (!result) throw new Error("Response promise not initialized");
+            return result;
           },
         };
       },
@@ -205,7 +148,11 @@ export function createGeminiClient(
         } catch (error) {
           throw enrichGeminiError(error);
         }
-        return adaptGeminiResponseToOracle(result);
+        const texts = (result.candidates ?? []).flatMap(
+          (candidate) =>
+            candidate.content?.parts?.flatMap((part) => (part.text ? [part.text] : [])) ?? [],
+        );
+        return responseFor(texts, result);
       },
       retrieve: async (id: string): Promise<OracleResponse> => {
         return {
