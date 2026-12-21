@@ -17,9 +17,21 @@ describe("shouldRequirePrompt", () => {
     expect(requires).toBe(true);
   });
 
-  test("requires prompt when preview enabled and no positional provided", () => {
-    const requires = shouldRequirePrompt([], { preview: "summary" });
-    expect(requires).toBe(true);
+  test.each(["summary", "json", "full"])(
+    "requires a prompt for --dry-run %s even with --status",
+    (dryRun) => {
+      expect(shouldRequirePrompt(["--status", "--dry-run", dryRun], { status: true, dryRun })).toBe(
+        true,
+      );
+      expect(
+        shouldRequirePrompt(["--status", "--preview", dryRun], { status: true, preview: dryRun }),
+      ).toBe(true);
+    },
+  );
+
+  test("uses an existing prompt for an empty argument list", () => {
+    expect(shouldRequirePrompt([], { preview: "summary" })).toBe(true);
+    expect(shouldRequirePrompt([], { prompt: "Review" })).toBe(false);
   });
 
   test("allows root --session flag without prompt", () => {
