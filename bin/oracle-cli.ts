@@ -67,7 +67,7 @@ import { formatCompactNumber } from "../src/cli/format.js";
 import { formatIntroLine } from "../src/cli/tagline.js";
 import { warnIfOversizeBundle } from "../src/cli/bundleWarnings.js";
 import { formatRenderedMarkdown } from "../src/cli/renderOutput.js";
-import { resolveRenderFlag, resolveRenderPlain } from "../src/cli/renderFlags.js";
+
 import { resolveGeminiModelId } from "../src/oracle/geminiModels.js";
 import type { StatusOptions } from "../src/cli/sessionCommand.js";
 import { formatCliError, isErrorLogged } from "../src/cli/errorUtils.js";
@@ -117,7 +117,7 @@ interface CliOptions extends OptionValues, BrowserFlagOptions {
   silent?: boolean;
   search?: boolean;
   preview?: boolean | string;
-  previewMode?: PreviewMode;
+  renderPlain?: boolean;
   apiKey?: string;
   session?: string;
   execSession?: string;
@@ -135,7 +135,7 @@ interface CliOptions extends OptionValues, BrowserFlagOptions {
   zombieTimeout?: number;
   zombieLastActivity?: boolean;
   browserFollowUp?: string[];
-  browserAttachments?: string;
+  browserAttachments?: RunOracleOptions["browserAttachments"];
   browserInlineFiles?: boolean;
   browserBundleFiles?: boolean;
   browserBundleFormat?: "auto" | "text" | "zip";
@@ -153,7 +153,7 @@ interface CliOptions extends OptionValues, BrowserFlagOptions {
   debugHelp?: boolean;
   heartbeat?: number;
   status?: boolean;
-  dryRun?: boolean;
+  dryRun?: boolean | PreviewMode;
   route?: boolean;
   preflight?: boolean;
   perfTrace?: boolean;
@@ -1385,85 +1385,77 @@ program
 
 function buildRunOptions(
   options: ResolvedCliOptions,
-  overrides: Partial<RunOracleOptions> = {},
+  { previewMode, background }: Pick<RunOracleOptions, "previewMode" | "background">,
 ): RunOracleOptions {
   if (!options.prompt) {
     throw new Error("Prompt is required.");
   }
-  const normalizedBaseUrl = normalizeBaseUrl(overrides.baseUrl ?? options.baseUrl);
-  const timeoutSeconds =
-    overrides.timeoutSeconds ?? (options.timeout as number | "auto" | undefined);
+  const timeoutSeconds = options.timeout;
   const resolvedTimeoutMs =
     typeof timeoutSeconds === "number" && Number.isFinite(timeoutSeconds) && timeoutSeconds > 0
       ? timeoutSeconds * 1000
       : undefined;
-  const httpTimeoutMs = overrides.httpTimeoutMs ?? options.httpTimeout ?? resolvedTimeoutMs;
-  const zombieTimeoutMs = overrides.zombieTimeoutMs ?? options.zombieTimeout ?? resolvedTimeoutMs;
+  const httpTimeoutMs = options.httpTimeout ?? resolvedTimeoutMs;
+  const zombieTimeoutMs = options.zombieTimeout ?? resolvedTimeoutMs;
   const partialMode = options.allowPartial ? "ok" : options.partial;
-  const azure =
-    options.azureEndpoint || overrides.azure?.endpoint
-      ? {
-          endpoint: overrides.azure?.endpoint ?? options.azureEndpoint,
-          deployment: overrides.azure?.deployment ?? options.azureDeployment,
-          apiVersion: overrides.azure?.apiVersion ?? options.azureApiVersion,
-        }
-      : undefined;
+  const azure = options.azureEndpoint
+    ? {
+        endpoint: options.azureEndpoint,
+        deployment: options.azureDeployment,
+        apiVersion: options.azureApiVersion,
+      }
+    : undefined;
 
   return {
     prompt: options.prompt,
     model: options.model,
-    models: overrides.models ?? options.models,
-    reasoningEffort: overrides.reasoningEffort ?? options.reasoningEffort,
-    reasoningMode: overrides.reasoningMode ?? options.reasoningMode,
-    previousResponseId: overrides.previousResponseId ?? options.previousResponseId,
-    browserResumeConversationUrl:
-      overrides.browserResumeConversationUrl ?? options.browserResumeConversationUrl,
-    effectiveModelId: overrides.effectiveModelId ?? options.effectiveModelId ?? options.model,
-    modelOverrides: overrides.modelOverrides ?? options.modelOverrides,
-    file: overrides.file ?? options.file ?? [],
-    maxFileSizeBytes: overrides.maxFileSizeBytes ?? options.maxFileSizeBytes,
-    slug: overrides.slug ?? options.slug,
-    filesReport: overrides.filesReport ?? options.filesReport,
-    maxInput: overrides.maxInput ?? options.maxInput,
-    maxOutput: overrides.maxOutput ?? options.maxOutput,
-    system: overrides.system ?? options.system,
+    models: options.models,
+    reasoningEffort: options.reasoningEffort,
+    reasoningMode: options.reasoningMode,
+    previousResponseId: options.previousResponseId,
+    browserResumeConversationUrl: options.browserResumeConversationUrl,
+    effectiveModelId: options.effectiveModelId ?? options.model,
+    modelOverrides: options.modelOverrides,
+    file: options.file ?? [],
+    maxFileSizeBytes: options.maxFileSizeBytes,
+    slug: options.slug,
+    filesReport: options.filesReport,
+    maxInput: options.maxInput,
+    maxOutput: options.maxOutput,
+    system: options.system,
     timeoutSeconds,
     httpTimeoutMs,
     zombieTimeoutMs,
-    zombieUseLastActivity: overrides.zombieUseLastActivity ?? options.zombieLastActivity,
+    zombieUseLastActivity: options.zombieLastActivity,
     partialMode,
-    silent: overrides.silent ?? options.silent,
-    search: overrides.search ?? options.search,
-    preview: overrides.preview ?? undefined,
-    previewMode: overrides.previewMode ?? options.previewMode,
-    apiKey: overrides.apiKey ?? options.apiKey,
-    provider: overrides.provider ?? options.provider,
-    baseUrl: normalizedBaseUrl,
+    silent: options.silent,
+    search: options.search,
+    preview: previewMode !== undefined,
+    previewMode,
+    apiKey: options.apiKey,
+    provider: options.provider,
+    baseUrl: normalizeBaseUrl(options.baseUrl),
     azure,
-    sessionId: overrides.sessionId ?? options.sessionId,
-    verbose: overrides.verbose ?? options.verbose,
-    heartbeatIntervalMs:
-      overrides.heartbeatIntervalMs ?? resolveHeartbeatIntervalMs(options.heartbeat),
-    browserAttachments:
-      overrides.browserAttachments ??
-      (options.browserAttachments as "auto" | "never" | "always" | undefined) ??
-      "auto",
-    browserInlineFiles: overrides.browserInlineFiles ?? options.browserInlineFiles ?? false,
-    browserBundleFiles: overrides.browserBundleFiles ?? options.browserBundleFiles ?? false,
-    browserBundleFormat: overrides.browserBundleFormat ?? options.browserBundleFormat ?? "auto",
-    generateImage: overrides.generateImage ?? options.generateImage,
-    youtube: overrides.youtube ?? options.youtube,
-    editImage: overrides.editImage ?? options.editImage,
-    aspectRatio: overrides.aspectRatio ?? options.aspect,
-    geminiShowThoughts: overrides.geminiShowThoughts ?? options.geminiShowThoughts,
-    geminiAllowModelFallback: overrides.geminiAllowModelFallback ?? options.geminiFallback,
-    geminiBrowserMode: overrides.geminiBrowserMode ?? options.geminiBrowserMode,
-    outputPath: overrides.outputPath ?? options.output,
-    browserFollowUps: overrides.browserFollowUps ?? options.browserFollowUp ?? [],
-    background: overrides.background ?? undefined,
-    renderPlain: overrides.renderPlain ?? options.renderPlain ?? false,
-    writeOutputPath: overrides.writeOutputPath ?? options.writeOutputPath,
-    writeArtifacts: overrides.writeArtifacts ?? options.writeArtifacts ?? false,
+    sessionId: options.sessionId,
+    verbose: options.verbose,
+    heartbeatIntervalMs: resolveHeartbeatIntervalMs(options.heartbeat),
+    browserAttachments: options.browserAttachments ?? "auto",
+    browserInlineFiles: options.browserInlineFiles ?? false,
+    browserBundleFiles: options.browserBundleFiles ?? false,
+    browserBundleFormat: options.browserBundleFormat ?? "auto",
+    generateImage: options.generateImage,
+    youtube: options.youtube,
+    editImage: options.editImage,
+    aspectRatio: options.aspect,
+    geminiShowThoughts: options.geminiShowThoughts,
+    geminiAllowModelFallback: options.geminiFallback,
+    geminiBrowserMode: options.geminiBrowserMode,
+    outputPath: options.output,
+    browserFollowUps: options.browserFollowUp ?? [],
+    background,
+    renderPlain: options.renderPlain ?? false,
+    writeOutputPath: options.writeOutputPath,
+    writeArtifacts: options.writeArtifacts ?? false,
   };
 }
 
@@ -1821,12 +1813,7 @@ async function runRootCommand(options: CliOptions): Promise<void> {
     options.file = deduped;
   }
   const copyMarkdown = options.copyMarkdown || options.copy;
-  const renderMarkdown = resolveRenderFlag(options.render, options.renderMarkdown);
-  const renderPlain = resolveRenderPlain(
-    options.renderPlain,
-    options.render,
-    options.renderMarkdown,
-  );
+  const renderMarkdown = Boolean(options.render || options.renderMarkdown);
 
   const applyRetentionOption = (): void => {
     if (optionUsesDefault("retainHours") && typeof userConfig.sessionRetentionHours === "number") {
@@ -2095,7 +2082,7 @@ async function runRootCommand(options: CliOptions): Promise<void> {
   // silently filter legacy session/status lookups.
   const explicitModelFilter =
     program.getOptionValueSource("model") === "cli" ? options.model : undefined;
-  if (options.status) {
+  if (options.status || options.session) {
     if (options.verboseRender) {
       process.env.ORACLE_VERBOSE_RENDER = "1";
     }
@@ -2111,15 +2098,6 @@ async function runRootCommand(options: CliOptions): Promise<void> {
         modelFilter: explicitModelFilter,
       });
     }
-    return;
-  }
-
-  if (options.session) {
-    if (options.verboseRender) {
-      process.env.ORACLE_VERBOSE_RENDER = "1";
-    }
-    const { attachSession } = await import("../src/cli/sessionDisplay.js");
-    await attachSession(options.session, { model: explicitModelFilter, renderMarkdown });
     return;
   }
 
@@ -2154,7 +2132,7 @@ async function runRootCommand(options: CliOptions): Promise<void> {
     const warnThreshold = Math.min(196_000, modelConfig.inputLimit ?? 196_000);
     warnIfOversizeBundle(estimatedTokens, warnThreshold, console.log);
     if (renderMarkdown) {
-      const output = renderPlain
+      const output = options.renderPlain
         ? bundle.markdown
         : await formatRenderedMarkdown(bundle.markdown, { richTty: isTty });
       // Trim trailing newlines from the rendered bundle so we print exactly one blank before the summary line.
@@ -2267,71 +2245,35 @@ async function runRootCommand(options: CliOptions): Promise<void> {
       : config;
   })();
 
-  if (previewMode) {
-    if (!options.prompt) {
-      throw new Error("Prompt is required when using --dry-run/preview.");
-    }
-    if (userConfig.promptSuffix) {
-      options.prompt = `${options.prompt.trim()}\n${userConfig.promptSuffix}`;
-    }
-    resolvedOptions.prompt = options.prompt;
-    const runOptions = buildRunOptions(resolvedOptions, {
-      preview: true,
-      previewMode,
-      baseUrl: resolvedBaseUrl,
-    });
-    if (engine === "browser") {
-      const { runBrowserPreview } = await import("../src/cli/dryRun.js");
-      await runBrowserPreview(
-        {
-          runOptions,
-          cwd: process.cwd(),
-          version: VERSION,
-          previewMode,
-          log: console.log,
-          browserConfig,
-        },
-        {},
-      );
-      return;
-    }
-    // API dry-run/preview path
-    validateApiProviderRoutingForCli(runOptions);
-    const { runDryRunSummary } = await import("../src/cli/dryRun.js");
-    if (previewMode === "summary") {
-      await runDryRunSummary(
-        {
-          engine,
-          runOptions,
-          cwd: process.cwd(),
-          version: VERSION,
-          log: console.log,
-        },
-        {},
-      );
-      return;
-    }
-    await runDryRunSummary(
-      {
-        engine,
-        runOptions,
-        cwd: process.cwd(),
-        version: VERSION,
-        log: console.log,
-      },
-      {},
-    );
-    return;
-  }
-
   if (!options.prompt) {
-    throw new Error("Prompt is required when starting a new session.");
+    throw new Error(
+      previewMode
+        ? "Prompt is required when using --dry-run/preview."
+        : "Prompt is required when starting a new session.",
+    );
   }
 
   if (userConfig.promptSuffix) {
     options.prompt = `${options.prompt.trim()}\n${userConfig.promptSuffix}`;
   }
   resolvedOptions.prompt = options.prompt;
+
+  if (previewMode) {
+    const runOptions = buildRunOptions(resolvedOptions, { previewMode });
+    if (engine === "api") validateApiProviderRoutingForCli(runOptions);
+    const { runDryRunSummary } = await import("../src/cli/dryRun.js");
+    await runDryRunSummary({
+      engine,
+      runOptions,
+      cwd: process.cwd(),
+      version: VERSION,
+      log: console.log,
+      browserConfig,
+      previewMode,
+    });
+    return;
+  }
+
   const duplicateBlocked = await shouldBlockDuplicatePrompt({
     prompt: resolvedOptions.prompt,
     browserFollowUps: resolvedOptions.browserFollowUp,
@@ -2382,27 +2324,6 @@ async function runRootCommand(options: CliOptions): Promise<void> {
     }
   }
 
-  if (options.dryRun) {
-    const baseRunOptions = buildRunOptions(resolvedOptions, {
-      preview: false,
-      previewMode: undefined,
-      baseUrl: resolvedBaseUrl,
-    });
-    const { runDryRunSummary } = await import("../src/cli/dryRun.js");
-    await runDryRunSummary(
-      {
-        engine,
-        runOptions: baseRunOptions,
-        cwd: process.cwd(),
-        version: VERSION,
-        log: console.log,
-        browserConfig,
-      },
-      {},
-    );
-    return;
-  }
-
   let waitPreference = resolveWaitPreference({
     waitFlag: options.wait,
     model: activeModel,
@@ -2416,10 +2337,7 @@ async function runRootCommand(options: CliOptions): Promise<void> {
 
   await sessionStore.ensureStorage();
   const baseRunOptions = buildRunOptions(resolvedOptions, {
-    preview: false,
-    previewMode: undefined,
     background: resolvedOptions.background ?? userConfig.background,
-    baseUrl: resolvedBaseUrl,
   });
   if (sessionMode === "api") {
     validateApiProviderRoutingForCli(baseRunOptions);
