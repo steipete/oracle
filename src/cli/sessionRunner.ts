@@ -38,15 +38,13 @@ import {
 import { sessionStore } from "../sessionStore.js";
 import { runMultiModelApiSession, type MultiModelRunSummary } from "../oracle/multiModelRunner.js";
 import { MODEL_CONFIGS, DEFAULT_SYSTEM_PROMPT } from "../oracle/config.js";
-import { isKnownModel } from "../oracle/modelResolver.js";
-import { resolveModelConfig } from "../oracle/modelResolver.js";
+import { isKnownModel, resolveModelConfig } from "../oracle/modelResolver.js";
 import { buildPrompt, buildRequestBody } from "../oracle/request.js";
 import { estimateRequestTokens } from "../oracle/tokenEstimate.js";
-import { formatTokenEstimate, formatTokenValue } from "../oracle/runUtils.js";
+import { formatTokenCount, formatTokenSummary } from "../oracle/runUtils.js";
 import { formatFinishLine } from "../oracle/finishLine.js";
-import { sanitizeOscProgress } from "./oscUtils.js";
+import { sanitizeOscProgress } from "osc-progress";
 import { readFiles } from "../oracle/files.js";
-import { cwd as getCwd } from "node:process";
 import { resumeBrowserSession } from "../browser/reattach.js";
 import {
   recoveryCaptureFromRuntime,
@@ -56,7 +54,11 @@ import {
 import { hasRecoverableChatGptConversation } from "../browser/reattachability.js";
 import { delay, estimateTokenCount } from "../browser/utils.js";
 import type { BrowserLogger, SavedBrowserFile } from "../browser/types.js";
-import { computeFileSha256, sanitizeArtifactFilename } from "../browser/artifacts.js";
+import {
+  appendArtifacts,
+  computeFileSha256,
+  sanitizeArtifactFilename,
+} from "../browser/artifacts.js";
 import { formatElapsed } from "../oracle/format.js";
 import { formatBrowserReattachGuidance } from "./reattachGuidance.js";
 import { BrowserRunCancelledError } from "../oracle/errors.js";
@@ -231,7 +233,6 @@ export async function performSessionRun({
         });
         checkBrowserCancellation();
       }
-      checkBrowserCancellation();
       await sessionStore.updateSession(sessionMeta.id, {
         status: "completed",
         completedAt: new Date().toISOString(),
@@ -251,10 +252,10 @@ export async function performSessionRun({
           providerNativeCapture: result.providerNativeCapture,
           warnings: browserWarnings.length > 0 ? browserWarnings : undefined,
         },
-        artifacts: mergeArtifacts(
-          sessionMeta.artifacts,
-          mergeArtifacts(result.artifacts, outputArtifacts.artifacts),
-        ),
+        artifacts: appendArtifacts(sessionMeta.artifacts, [
+          ...(result.artifacts ?? []),
+          ...outputArtifacts.artifacts,
+        ]),
         response: undefined,
         transport: undefined,
         error: undefined,
@@ -264,9 +265,6 @@ export async function performSessionRun({
     const multiModels = Array.isArray(runOptions.models) ? runOptions.models.filter(Boolean) : [];
     if (multiModels.length > 1) {
       const [primaryModel] = multiModels;
-      if (!primaryModel) {
-        throw new Error("Missing model name for multi-model run.");
-      }
       const modelConfig = await resolveModelConfig(primaryModel, {
         baseUrl: runOptions.baseUrl,
         openRouterApiKey: process.env.OPENROUTER_API_KEY,
@@ -287,9 +285,8 @@ export async function performSessionRun({
         storeResponse: runOptions.background,
       });
       const estimatedTokens = estimateRequestTokens(requestBody, modelConfig);
-      const tokenLabel = formatTokenEstimate(estimatedTokens, (text) =>
-        isTty ? kleur.green(text) : text,
-      );
+      const estimate = formatTokenCount(estimatedTokens);
+      const tokenLabel = isTty ? kleur.green(estimate) : estimate;
       const filesPhrase = files.length === 0 ? "no files" : `${files.length} files`;
       const modelsLabel = multiModels.join(", ");
       log(
@@ -395,30 +392,6 @@ export async function performSessionRun({
         }),
         { inputTokens: 0, outputTokens: 0, reasoningTokens: 0, totalTokens: 0, cost: 0 },
       );
-      const tokensDisplay = [
-        aggregateUsage.inputTokens,
-        aggregateUsage.outputTokens,
-        aggregateUsage.reasoningTokens,
-        aggregateUsage.totalTokens,
-      ]
-        .map((v, idx) =>
-          formatTokenValue(
-            v,
-            {
-              input_tokens: aggregateUsage.inputTokens,
-              output_tokens: aggregateUsage.outputTokens,
-              reasoning_tokens: aggregateUsage.reasoningTokens,
-              total_tokens: aggregateUsage.totalTokens,
-            },
-            idx,
-          ),
-        )
-        .join("/");
-      const tokensPart = (() => {
-        const parts = tokensDisplay.split("/");
-        if (parts.length !== 4) return tokensDisplay;
-        return `↑${parts[0]} ↓${parts[1]} ↻${parts[2]} Δ${parts[3]}`;
-      })();
       const statusColor =
         summary.rejected.length === 0
           ? kleur.green
@@ -430,12 +403,13 @@ export async function performSessionRun({
         elapsedMs: summary.elapsedMs,
         model: overallText,
         costUsd: aggregateUsage.cost ?? null,
-        tokensPart,
+        tokensPart: formatTokenSummary(aggregateUsage),
       });
       log(statusColor(line1));
 
       const hasFailure = summary.rejected.length > 0;
       const allowPartial = runOptions.partialMode === "ok" && summary.fulfilled.length > 0;
+      const panelStatus = hasFailure ? (allowPartial ? "partial" : "error") : "completed";
       if (hasFailure) {
         const resultLabel = summary.fulfilled.length > 0 ? "partial success" : "failed";
         log(
@@ -445,7 +419,7 @@ export async function performSessionRun({
         );
       }
       await sessionStore.updateSession(sessionMeta.id, {
-        status: hasFailure ? (allowPartial ? "partial" : "error") : "completed",
+        status: panelStatus,
         completedAt: new Date().toISOString(),
         usage: aggregateUsage,
         elapsedMs: summary.elapsedMs,
@@ -471,7 +445,7 @@ export async function performSessionRun({
         log,
       );
       if (runOptions.writeOutputPath) {
-        const savedOutputs: Array<{ model: string; path: string }> = [];
+        const savedOutputs: ModelPath[] = [];
         for (const entry of summary.fulfilled) {
           const modelOutputPath = deriveModelOutputPath(runOptions.writeOutputPath, entry.model);
           const savedPath = await writeAssistantOutput(modelOutputPath, entry.answerText, log);
@@ -479,10 +453,7 @@ export async function performSessionRun({
             savedOutputs.push({ model: entry.model, path: savedPath });
           }
         }
-        const sessionWithRuns = (await readSessionForManifest(sessionMeta.id)) ?? {
-          ...sessionMeta,
-          models: sessionMeta.models,
-        };
+        const sessionWithRuns = (await readSessionForManifest(sessionMeta.id)) ?? sessionMeta;
         const runLogs = await collectMultiModelRunLogs(
           sessionMeta.id,
           sessionWithRuns.models,
@@ -491,7 +462,7 @@ export async function performSessionRun({
         const manifestPath = await writeMultiModelOutputManifest({
           baseOutputPath: runOptions.writeOutputPath,
           sessionId: sessionMeta.id,
-          status: hasFailure ? (allowPartial ? "partial" : "error") : "completed",
+          status: panelStatus,
           summary,
           savedOutputs,
           modelRuns: sessionWithRuns.models,
@@ -594,74 +565,103 @@ export async function performSessionRun({
     log(`ERROR: ${message}`);
     markErrorLogged(error);
     const userError = asOracleUserError(error);
-    const connectionLost =
-      userError?.category === "browser-automation" &&
-      (userError.details as { stage?: string } | undefined)?.stage === "connection-lost";
-    const assistantTimeout =
-      userError?.category === "browser-automation" &&
-      (userError.details as { stage?: string } | undefined)?.stage === "assistant-timeout";
-    const cloudflareChallenge =
-      userError?.category === "browser-automation" &&
-      (userError.details as { stage?: string } | undefined)?.stage === "cloudflare-challenge";
+    const stage =
+      userError?.category === "browser-automation" ? userError.details?.stage : undefined;
+    const savedError = userError
+      ? {
+          category: userError.category,
+          message: userError.message,
+          details: userError.details,
+        }
+      : undefined;
     const browserCanReattach = !browserConfig?.copyProfileSource;
-    let reattachGuidanceLogged = false;
-    const logBrowserReattachGuidance = (
-      runtime: BrowserRuntimeMetadata | null | undefined,
-    ): void => {
-      if (reattachGuidanceLogged || mode !== "browser") return;
-      if (!hasRecoverableChatGptConversation(runtime) && runtime?.promptSubmitted !== true) {
+    const runtime =
+      (mode === "browser" && browserCanReattach
+        ? (userError?.details?.runtime as BrowserRuntimeMetadata | undefined)
+        : undefined) ?? currentBrowser?.runtime;
+    const cloudflareChallenge = stage === "cloudflare-challenge";
+    const hasConversation =
+      mode === "browser" &&
+      browserCanReattach &&
+      !cloudflareChallenge &&
+      (hasRecoverableChatGptConversation(runtime) || runtime?.promptSubmitted === true);
+    const logReattachGuidance = () => {
+      if (hasConversation) log(formatBrowserReattachGuidance(sessionMeta.id));
+    };
+
+    if (
+      mode === "browser" &&
+      browserCanReattach &&
+      (stage === "connection-lost" || stage === "assistant-timeout")
+    ) {
+      currentBrowser = { ...currentBrowser, config: browserConfig, runtime };
+      const interval = browserConfig?.autoReattachIntervalMs ?? 0;
+
+      const resume = async (config?: BrowserSessionConfig, maxAttempts?: number) => {
+        try {
+          return await autoReattachUntilComplete({
+            sessionMeta,
+            runtime,
+            browserConfig: config,
+            browserMetadata: currentBrowser,
+            runOptions,
+            modelForStatus,
+            notificationSettings,
+            log,
+            maxAttempts,
+            signal,
+          });
+        } catch (recoveryError) {
+          if (signal?.aborted || recoveryError instanceof BrowserRunCancelledError) {
+            return finalizeBrowserCancellation(new BrowserRunCancelledError());
+          }
+          throw recoveryError;
+        }
+      };
+
+      const recordCaptureFailure = async (status: "running" | "error") => {
+        const response =
+          stage === "connection-lost"
+            ? { status: "error", incompleteReason: "chrome-disconnected" }
+            : { status: "incomplete", incompleteReason: "incomplete-capture" };
+        const completedAt = () => (status === "running" ? undefined : new Date().toISOString());
+        if (modelForStatus) {
+          await sessionStore.updateModelRun(sessionMeta.id, modelForStatus, {
+            status,
+            completedAt: completedAt(),
+            response,
+            error: savedError,
+          });
+        }
+        await sessionStore.updateSession(sessionMeta.id, {
+          status,
+          completedAt: completedAt(),
+          errorMessage: message,
+          mode,
+          browser: currentBrowser,
+          response,
+          error: savedError,
+        });
+      };
+
+      if (stage === "assistant-timeout") {
+        log(dim("Assistant response timed out; marking capture incomplete for reattach."));
+        if (interval > 0 && runtime) {
+          await recordCaptureFailure("running");
+          if (await resume(browserConfig)) return;
+        }
+        await recordCaptureFailure("error");
+        logReattachGuidance();
         return;
       }
-      reattachGuidanceLogged = true;
-      log(formatBrowserReattachGuidance(sessionMeta.id));
-    };
-    if (connectionLost && mode === "browser" && browserCanReattach) {
-      const runtime = (userError.details as { runtime?: BrowserRuntimeMetadata } | undefined)
-        ?.runtime;
-      const recoverableRuntime = runtime ?? currentBrowser?.runtime;
-      currentBrowser = {
-        ...currentBrowser,
-        config: browserConfig,
-        runtime: recoverableRuntime,
-      };
-      if (
-        !hasRecoverableChatGptConversation(recoverableRuntime) &&
-        recoverableRuntime?.promptSubmitted !== true
-      ) {
+
+      if (!hasConversation) {
         log(
           dim(
             "Chrome disconnected before a ChatGPT conversation was created; marking session error.",
           ),
         );
-        if (modelForStatus) {
-          await sessionStore.updateModelRun(sessionMeta.id, modelForStatus, {
-            status: "error",
-            completedAt: new Date().toISOString(),
-            response: { status: "error", incompleteReason: "chrome-disconnected" },
-            error: {
-              category: userError.category,
-              message: userError.message,
-              details: userError.details,
-            },
-          });
-        }
-        await sessionStore.updateSession(sessionMeta.id, {
-          status: "error",
-          completedAt: new Date().toISOString(),
-          errorMessage: message,
-          mode,
-          browser: {
-            ...currentBrowser,
-            config: browserConfig,
-            runtime: recoverableRuntime,
-          },
-          response: { status: "error", incompleteReason: "chrome-disconnected" },
-          error: {
-            category: userError.category,
-            message: userError.message,
-            details: userError.details,
-          },
-        });
+        await recordCaptureFailure("error");
         throw error;
       }
       log(dim("Chrome disconnected before completion; keeping session running for reattach."));
@@ -675,155 +675,33 @@ export async function performSessionRun({
         status: "running",
         errorMessage: message,
         mode,
-        browser: {
-          ...currentBrowser,
-          config: browserConfig,
-          runtime: runtime ?? currentBrowser?.runtime,
-        },
+        browser: currentBrowser,
         response: { status: "running", incompleteReason: "chrome-disconnected" },
       });
-      logBrowserReattachGuidance(recoverableRuntime);
-      // Only auto-reattach when liveness classified the target as still alive.
-      // Closed-Chrome disconnects stay running + guidance but must not enter a
-      // futile resume loop (fail closed on availability).
-      const recoverableDisconnect =
-        (userError.details as { recoverableDisconnect?: boolean } | undefined)
-          ?.recoverableDisconnect === true;
-      if (!recoverableDisconnect) {
+      logReattachGuidance();
+      if (userError?.details?.recoverableDisconnect !== true) {
         log(dim("Skipping auto-reattach: disconnect classified as non-recoverable."));
         return;
       }
-      // Connection-lost should attempt the same recovery path as assistant-timeout.
-      // When auto-reattach interval is unset, still try a single resume so a live
-      // Chrome/target can be harvested instead of leaving the session permanently running.
-      const configuredIntervalMs = browserConfig?.autoReattachIntervalMs ?? 0;
-      const connectionLostIntervalMs =
-        configuredIntervalMs > 0
-          ? configuredIntervalMs
-          : Math.max(1_000, Math.min(browserConfig?.timeoutMs ?? 30_000, 30_000));
-      let success: boolean;
-      try {
-        success = await autoReattachUntilComplete({
-          sessionMeta,
-          runtime: recoverableRuntime ?? undefined,
-          browserConfig: {
-            ...browserConfig,
-            autoReattachIntervalMs: connectionLostIntervalMs,
-            autoReattachDelayMs: browserConfig?.autoReattachDelayMs ?? 0,
-            autoReattachTimeoutMs:
-              browserConfig?.autoReattachTimeoutMs ?? browserConfig?.timeoutMs ?? 120_000,
-          },
-          browserMetadata: currentBrowser,
-          runOptions,
-          modelForStatus,
-          notificationSettings,
-          log,
-          maxAttempts: configuredIntervalMs > 0 ? undefined : 1,
-          signal,
-        });
-      } catch (recoveryError) {
-        if (signal?.aborted || recoveryError instanceof BrowserRunCancelledError) {
-          return await finalizeBrowserCancellation(new BrowserRunCancelledError());
-        }
-        throw recoveryError;
-      }
-      if (success) {
-        return;
-      }
-      return;
-    }
-    if (assistantTimeout && mode === "browser" && browserCanReattach) {
-      const runtime = (userError.details as { runtime?: BrowserRuntimeMetadata } | undefined)
-        ?.runtime;
-      log(dim("Assistant response timed out; marking capture incomplete for reattach."));
-      const timeoutResponse = {
-        status: "incomplete",
-        incompleteReason: "incomplete-capture",
-      } as const;
-      const timeoutError = {
-        category: userError.category,
-        message: userError.message,
-        details: userError.details,
-      };
-      const autoReattachIntervalMs = browserConfig?.autoReattachIntervalMs ?? 0;
-      const autoRuntime = runtime ?? currentBrowser?.runtime;
-      currentBrowser = {
-        ...currentBrowser,
-        config: browserConfig,
-        runtime: autoRuntime,
-      };
-      const willAutoReattach = autoReattachIntervalMs > 0 && Boolean(autoRuntime);
-      if (willAutoReattach) {
-        if (modelForStatus) {
-          await sessionStore.updateModelRun(sessionMeta.id, modelForStatus, {
-            status: "running",
-            completedAt: undefined,
-            response: timeoutResponse,
-            error: timeoutError,
-          });
-        }
-        await sessionStore.updateSession(sessionMeta.id, {
-          status: "running",
-          completedAt: undefined,
-          errorMessage: message,
-          mode,
-          browser: {
-            ...currentBrowser,
-            config: browserConfig,
-            runtime: autoRuntime,
-          },
-          response: timeoutResponse,
-          error: timeoutError,
-        });
-        let success: boolean;
-        try {
-          success = await autoReattachUntilComplete({
-            sessionMeta,
-            runtime: autoRuntime,
-            browserConfig,
-            browserMetadata: currentBrowser,
-            runOptions,
-            modelForStatus,
-            notificationSettings,
-            log,
-            signal,
-          });
-        } catch (recoveryError) {
-          if (signal?.aborted || recoveryError instanceof BrowserRunCancelledError) {
-            return await finalizeBrowserCancellation(new BrowserRunCancelledError());
-          }
-          throw recoveryError;
-        }
-        if (success) {
-          return;
-        }
-      }
-      if (modelForStatus) {
-        await sessionStore.updateModelRun(sessionMeta.id, modelForStatus, {
-          status: "error",
-          completedAt: new Date().toISOString(),
-          response: timeoutResponse,
-          error: timeoutError,
-        });
-      }
-      await sessionStore.updateSession(sessionMeta.id, {
-        status: "error",
-        completedAt: new Date().toISOString(),
-        errorMessage: message,
-        mode,
-        browser: {
-          ...currentBrowser,
-          config: browserConfig,
-          runtime: runtime ?? currentBrowser?.runtime,
+
+      // A live target gets one recovery attempt even when periodic reattachment is disabled.
+      await resume(
+        {
+          ...browserConfig,
+          autoReattachIntervalMs:
+            interval > 0
+              ? interval
+              : Math.max(1_000, Math.min(browserConfig?.timeoutMs ?? 30_000, 30_000)),
+          autoReattachDelayMs: browserConfig?.autoReattachDelayMs ?? 0,
+          autoReattachTimeoutMs:
+            browserConfig?.autoReattachTimeoutMs ?? browserConfig?.timeoutMs ?? 120_000,
         },
-        response: timeoutResponse,
-        error: timeoutError,
-      });
-      logBrowserReattachGuidance(runtime ?? currentBrowser?.runtime);
+        interval > 0 ? undefined : 1,
+      );
       return;
     }
     if (cloudflareChallenge && mode === "browser") {
-      const details = userError.details as { reuseProfileHint?: string } | undefined;
+      const details = userError?.details;
       if (browserCanReattach) {
         log(
           dim("Cloudflare challenge detected; browser left running so you can complete the check."),
@@ -849,13 +727,7 @@ export async function performSessionRun({
     if (transportLine) {
       log(dim(`Transport: ${transportLine}`));
     }
-    const browserRuntime =
-      mode === "browser" && browserCanReattach
-        ? (userError?.details as { runtime?: BrowserRuntimeMetadata } | undefined)?.runtime
-        : undefined;
-    if (!cloudflareChallenge && browserCanReattach) {
-      logBrowserReattachGuidance(browserRuntime ?? currentBrowser?.runtime);
-    }
+    logReattachGuidance();
     await sessionStore.updateSession(sessionMeta.id, {
       status: "error",
       completedAt: new Date().toISOString(),
@@ -865,18 +737,12 @@ export async function performSessionRun({
         ? {
             ...currentBrowser,
             config: browserConfig,
-            runtime: browserRuntime ?? currentBrowser?.runtime,
+            runtime,
           }
         : undefined,
       response: responseMetadata,
       transport: transportMetadata,
-      error: userError
-        ? {
-            category: userError.category,
-            message: userError.message,
-            details: userError.details,
-          }
-        : undefined,
+      error: savedError,
     });
     if (modelForStatus) {
       await sessionStore.updateModelRun(sessionMeta.id, modelForStatus, {
@@ -886,21 +752,6 @@ export async function performSessionRun({
     }
     throw error;
   }
-}
-
-function mergeArtifacts(
-  existing: SessionArtifact[] | undefined,
-  additions: SessionArtifact[] | undefined,
-): SessionArtifact[] | undefined {
-  const merged = new Map<string, SessionArtifact>();
-  for (const artifact of existing ?? []) {
-    merged.set(`${artifact.kind}:${artifact.path}`, artifact);
-  }
-  for (const artifact of additions ?? []) {
-    merged.set(`${artifact.kind}:${artifact.path}`, artifact);
-  }
-  const values = Array.from(merged.values());
-  return values.length > 0 ? values : undefined;
 }
 
 function formatError(error: unknown): string {
@@ -989,7 +840,7 @@ function sanitizeMultiModelFailureForThrow(
   return sanitized;
 }
 
-interface MultiModelManifestRunLog {
+interface ModelPath {
   model: string;
   path: string;
 }
@@ -1023,7 +874,7 @@ async function collectMultiModelRunLogs(
   sessionId: string,
   modelRuns: SessionModelRun[] | undefined,
   summary: MultiModelRunSummary,
-): Promise<MultiModelManifestRunLog[]> {
+): Promise<ModelPath[]> {
   const sessionDir = await resolveSessionDir(sessionId);
   const logsByModel = new Map<string, string>();
   for (const run of modelRuns ?? []) {
@@ -1039,57 +890,34 @@ async function collectMultiModelRunLogs(
   return [...logsByModel.entries()].map(([model, logPath]) => ({ model, path: logPath }));
 }
 
-async function writeMultiModelOutputManifest({
-  baseOutputPath,
-  sessionId,
-  status,
-  summary,
-  savedOutputs,
-  modelRuns,
-  runLogs,
-  runOptions,
-  log,
-}: {
+interface ManifestInput {
   baseOutputPath: string;
   sessionId: string;
-  status: "completed" | "partial" | "error";
+  status: MultiModelOutputManifest["status"];
   summary: MultiModelRunSummary;
-  savedOutputs: Array<{ model: string; path: string }>;
+  savedOutputs: ModelPath[];
   modelRuns?: SessionModelRun[];
-  runLogs: MultiModelManifestRunLog[];
+  runLogs: ModelPath[];
   runOptions: RunOracleOptions;
-  log: (message: string) => void;
-}): Promise<string | undefined> {
-  const manifestPath = deriveOutputManifestPath(baseOutputPath);
-  const normalizedTarget = path.resolve(manifestPath);
-  const normalizedSessionsDir = path.resolve(sessionStore.sessionsDir());
-  if (
-    normalizedTarget === normalizedSessionsDir ||
-    normalizedTarget.startsWith(`${normalizedSessionsDir}${path.sep}`)
-  ) {
-    log(
-      dim(
-        `output manifest skipped: refusing to write inside session storage (${normalizedSessionsDir}).`,
-      ),
-    );
-    return undefined;
-  }
-  const manifest = buildMultiModelOutputManifest({
-    baseOutputPath,
-    sessionId,
-    status,
-    summary,
-    savedOutputs,
-    modelRuns,
-    runLogs,
-    runOptions,
-  });
+}
+
+async function writeMultiModelOutputManifest({
+  log,
+  ...input
+}: ManifestInput & { log: (message: string) => void }): Promise<string | undefined> {
+  const normalizedTarget = resolveOutputTarget(
+    deriveOutputManifestPath(input.baseOutputPath),
+    "output manifest",
+    log,
+  );
+  if (!normalizedTarget) return;
+  const manifest = buildMultiModelOutputManifest(input);
   try {
     await fs.mkdir(path.dirname(normalizedTarget), { recursive: true });
     await fs.writeFile(normalizedTarget, `${JSON.stringify(manifest, null, 2)}\n`, "utf8");
     return normalizedTarget;
   } catch (error) {
-    const reason = error instanceof Error ? error.message : String(error);
+    const reason = formatError(error);
     log(dim(`output manifest failed (${reason}); session completed anyway.`));
     return undefined;
   }
@@ -1104,16 +932,7 @@ function buildMultiModelOutputManifest({
   modelRuns,
   runLogs,
   runOptions,
-}: {
-  baseOutputPath: string;
-  sessionId: string;
-  status: "completed" | "partial" | "error";
-  summary: MultiModelRunSummary;
-  savedOutputs: Array<{ model: string; path: string }>;
-  modelRuns?: SessionModelRun[];
-  runLogs: MultiModelManifestRunLog[];
-  runOptions: RunOracleOptions;
-}): MultiModelOutputManifest {
+}: ManifestInput): MultiModelOutputManifest {
   const outputByModel = new Map(savedOutputs.map((entry) => [entry.model, entry.path]));
   const logsByModel = new Map(runLogs.map((entry) => [entry.model, entry.path]));
   const runsByModel = new Map((modelRuns ?? []).map((run) => [run.model, run]));
@@ -1240,7 +1059,7 @@ async function copyBrowserOutputArtifacts(params: {
       if (copied) {
         await fs.unlink(copied).catch(() => undefined);
       }
-      const reason = error instanceof Error ? error.message : String(error);
+      const reason = formatError(error);
       const message = `Failed to copy saved file artifact ${savedFile.path} beside ${params.outputPath}: ${reason}`;
       params.log(dim(`[browser] ${message}`));
       warnings.push({
@@ -1263,7 +1082,7 @@ async function copyFileWithoutOverwrite(
   baseTargetPath: string,
 ): Promise<string> {
   const ext = path.extname(baseTargetPath);
-  const stem = ext ? path.basename(baseTargetPath, ext) : path.basename(baseTargetPath);
+  const stem = path.basename(baseTargetPath, ext);
   const dir = path.dirname(baseTargetPath);
   let suffix = 1;
   for (;;) {
@@ -1291,41 +1110,29 @@ async function writeAssistantOutput(
     log(dim("write-output skipped: no assistant content to save."));
     return;
   }
-  const normalizedTarget = path.resolve(targetPath);
-  const normalizedSessionsDir = path.resolve(sessionStore.sessionsDir());
-  if (
-    normalizedTarget === normalizedSessionsDir ||
-    normalizedTarget.startsWith(`${normalizedSessionsDir}${path.sep}`)
-  ) {
-    log(
-      dim(
-        `write-output skipped: refusing to write inside session storage (${normalizedSessionsDir}).`,
-      ),
-    );
-    return;
-  }
+  const normalizedTarget = resolveOutputTarget(targetPath, "write-output", log);
+  if (!normalizedTarget) return;
+  const save = async (filename: string) => {
+    await fs.mkdir(path.dirname(filename), { recursive: true });
+    await fs.writeFile(filename, content.endsWith("\n") ? content : `${content}\n`, "utf8");
+  };
   try {
-    await fs.mkdir(path.dirname(normalizedTarget), { recursive: true });
-    const payload = content.endsWith("\n") ? content : `${content}\n`;
-    await fs.writeFile(normalizedTarget, payload, "utf8");
+    await save(normalizedTarget);
     log(dim(`Saved assistant output to ${normalizedTarget}`));
     return normalizedTarget;
   } catch (error) {
-    const reason = error instanceof Error ? error.message : String(error);
-    if (isPermissionError(error)) {
-      const fallbackPath = buildFallbackPath(normalizedTarget);
-      if (fallbackPath) {
+    const reason = formatError(error);
+    if (isErrorCode(error, "EACCES") || isErrorCode(error, "EPERM")) {
+      const fallbackPath = path.join(process.cwd(), outputFilename(normalizedTarget, "fallback"));
+      if (resolveOutputTarget(fallbackPath, "write-output")) {
         try {
-          await fs.mkdir(path.dirname(fallbackPath), { recursive: true });
-          const payload = content.endsWith("\n") ? content : `${content}\n`;
-          await fs.writeFile(fallbackPath, payload, "utf8");
+          await save(fallbackPath);
           log(dim(`write-output fallback to ${fallbackPath} (original failed: ${reason})`));
           return fallbackPath;
         } catch (innerError) {
-          const innerReason = innerError instanceof Error ? innerError.message : String(innerError);
           log(
             dim(
-              `write-output failed (${reason}); fallback failed (${innerReason}); session completed anyway.`,
+              `write-output failed (${reason}); fallback failed (${formatError(innerError)}); session completed anyway.`,
             ),
           );
           return;
@@ -1377,10 +1184,7 @@ async function autoReattachUntilComplete({
   const checkCancellation = (): void => {
     if (signal?.aborted) throw new BrowserRunCancelledError();
   };
-  const attemptLimit =
-    typeof maxAttempts === "number" && maxAttempts > 0
-      ? Math.floor(maxAttempts)
-      : Number.POSITIVE_INFINITY;
+  const attemptLimit = maxAttempts ?? Number.POSITIVE_INFINITY;
 
   if (delayMs > 0) {
     log(dim(`Auto-reattach starting in ${formatElapsed(delayMs)}...`));
@@ -1394,18 +1198,17 @@ async function autoReattachUntilComplete({
     );
   }
 
-  const logger: BrowserLogger = ((message?: string) => {
+  const logger: BrowserLogger = (message) => {
     if (message) {
       log(dim(message));
     }
-  }) as BrowserLogger;
+  };
   logger.verbose = true;
 
   let attempt = 0;
   for (;;) {
     checkCancellation();
-    const remainingBudgetMs = maxDeadline - Date.now();
-    if (remainingBudgetMs <= 0) {
+    if (Date.now() >= maxDeadline) {
       log(
         dim(
           `Auto-reattach stopped after ${formatElapsed(maxTotalMs)} without capturing an answer.`,
@@ -1432,6 +1235,7 @@ async function autoReattachUntilComplete({
       captureSucceeded = true;
       const answerText = result.answerMarkdown || result.answerText || "";
       const outputTokens = estimateTokenCount(answerText);
+      const usage = { inputTokens: 0, outputTokens, reasoningTokens: 0, totalTokens: outputTokens };
       const artifacts = await ensureSessionArtifacts({
         sessionId: sessionMeta.id,
         prompt: runOptions.prompt,
@@ -1454,12 +1258,7 @@ async function autoReattachUntilComplete({
         await sessionStore.updateModelRun(sessionMeta.id, modelForStatus, {
           status: "completed",
           completedAt: new Date().toISOString(),
-          usage: {
-            inputTokens: 0,
-            outputTokens,
-            reasoningTokens: 0,
-            totalTokens: outputTokens,
-          },
+          usage,
         });
         checkCancellation();
       }
@@ -1485,19 +1284,14 @@ async function autoReattachUntilComplete({
       await sessionStore.updateSession(sessionMeta.id, {
         status: "completed",
         completedAt: new Date().toISOString(),
-        usage: {
-          inputTokens: 0,
-          outputTokens,
-          reasoningTokens: 0,
-          totalTokens: outputTokens,
-        },
+        usage,
         errorMessage: undefined,
         browser: {
           ...browserMetadata,
           config: browserConfig,
           runtime,
         },
-        artifacts: mergeArtifacts(sessionMeta.artifacts, artifacts),
+        artifacts: appendArtifacts(sessionMeta.artifacts, artifacts ?? []),
         response: { status: "completed" },
         error: undefined,
         transport: undefined,
@@ -1534,7 +1328,7 @@ async function autoReattachUntilComplete({
         });
         throw error;
       }
-      const message = error instanceof Error ? error.message : String(error);
+      const message = formatError(error);
       log(dim(`Auto-reattach attempt ${attempt} failed: ${message}`));
     }
     if (attempt >= attemptLimit) {
@@ -1574,34 +1368,28 @@ export function deriveModelOutputPath(
   model: string,
 ): string | undefined {
   if (!basePath) return undefined;
+  return path.join(path.dirname(basePath), outputFilename(basePath, model));
+}
+
+function outputFilename(basePath: string, suffix: string): string {
   const ext = path.extname(basePath);
-  const stem = path.basename(basePath, ext);
-  const dir = path.dirname(basePath);
-  const suffix = ext.length > 0 ? `${stem}.${model}${ext}` : `${stem}.${model}`;
-  return path.join(dir, suffix);
+  return `${path.basename(basePath, ext)}.${suffix}${ext}`;
 }
 
 function isErrorCode(error: unknown, expected: string): boolean {
-  return error instanceof Error && (error as { code?: string }).code === expected;
+  return error instanceof Error && "code" in error && error.code === expected;
 }
 
-function isPermissionError(error: unknown): boolean {
-  return isErrorCode(error, "EACCES") || isErrorCode(error, "EPERM");
-}
-
-function buildFallbackPath(original: string): string | null {
-  const ext = path.extname(original);
-  const stem = path.basename(original, ext);
-  const dir = getCwd();
-  const candidate = ext ? `${stem}.fallback${ext}` : `${stem}.fallback`;
-  const fallback = path.join(dir, candidate);
-  const normalizedSessionsDir = path.resolve(sessionStore.sessionsDir());
-  const normalizedFallback = path.resolve(fallback);
-  if (
-    normalizedFallback === normalizedSessionsDir ||
-    normalizedFallback.startsWith(`${normalizedSessionsDir}${path.sep}`)
-  ) {
-    return null;
+function resolveOutputTarget(
+  filename: string,
+  operation: "write-output" | "output manifest",
+  log?: (message: string) => void,
+): string | undefined {
+  const target = path.resolve(filename);
+  const storage = path.resolve(sessionStore.sessionsDir());
+  if (target === storage || target.startsWith(`${storage}${path.sep}`)) {
+    log?.(dim(`${operation} skipped: refusing to write inside session storage (${storage}).`));
+    return;
   }
-  return fallback;
+  return target;
 }
