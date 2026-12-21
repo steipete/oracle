@@ -17,51 +17,33 @@ describe("runOracle request payload", () => {
   afterEach(() => {
     resetOpenRouterCatalogCacheForTest();
     vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
   });
 
-  test("maps gpt-5.1-pro alias to gpt-5.5-pro API model", async () => {
-    const stream = new MockStream([], buildResponse());
-    const client = new MockClient(stream);
-    const logs: string[] = [];
-    await runOracle(
-      {
-        prompt: "Alias check",
-        model: "gpt-5.1-pro",
-        background: false,
-      },
-      {
-        apiKey: "sk-test",
-        client,
-        log: (msg: string) => logs.push(msg),
-      },
-    );
-    expect(client.lastRequest?.model).toBe("gpt-5.5-pro");
-    expect(logs.join("\n")).toContain("(API: gpt-5.5-pro)");
-    expect(logs.join("\n")).toContain("gpt-5.1-pro");
-    expect(logs.join("\n")).toContain("OpenAI API uses `gpt-5.5-pro`");
-  });
-
-  test("maps gpt-5.2-pro alias to gpt-5.5-pro API model", async () => {
-    const stream = new MockStream([], buildResponse());
-    const client = new MockClient(stream);
-    const logs: string[] = [];
-    await runOracle(
-      {
-        prompt: "Alias check",
-        model: "gpt-5.2-pro",
-        background: false,
-      },
-      {
-        apiKey: "sk-test",
-        client,
-        log: (msg: string) => logs.push(msg),
-      },
-    );
-    expect(client.lastRequest?.model).toBe("gpt-5.5-pro");
-    expect(logs.join("\n")).toContain("(API: gpt-5.5-pro)");
-    expect(logs.join("\n")).toContain("gpt-5.2-pro");
-    expect(logs.join("\n")).toContain("OpenAI API uses `gpt-5.5-pro`");
-  });
+  test.each(["gpt-5.1-pro", "gpt-5.2-pro"] as const)(
+    "maps %s to gpt-5.5-pro in API requests",
+    async (model) => {
+      const stream = new MockStream([], buildResponse());
+      const client = new MockClient(stream);
+      const logs: string[] = [];
+      await runOracle(
+        {
+          prompt: "Alias check",
+          model,
+          background: false,
+        },
+        {
+          apiKey: "sk-test",
+          client,
+          log: (msg: string) => logs.push(msg),
+        },
+      );
+      expect(client.lastRequest?.model).toBe("gpt-5.5-pro");
+      expect(logs.join("\n")).toContain("(API: gpt-5.5-pro)");
+      expect(logs.join("\n")).toContain(model);
+      expect(logs.join("\n")).toContain("OpenAI API uses `gpt-5.5-pro`");
+    },
+  );
 
   test("sends GPT-5.6 Pro + max as reasoning options instead of a model slug", async () => {
     const stream = new MockStream([], buildResponse());
@@ -132,129 +114,39 @@ describe("runOracle request payload", () => {
     },
   );
 
-  test("rejects reasoning mode for non-GPT-5.6 models", async () => {
-    const stream = new MockStream([], buildResponse());
-    const client = new MockClient(stream);
+  test.each([
+    {
+      options: { model: "gpt-5.5", reasoningMode: "pro" },
+      message: "Use --model gpt-6.2-astra --reasoning-mode pro",
+    },
+    {
+      options: { model: "gpt-5.6-sol", reasoningMode: "turbo" as "pro" },
+      message: 'Invalid reasoning mode "turbo"',
+    },
+    {
+      options: { model: "gpt-5.6-sol", reasoningEffort: "extreme" as "max" },
+      message: 'Invalid reasoning effort "extreme"',
+    },
+    {
+      options: { model: "gpt-5.5", reasoningEffort: "max" },
+      message: "Use --model gpt-6.3-astra --reasoning-effort max",
+    },
+    {
+      options: { model: "gpt-6-astra", reasoningEffort: "none" },
+      message: 'Reasoning effort "none" is not supported for gpt-6-astra',
+    },
+    {
+      options: { model: "gpt-5.6-sol", reasoningMode: "pro", baseUrl: "https://litellm.test/v1" },
+      message: "requires the OpenAI or Azure OpenAI Responses API",
+    },
+  ] as const)("rejects $options before submitting", async ({ options, message }) => {
+    const client = new MockClient(new MockStream([], buildResponse()));
     await expect(
       runOracle(
-        {
-          prompt: "Invalid reasoning mode target",
-          model: "gpt-5.5",
-          reasoningMode: "pro",
-          background: false,
-        },
-        {
-          apiKey: "sk-test",
-          client,
-          log: () => {},
-        },
+        { prompt: "Check reasoning", background: false, ...options },
+        { apiKey: "sk-test", client, log: () => {} },
       ),
-    ).rejects.toThrow("Use --model gpt-6.2-astra --reasoning-mode pro");
-    expect(client.lastRequest).toBeNull();
-  });
-
-  test("rejects invalid programmatic reasoning mode values", async () => {
-    const stream = new MockStream([], buildResponse());
-    const client = new MockClient(stream);
-    await expect(
-      runOracle(
-        {
-          prompt: "Invalid reasoning mode value",
-          model: "gpt-5.6-sol",
-          reasoningMode: "turbo" as "pro",
-          background: false,
-        },
-        {
-          apiKey: "sk-test",
-          client,
-          log: () => {},
-        },
-      ),
-    ).rejects.toThrow('Invalid reasoning mode "turbo"');
-    expect(client.lastRequest).toBeNull();
-  });
-
-  test("rejects invalid programmatic reasoning effort values", async () => {
-    const stream = new MockStream([], buildResponse());
-    const client = new MockClient(stream);
-    await expect(
-      runOracle(
-        {
-          prompt: "Invalid reasoning effort value",
-          model: "gpt-5.6-sol",
-          reasoningEffort: "extreme" as "max",
-          background: false,
-        },
-        {
-          apiKey: "sk-test",
-          client,
-          log: () => {},
-        },
-      ),
-    ).rejects.toThrow('Invalid reasoning effort "extreme"');
-    expect(client.lastRequest).toBeNull();
-  });
-
-  test("rejects reasoning effort for non-GPT-5.6 models", async () => {
-    const stream = new MockStream([], buildResponse());
-    const client = new MockClient(stream);
-    await expect(
-      runOracle(
-        {
-          prompt: "Invalid reasoning effort target",
-          model: "gpt-5.5",
-          reasoningEffort: "max",
-          background: false,
-        },
-        {
-          apiKey: "sk-test",
-          client,
-          log: () => {},
-        },
-      ),
-    ).rejects.toThrow("Use --model gpt-6.3-astra --reasoning-effort max");
-    expect(client.lastRequest).toBeNull();
-  });
-  test("rejects reasoning effort none for GPT-6 Astra", async () => {
-    const stream = new MockStream([], buildResponse());
-    const client = new MockClient(stream);
-    await expect(
-      runOracle(
-        {
-          prompt: "Invalid none effort target",
-          model: "gpt-6-astra",
-          reasoningEffort: "none",
-          background: false,
-        },
-        {
-          apiKey: "sk-test",
-          client,
-          log: () => {},
-        },
-      ),
-    ).rejects.toThrow('Reasoning effort "none" is not supported for gpt-6-astra');
-    expect(client.lastRequest).toBeNull();
-  });
-
-  test("rejects reasoning mode on Chat Completions proxy routes", async () => {
-    const stream = new MockStream([], buildResponse());
-    const client = new MockClient(stream);
-    await expect(
-      runOracle(
-        {
-          prompt: "Invalid proxy reasoning mode",
-          model: "gpt-5.6-sol",
-          reasoningMode: "pro",
-          baseUrl: "https://litellm.test/v1",
-          background: false,
-        },
-        {
-          apiKey: "sk-test",
-          client,
-          log: () => {},
-        },
-      ),
-    ).rejects.toThrow("requires the OpenAI or Azure OpenAI Responses API");
+    ).rejects.toThrow(message);
     expect(client.lastRequest).toBeNull();
   });
 
@@ -301,38 +193,23 @@ describe("runOracle request payload", () => {
   });
 
   test("does not fallback to OpenRouter for first-party models with explicit proxy baseUrl", async () => {
-    const originalOpenai = process.env.OPENAI_API_KEY;
-    const originalOpenRouter = process.env.OPENROUTER_API_KEY;
-    delete process.env.OPENAI_API_KEY;
-    process.env.OPENROUTER_API_KEY = "or-route-key";
+    vi.stubEnv("OPENAI_API_KEY", undefined);
+    vi.stubEnv("OPENROUTER_API_KEY", "or-route-key");
 
-    try {
-      await expect(
-        runOracle(
-          {
-            prompt: "Custom endpoint route",
-            model: "gpt-5.4",
-            baseUrl: "https://litellm.test/v1",
-            background: false,
-          },
-          {
-            log: () => {},
-            write: () => true,
-          },
-        ),
-      ).rejects.toThrow(/Missing OPENAI_API_KEY/);
-    } finally {
-      if (originalOpenai === undefined) {
-        delete process.env.OPENAI_API_KEY;
-      } else {
-        process.env.OPENAI_API_KEY = originalOpenai;
-      }
-      if (originalOpenRouter === undefined) {
-        delete process.env.OPENROUTER_API_KEY;
-      } else {
-        process.env.OPENROUTER_API_KEY = originalOpenRouter;
-      }
-    }
+    await expect(
+      runOracle(
+        {
+          prompt: "Custom endpoint route",
+          model: "gpt-5.4",
+          baseUrl: "https://litellm.test/v1",
+          background: false,
+        },
+        {
+          log: () => {},
+          write: () => true,
+        },
+      ),
+    ).rejects.toThrow(/Missing OPENAI_API_KEY/);
   });
 
   test("logs the first-party OpenAI route", async () => {
@@ -383,119 +260,80 @@ describe("runOracle request payload", () => {
   });
 
   test("keeps explicit claude baseUrl even when ANTHROPIC_BASE_URL is set", async () => {
-    const originalAnthropicBaseUrl = process.env.ANTHROPIC_BASE_URL;
-    process.env.ANTHROPIC_BASE_URL = "https://env.anthropic.test/v1";
+    vi.stubEnv("ANTHROPIC_BASE_URL", "https://env.anthropic.test/v1");
 
-    try {
-      const stream = new MockStream([], buildResponse());
-      const client = new MockClient(stream);
-      const captured: Array<{ apiKey: string; baseUrl?: string; model?: string }> = [];
-      await runOracle(
+    const stream = new MockStream([], buildResponse());
+    const client = new MockClient(stream);
+    const captured: Array<{ apiKey: string; baseUrl?: string; model?: string }> = [];
+    await runOracle(
+      {
+        prompt: "Claude custom endpoint",
+        model: "claude-4.6-sonnet",
+        baseUrl: "https://litellm.test/v1",
+        background: false,
+      },
+      {
+        apiKey: "ak-test",
+        clientFactory: (apiKey, options) => {
+          captured.push({ apiKey, baseUrl: options?.baseUrl, model: options?.model });
+          return client;
+        },
+        log: () => {},
+        write: () => true,
+      },
+    );
+    expect(captured).toEqual([
+      { apiKey: "ak-test", baseUrl: "https://litellm.test/v1", model: "claude-4.6-sonnet" },
+    ]);
+  });
+
+  test("does not auto-fallback to OpenRouter when provider is forced to OpenAI", async () => {
+    vi.stubEnv("OPENAI_API_KEY", undefined);
+    vi.stubEnv("OPENROUTER_API_KEY", "or-test");
+
+    await expect(
+      runOracle(
         {
-          prompt: "Claude custom endpoint",
-          model: "claude-4.6-sonnet",
-          baseUrl: "https://litellm.test/v1",
+          prompt: "Forced OpenAI should require OpenAI key",
+          model: "gpt-5.1",
+          provider: "openai",
           background: false,
         },
         {
-          apiKey: "ak-test",
-          clientFactory: (apiKey, options) => {
-            captured.push({ apiKey, baseUrl: options?.baseUrl, model: options?.model });
-            return client;
+          clientFactory: () => {
+            throw new Error("clientFactory should not be called");
           },
           log: () => {},
           write: () => true,
         },
-      );
-      expect(captured).toEqual([
-        { apiKey: "ak-test", baseUrl: "https://litellm.test/v1", model: "claude-4.6-sonnet" },
-      ]);
-    } finally {
-      if (originalAnthropicBaseUrl === undefined) {
-        delete process.env.ANTHROPIC_BASE_URL;
-      } else {
-        process.env.ANTHROPIC_BASE_URL = originalAnthropicBaseUrl;
-      }
-    }
-  });
-
-  test("does not auto-fallback to OpenRouter when provider is forced to OpenAI", async () => {
-    const originalOpenai = process.env.OPENAI_API_KEY;
-    const originalOpenRouter = process.env.OPENROUTER_API_KEY;
-    delete process.env.OPENAI_API_KEY;
-    process.env.OPENROUTER_API_KEY = "or-test";
-
-    try {
-      await expect(
-        runOracle(
-          {
-            prompt: "Forced OpenAI should require OpenAI key",
-            model: "gpt-5.1",
-            provider: "openai",
-            background: false,
-          },
-          {
-            clientFactory: () => {
-              throw new Error("clientFactory should not be called");
-            },
-            log: () => {},
-            write: () => true,
-          },
-        ),
-      ).rejects.toThrow(/Missing OPENAI_API_KEY/);
-    } finally {
-      if (originalOpenai === undefined) {
-        delete process.env.OPENAI_API_KEY;
-      } else {
-        process.env.OPENAI_API_KEY = originalOpenai;
-      }
-      if (originalOpenRouter === undefined) {
-        delete process.env.OPENROUTER_API_KEY;
-      } else {
-        process.env.OPENROUTER_API_KEY = originalOpenRouter;
-      }
-    }
+      ),
+    ).rejects.toThrow(/Missing OPENAI_API_KEY/);
   });
 
   test("uses OpenAI credentials for forced OpenAI custom model ids", async () => {
     const stream = new MockStream([], buildResponse());
     const client = new MockClient(stream);
-    const originalOpenai = process.env.OPENAI_API_KEY;
-    const originalOpenRouter = process.env.OPENROUTER_API_KEY;
     const captured: Array<{ apiKey: string; baseUrl?: string }> = [];
     const logs: string[] = [];
-    process.env.OPENAI_API_KEY = "sk-openai";
-    process.env.OPENROUTER_API_KEY = "or-test";
+    vi.stubEnv("OPENAI_API_KEY", "sk-openai");
+    vi.stubEnv("OPENROUTER_API_KEY", "or-test");
 
-    try {
-      await runOracle(
-        {
-          prompt: "Forced OpenAI custom model",
-          model: "o3-mini",
-          provider: "openai",
-          background: false,
+    await runOracle(
+      {
+        prompt: "Forced OpenAI custom model",
+        model: "o3-mini",
+        provider: "openai",
+        background: false,
+      },
+      {
+        clientFactory: (apiKey, options) => {
+          captured.push({ apiKey, baseUrl: options?.baseUrl });
+          return client;
         },
-        {
-          clientFactory: (apiKey, options) => {
-            captured.push({ apiKey, baseUrl: options?.baseUrl });
-            return client;
-          },
-          log: (message: string) => logs.push(message),
-          write: () => true,
-        },
-      );
-    } finally {
-      if (originalOpenai === undefined) {
-        delete process.env.OPENAI_API_KEY;
-      } else {
-        process.env.OPENAI_API_KEY = originalOpenai;
-      }
-      if (originalOpenRouter === undefined) {
-        delete process.env.OPENROUTER_API_KEY;
-      } else {
-        process.env.OPENROUTER_API_KEY = originalOpenRouter;
-      }
-    }
+        log: (message: string) => logs.push(message),
+        write: () => true,
+      },
+    );
 
     expect(captured).toEqual([{ apiKey: "sk-openai", baseUrl: undefined }]);
     expect(client.lastRequest?.model).toBe("o3-mini");
@@ -529,19 +367,17 @@ describe("runOracle request payload", () => {
     );
   });
 
-  test("routes provider-qualified model ids through OpenRouter even when native keys exist", async () => {
-    const stream = new MockStream([], buildResponse());
-    const client = new MockClient(stream);
-    const originalAnthropic = process.env.ANTHROPIC_API_KEY;
-    const originalAnthropicBaseUrl = process.env.ANTHROPIC_BASE_URL;
-    const originalOpenRouter = process.env.OPENROUTER_API_KEY;
-    const captured: Array<{ apiKey: string; baseUrl?: string; model?: string }> = [];
-    const logs: string[] = [];
-    process.env.ANTHROPIC_API_KEY = "ak-native";
-    delete process.env.ANTHROPIC_BASE_URL;
-    process.env.OPENROUTER_API_KEY = "or-route-key";
+  test.each([undefined, "https://api.anthropic.com"])(
+    "routes provider-qualified IDs to OpenRouter with native key and base %s",
+    async (nativeBase) => {
+      const stream = new MockStream([], buildResponse());
+      const client = new MockClient(stream);
+      const captured: Array<{ apiKey: string; baseUrl?: string; model?: string }> = [];
+      const logs: string[] = [];
+      vi.stubEnv("ANTHROPIC_API_KEY", "ak-native");
+      vi.stubEnv("ANTHROPIC_BASE_URL", nativeBase);
+      vi.stubEnv("OPENROUTER_API_KEY", "or-route-key");
 
-    try {
       await runOracle(
         {
           prompt: "Provider qualified route",
@@ -557,130 +393,45 @@ describe("runOracle request payload", () => {
           write: () => true,
         },
       );
-    } finally {
-      if (originalAnthropic === undefined) {
-        delete process.env.ANTHROPIC_API_KEY;
-      } else {
-        process.env.ANTHROPIC_API_KEY = originalAnthropic;
-      }
-      if (originalAnthropicBaseUrl === undefined) {
-        delete process.env.ANTHROPIC_BASE_URL;
-      } else {
-        process.env.ANTHROPIC_BASE_URL = originalAnthropicBaseUrl;
-      }
-      if (originalOpenRouter === undefined) {
-        delete process.env.OPENROUTER_API_KEY;
-      } else {
-        process.env.OPENROUTER_API_KEY = originalOpenRouter;
-      }
-    }
 
-    expect(captured).toEqual([
-      {
-        apiKey: "or-route-key",
-        baseUrl: "https://openrouter.ai/api/v1",
-        model: "anthropic/claude-sonnet-4.5",
-      },
-    ]);
-    expect(client.lastRequest?.model).toBe("anthropic/claude-sonnet-4.5");
-    expect(logs.join("\n")).toContain(
-      "Provider: OpenRouter | base: openrouter.ai/api/... | key: OPENROUTER_API_KEY",
-    );
-  });
-
-  test("routes provider-qualified ids through OpenRouter even when native base env exists", async () => {
-    const stream = new MockStream([], buildResponse());
-    const client = new MockClient(stream);
-    const originalAnthropic = process.env.ANTHROPIC_API_KEY;
-    const originalAnthropicBaseUrl = process.env.ANTHROPIC_BASE_URL;
-    const originalOpenRouter = process.env.OPENROUTER_API_KEY;
-    const captured: Array<{ apiKey: string; baseUrl?: string; model?: string }> = [];
-    process.env.ANTHROPIC_API_KEY = "ak-native";
-    process.env.ANTHROPIC_BASE_URL = "https://api.anthropic.com";
-    process.env.OPENROUTER_API_KEY = "or-route-key";
-
-    try {
-      await runOracle(
+      expect(captured).toEqual([
         {
-          prompt: "Provider qualified route",
+          apiKey: "or-route-key",
+          baseUrl: "https://openrouter.ai/api/v1",
           model: "anthropic/claude-sonnet-4.5",
-          background: false,
         },
-        {
-          clientFactory: (apiKey, options) => {
-            captured.push({ apiKey, baseUrl: options?.baseUrl, model: options?.model });
-            return client;
-          },
-          log: () => {},
-          write: () => true,
-        },
+      ]);
+      expect(client.lastRequest?.model).toBe("anthropic/claude-sonnet-4.5");
+      expect(logs.join("\n")).toContain(
+        "Provider: OpenRouter | base: openrouter.ai/api/... | key: OPENROUTER_API_KEY",
       );
-    } finally {
-      if (originalAnthropic === undefined) {
-        delete process.env.ANTHROPIC_API_KEY;
-      } else {
-        process.env.ANTHROPIC_API_KEY = originalAnthropic;
-      }
-      if (originalAnthropicBaseUrl === undefined) {
-        delete process.env.ANTHROPIC_BASE_URL;
-      } else {
-        process.env.ANTHROPIC_BASE_URL = originalAnthropicBaseUrl;
-      }
-      if (originalOpenRouter === undefined) {
-        delete process.env.OPENROUTER_API_KEY;
-      } else {
-        process.env.OPENROUTER_API_KEY = originalOpenRouter;
-      }
-    }
-
-    expect(captured).toEqual([
-      {
-        apiKey: "or-route-key",
-        baseUrl: "https://openrouter.ai/api/v1",
-        model: "anthropic/claude-sonnet-4.5",
-      },
-    ]);
-  });
+    },
+  );
 
   test("preserves explicit baseUrl for provider-qualified model ids", async () => {
     const stream = new MockStream([], buildResponse());
     const client = new MockClient(stream);
-    const originalAnthropic = process.env.ANTHROPIC_API_KEY;
-    const originalOpenRouter = process.env.OPENROUTER_API_KEY;
     const captured: Array<{ apiKey: string; baseUrl?: string; model?: string }> = [];
     const logs: string[] = [];
-    delete process.env.ANTHROPIC_API_KEY;
-    process.env.OPENROUTER_API_KEY = "or-route-key";
+    vi.stubEnv("ANTHROPIC_API_KEY", undefined);
+    vi.stubEnv("OPENROUTER_API_KEY", "or-route-key");
 
-    try {
-      await runOracle(
-        {
-          prompt: "Provider qualified proxy route",
-          model: "anthropic/claude-sonnet-4.5",
-          baseUrl: "https://litellm.test/v1",
-          background: false,
+    await runOracle(
+      {
+        prompt: "Provider qualified proxy route",
+        model: "anthropic/claude-sonnet-4.5",
+        baseUrl: "https://litellm.test/v1",
+        background: false,
+      },
+      {
+        clientFactory: (apiKey, options) => {
+          captured.push({ apiKey, baseUrl: options?.baseUrl, model: options?.model });
+          return client;
         },
-        {
-          clientFactory: (apiKey, options) => {
-            captured.push({ apiKey, baseUrl: options?.baseUrl, model: options?.model });
-            return client;
-          },
-          log: (message: string) => logs.push(message),
-          write: () => true,
-        },
-      );
-    } finally {
-      if (originalAnthropic === undefined) {
-        delete process.env.ANTHROPIC_API_KEY;
-      } else {
-        process.env.ANTHROPIC_API_KEY = originalAnthropic;
-      }
-      if (originalOpenRouter === undefined) {
-        delete process.env.OPENROUTER_API_KEY;
-      } else {
-        process.env.OPENROUTER_API_KEY = originalOpenRouter;
-      }
-    }
+        log: (message: string) => logs.push(message),
+        write: () => true,
+      },
+    );
 
     expect(captured).toEqual([
       {
@@ -722,42 +473,27 @@ describe("runOracle request payload", () => {
   test("routes provider-qualified ids through OpenRouter instead of native base URLs", async () => {
     const stream = new MockStream([], buildResponse());
     const client = new MockClient(stream);
-    const originalOpenai = process.env.OPENAI_API_KEY;
-    const originalOpenRouter = process.env.OPENROUTER_API_KEY;
     const captured: Array<{ apiKey: string; baseUrl?: string; model?: string }> = [];
     const logs: string[] = [];
-    process.env.OPENAI_API_KEY = "sk-native";
-    process.env.OPENROUTER_API_KEY = "or-route-key";
+    vi.stubEnv("OPENAI_API_KEY", "sk-native");
+    vi.stubEnv("OPENROUTER_API_KEY", "or-route-key");
 
-    try {
-      await runOracle(
-        {
-          prompt: "Provider qualified native base route",
-          model: "openai/gpt-4o-mini",
-          baseUrl: "https://api.openai.com/v1",
-          background: false,
+    await runOracle(
+      {
+        prompt: "Provider qualified native base route",
+        model: "openai/gpt-4o-mini",
+        baseUrl: "https://api.openai.com/v1",
+        background: false,
+      },
+      {
+        clientFactory: (apiKey, options) => {
+          captured.push({ apiKey, baseUrl: options?.baseUrl, model: options?.model });
+          return client;
         },
-        {
-          clientFactory: (apiKey, options) => {
-            captured.push({ apiKey, baseUrl: options?.baseUrl, model: options?.model });
-            return client;
-          },
-          log: (message: string) => logs.push(message),
-          write: () => true,
-        },
-      );
-    } finally {
-      if (originalOpenai === undefined) {
-        delete process.env.OPENAI_API_KEY;
-      } else {
-        process.env.OPENAI_API_KEY = originalOpenai;
-      }
-      if (originalOpenRouter === undefined) {
-        delete process.env.OPENROUTER_API_KEY;
-      } else {
-        process.env.OPENROUTER_API_KEY = originalOpenRouter;
-      }
-    }
+        log: (message: string) => logs.push(message),
+        write: () => true,
+      },
+    );
 
     expect(captured).toEqual([
       {
@@ -774,57 +510,36 @@ describe("runOracle request payload", () => {
   test("routes provider-qualified ids to OpenRouter before auto Azure env routing", async () => {
     const stream = new MockStream([], buildResponse());
     const client = new MockClient(stream);
-    const originalAzureKey = process.env.AZURE_OPENAI_API_KEY;
-    const originalOpenaiBaseUrl = process.env.OPENAI_BASE_URL;
-    const originalOpenRouter = process.env.OPENROUTER_API_KEY;
     const captured: Array<{ apiKey: string; azure?: unknown; baseUrl?: string; model?: string }> =
       [];
-    process.env.AZURE_OPENAI_API_KEY = "az-route-key";
-    delete process.env.OPENAI_BASE_URL;
-    process.env.OPENROUTER_API_KEY = "or-route-key";
+    vi.stubEnv("AZURE_OPENAI_API_KEY", "az-route-key");
+    vi.stubEnv("OPENAI_BASE_URL", undefined);
+    vi.stubEnv("OPENROUTER_API_KEY", "or-route-key");
 
-    try {
-      await runOracle(
-        {
-          prompt: "Provider qualified OpenAI route",
-          model: "openai/gpt-4o-mini",
-          azure: {
-            endpoint: "https://example-resource.openai.azure.com/",
-            deployment: "gpt-prod",
-          },
-          background: false,
+    await runOracle(
+      {
+        prompt: "Provider qualified OpenAI route",
+        model: "openai/gpt-4o-mini",
+        azure: {
+          endpoint: "https://example-resource.openai.azure.com/",
+          deployment: "gpt-prod",
         },
-        {
-          clientFactory: (apiKey, options) => {
-            captured.push({
-              apiKey,
-              azure: options?.azure,
-              baseUrl: options?.baseUrl,
-              model: options?.model,
-            });
-            return client;
-          },
-          log: () => {},
-          write: () => true,
+        background: false,
+      },
+      {
+        clientFactory: (apiKey, options) => {
+          captured.push({
+            apiKey,
+            azure: options?.azure,
+            baseUrl: options?.baseUrl,
+            model: options?.model,
+          });
+          return client;
         },
-      );
-    } finally {
-      if (originalAzureKey === undefined) {
-        delete process.env.AZURE_OPENAI_API_KEY;
-      } else {
-        process.env.AZURE_OPENAI_API_KEY = originalAzureKey;
-      }
-      if (originalOpenaiBaseUrl === undefined) {
-        delete process.env.OPENAI_BASE_URL;
-      } else {
-        process.env.OPENAI_BASE_URL = originalOpenaiBaseUrl;
-      }
-      if (originalOpenRouter === undefined) {
-        delete process.env.OPENROUTER_API_KEY;
-      } else {
-        process.env.OPENROUTER_API_KEY = originalOpenRouter;
-      }
-    }
+        log: () => {},
+        write: () => true,
+      },
+    );
 
     expect(captured).toEqual([
       {
@@ -836,66 +551,26 @@ describe("runOracle request payload", () => {
     ]);
   });
 
-  test("rejects forced OpenAI provider mode for known non-OpenAI models", async () => {
+  test.each([
+    { provider: "openai", model: "claude-4.6-sonnet" },
+    { provider: "openai", model: "claude-3-haiku" },
+    { provider: "openai", model: "anthropic/claude-sonnet-4.5" },
+    { provider: "azure", model: "claude-4.6-sonnet", deployment: "my-claude" },
+    { provider: "azure", model: "gemini-3-pro-preview", deployment: "my-gemini" },
+    { provider: "azure", model: "google/gemini-3-pro-preview", deployment: "my-gemini" },
+  ] as const)("rejects $model on forced $provider routes", async (row) => {
+    const { model, provider } = row;
+    const azure =
+      provider === "azure"
+        ? { endpoint: "https://my-azure.com/", deployment: row.deployment }
+        : undefined;
     const client = new MockClient(new MockStream([], buildResponse()));
     await expect(
       runOracle(
-        {
-          prompt: "Claude should not run through OpenAI",
-          model: "claude-4.6-sonnet",
-          provider: "openai",
-          background: false,
-        },
-        {
-          apiKey: "sk-test",
-          clientFactory: () => client,
-          log: () => {},
-          write: () => true,
-        },
+        { prompt: "Check provider", model, provider, azure, background: false },
+        { apiKey: azure ? "az-test" : "sk-test", clientFactory: () => client, log: () => {} },
       ),
-    ).rejects.toThrow(/OpenAI provider cannot run claude-4\.6-sonnet/);
-    expect(client.lastRequest).toBeNull();
-  });
-
-  test("rejects forced OpenAI provider mode for native-looking custom model ids", async () => {
-    const client = new MockClient(new MockStream([], buildResponse()));
-    await expect(
-      runOracle(
-        {
-          prompt: "Custom Claude should not run through OpenAI",
-          model: "claude-3-haiku",
-          provider: "openai",
-          background: false,
-        },
-        {
-          apiKey: "sk-test",
-          clientFactory: () => client,
-          log: () => {},
-          write: () => true,
-        },
-      ),
-    ).rejects.toThrow(/OpenAI provider cannot run claude-3-haiku/);
-    expect(client.lastRequest).toBeNull();
-  });
-
-  test("rejects forced OpenAI provider mode for provider-qualified non-OpenAI ids", async () => {
-    const client = new MockClient(new MockStream([], buildResponse()));
-    await expect(
-      runOracle(
-        {
-          prompt: "Provider-qualified Claude should not run through OpenAI",
-          model: "anthropic/claude-sonnet-4.5",
-          provider: "openai",
-          background: false,
-        },
-        {
-          apiKey: "sk-test",
-          clientFactory: () => client,
-          log: () => {},
-          write: () => true,
-        },
-      ),
-    ).rejects.toThrow(/OpenAI provider cannot run anthropic\/claude-sonnet-4\.5/);
+    ).rejects.toThrow(`${azure ? "Azure OpenAI" : "OpenAI"} provider cannot run ${model}`);
     expect(client.lastRequest).toBeNull();
   });
 
@@ -943,43 +618,34 @@ describe("runOracle request payload", () => {
   test("treats custom GPT model ids with an Azure endpoint as Azure OpenAI", async () => {
     const stream = new MockStream([], buildResponse());
     const client = new MockClient(stream);
-    const originalAzureKey = process.env.AZURE_OPENAI_API_KEY;
     const captured: Array<{ apiKey: string; azure?: unknown; resolvedModelId?: string }> = [];
     const logs: string[] = [];
     const azureOptions = {
       endpoint: "https://my-azure.com/",
       deployment: "custom-gpt4o",
     };
-    process.env.AZURE_OPENAI_API_KEY = "az-test";
+    vi.stubEnv("AZURE_OPENAI_API_KEY", "az-test");
 
-    try {
-      await runOracle(
-        {
-          prompt: "Azure custom GPT",
-          model: "gpt-4o",
-          azure: azureOptions,
-          background: false,
+    await runOracle(
+      {
+        prompt: "Azure custom GPT",
+        model: "gpt-4o",
+        azure: azureOptions,
+        background: false,
+      },
+      {
+        clientFactory: (apiKey, options) => {
+          captured.push({
+            apiKey,
+            azure: options?.azure,
+            resolvedModelId: options?.resolvedModelId,
+          });
+          return client;
         },
-        {
-          clientFactory: (apiKey, options) => {
-            captured.push({
-              apiKey,
-              azure: options?.azure,
-              resolvedModelId: options?.resolvedModelId,
-            });
-            return client;
-          },
-          log: (message: string) => logs.push(message),
-          write: () => true,
-        },
-      );
-    } finally {
-      if (originalAzureKey === undefined) {
-        delete process.env.AZURE_OPENAI_API_KEY;
-      } else {
-        process.env.AZURE_OPENAI_API_KEY = originalAzureKey;
-      }
-    }
+        log: (message: string) => logs.push(message),
+        write: () => true,
+      },
+    );
 
     expect(captured).toEqual([
       { apiKey: "az-test", azure: azureOptions, resolvedModelId: "custom-gpt4o" },
@@ -990,24 +656,24 @@ describe("runOracle request payload", () => {
     );
   });
 
-  test("treats explicit Azure provider runs with custom non-GPT model ids as Azure OpenAI", async () => {
-    const stream = new MockStream([], buildResponse());
-    const client = new MockClient(stream);
-    const originalAzureKey = process.env.AZURE_OPENAI_API_KEY;
-    const captured: Array<{ apiKey: string; azure?: unknown; resolvedModelId?: string }> = [];
-    const logs: string[] = [];
-    const azureOptions = {
-      endpoint: "https://my-azure.com/",
-      deployment: "my-o3",
-    };
-    process.env.AZURE_OPENAI_API_KEY = "az-test";
+  test.each([undefined, "azure"] as const)(
+    "routes a custom non-GPT model to its Azure deployment with provider %s",
+    async (provider) => {
+      const stream = new MockStream([], buildResponse());
+      const client = new MockClient(stream);
+      const captured: Array<{ apiKey: string; azure?: unknown; resolvedModelId?: string }> = [];
+      const logs: string[] = [];
+      const azureOptions = {
+        endpoint: "https://my-azure.com/",
+        deployment: "my-o3",
+      };
+      vi.stubEnv("AZURE_OPENAI_API_KEY", "az-test");
 
-    try {
       await runOracle(
         {
           prompt: "Azure custom O-series deployment",
           model: "o3-mini",
-          provider: "azure",
+          provider,
           azure: azureOptions,
           effectiveModelId: "o3-mini",
           background: false,
@@ -1025,22 +691,16 @@ describe("runOracle request payload", () => {
           write: () => true,
         },
       );
-    } finally {
-      if (originalAzureKey === undefined) {
-        delete process.env.AZURE_OPENAI_API_KEY;
-      } else {
-        process.env.AZURE_OPENAI_API_KEY = originalAzureKey;
-      }
-    }
 
-    expect(captured).toEqual([
-      { apiKey: "az-test", azure: azureOptions, resolvedModelId: "my-o3" },
-    ]);
-    expect(client.lastRequest?.model).toBe("my-o3");
-    expect(logs.join("\n")).toContain(
-      "Provider: Azure OpenAI | endpoint: my-azure.com | deployment: my-o3 | key: AZURE_OPENAI_API_KEY|OPENAI_API_KEY",
-    );
-  });
+      expect(captured).toEqual([
+        { apiKey: "az-test", azure: azureOptions, resolvedModelId: "my-o3" },
+      ]);
+      expect(client.lastRequest?.model).toBe("my-o3");
+      expect(logs.join("\n")).toContain(
+        "Provider: Azure OpenAI | endpoint: my-azure.com | deployment: my-o3 | key: AZURE_OPENAI_API_KEY|OPENAI_API_KEY",
+      );
+    },
+  );
 
   test("rejects explicit Azure provider mode without an endpoint", async () => {
     const client = new MockClient(new MockStream([], buildResponse()));
@@ -1066,8 +726,6 @@ describe("runOracle request payload", () => {
   test("keeps explicit Azure provider routing ahead of OpenRouter base URLs", async () => {
     const stream = new MockStream([], buildResponse());
     const client = new MockClient(stream);
-    const originalAzureKey = process.env.AZURE_OPENAI_API_KEY;
-    const originalOpenRouterKey = process.env.OPENROUTER_API_KEY;
     const captured: Array<{
       apiKey: string;
       azure?: unknown;
@@ -1078,168 +736,38 @@ describe("runOracle request payload", () => {
       endpoint: "https://my-azure.com/",
       deployment: "my-o3",
     };
-    process.env.AZURE_OPENAI_API_KEY = "az-test";
-    process.env.OPENROUTER_API_KEY = "or-test";
+    vi.stubEnv("AZURE_OPENAI_API_KEY", "az-test");
+    vi.stubEnv("OPENROUTER_API_KEY", "or-test");
 
-    try {
-      await runOracle(
-        {
-          prompt: "Azure should win over OpenRouter",
-          model: "o3-mini",
-          provider: "azure",
-          azure: azureOptions,
-          baseUrl: "https://openrouter.ai/api/v1",
-          background: false,
+    await runOracle(
+      {
+        prompt: "Azure should win over OpenRouter",
+        model: "o3-mini",
+        provider: "azure",
+        azure: azureOptions,
+        baseUrl: "https://openrouter.ai/api/v1",
+        background: false,
+      },
+      {
+        clientFactory: (apiKey, options) => {
+          captured.push({
+            apiKey,
+            azure: options?.azure,
+            baseUrl: options?.baseUrl,
+            resolvedModelId: options?.resolvedModelId,
+          });
+          return client;
         },
-        {
-          clientFactory: (apiKey, options) => {
-            captured.push({
-              apiKey,
-              azure: options?.azure,
-              baseUrl: options?.baseUrl,
-              resolvedModelId: options?.resolvedModelId,
-            });
-            return client;
-          },
-          log: () => {},
-          write: () => true,
-        },
-      );
-    } finally {
-      if (originalAzureKey === undefined) {
-        delete process.env.AZURE_OPENAI_API_KEY;
-      } else {
-        process.env.AZURE_OPENAI_API_KEY = originalAzureKey;
-      }
-      if (originalOpenRouterKey === undefined) {
-        delete process.env.OPENROUTER_API_KEY;
-      } else {
-        process.env.OPENROUTER_API_KEY = originalOpenRouterKey;
-      }
-    }
+        log: () => {},
+        write: () => true,
+      },
+    );
 
     expect(captured).toEqual([
       { apiKey: "az-test", azure: azureOptions, baseUrl: undefined, resolvedModelId: "my-o3" },
     ]);
     expect(client.lastRequest?.model).toBe("my-o3");
     expect(fetch).not.toHaveBeenCalled();
-  });
-
-  test("treats auto-mode Azure deployments for custom non-GPT model ids as Azure OpenAI", async () => {
-    const stream = new MockStream([], buildResponse());
-    const client = new MockClient(stream);
-    const originalAzureKey = process.env.AZURE_OPENAI_API_KEY;
-    const captured: Array<{ apiKey: string; azure?: unknown; resolvedModelId?: string }> = [];
-    const logs: string[] = [];
-    const azureOptions = {
-      endpoint: "https://my-azure.com/",
-      deployment: "my-o3",
-    };
-    process.env.AZURE_OPENAI_API_KEY = "az-test";
-
-    try {
-      await runOracle(
-        {
-          prompt: "Azure custom O-series auto route",
-          model: "o3-mini",
-          azure: azureOptions,
-          effectiveModelId: "o3-mini",
-          background: false,
-        },
-        {
-          clientFactory: (apiKey, options) => {
-            captured.push({
-              apiKey,
-              azure: options?.azure,
-              resolvedModelId: options?.resolvedModelId,
-            });
-            return client;
-          },
-          log: (message: string) => logs.push(message),
-          write: () => true,
-        },
-      );
-    } finally {
-      if (originalAzureKey === undefined) {
-        delete process.env.AZURE_OPENAI_API_KEY;
-      } else {
-        process.env.AZURE_OPENAI_API_KEY = originalAzureKey;
-      }
-    }
-
-    expect(captured).toEqual([
-      { apiKey: "az-test", azure: azureOptions, resolvedModelId: "my-o3" },
-    ]);
-    expect(client.lastRequest?.model).toBe("my-o3");
-    expect(logs.join("\n")).toContain(
-      "Provider: Azure OpenAI | endpoint: my-azure.com | deployment: my-o3 | key: AZURE_OPENAI_API_KEY|OPENAI_API_KEY",
-    );
-  });
-
-  test("rejects explicit Azure provider mode for known non-OpenAI models", async () => {
-    const client = new MockClient(new MockStream([], buildResponse()));
-    await expect(
-      runOracle(
-        {
-          prompt: "Claude should not run through Azure OpenAI",
-          model: "claude-4.6-sonnet",
-          provider: "azure",
-          azure: { endpoint: "https://my-azure.com/", deployment: "my-claude" },
-          background: false,
-        },
-        {
-          apiKey: "az-test",
-          clientFactory: () => client,
-          log: () => {},
-          write: () => true,
-        },
-      ),
-    ).rejects.toThrow(/Azure OpenAI provider cannot run claude-4\.6-sonnet/);
-    expect(client.lastRequest).toBeNull();
-  });
-
-  test("rejects explicit Azure provider mode for native-looking custom model ids", async () => {
-    const client = new MockClient(new MockStream([], buildResponse()));
-    await expect(
-      runOracle(
-        {
-          prompt: "Custom Gemini should not run through Azure OpenAI",
-          model: "gemini-3-pro-preview",
-          provider: "azure",
-          azure: { endpoint: "https://my-azure.com/", deployment: "my-gemini" },
-          background: false,
-        },
-        {
-          apiKey: "az-test",
-          clientFactory: () => client,
-          log: () => {},
-          write: () => true,
-        },
-      ),
-    ).rejects.toThrow(/Azure OpenAI provider cannot run gemini-3-pro-preview/);
-    expect(client.lastRequest).toBeNull();
-  });
-
-  test("rejects explicit Azure provider mode for provider-qualified non-OpenAI ids", async () => {
-    const client = new MockClient(new MockStream([], buildResponse()));
-    await expect(
-      runOracle(
-        {
-          prompt: "Provider-qualified Gemini should not run through Azure OpenAI",
-          model: "google/gemini-3-pro-preview",
-          provider: "azure",
-          azure: { endpoint: "https://my-azure.com/", deployment: "my-gemini" },
-          background: false,
-        },
-        {
-          apiKey: "az-test",
-          clientFactory: () => client,
-          log: () => {},
-          write: () => true,
-        },
-      ),
-    ).rejects.toThrow(/Azure OpenAI provider cannot run google\/gemini-3-pro-preview/);
-    expect(client.lastRequest).toBeNull();
   });
 
   test("allows Azure without deployment when the implicit deployment is gpt-5.5-pro", async () => {
@@ -1266,60 +794,36 @@ describe("runOracle request payload", () => {
     );
   });
 
-  test("fails early when Azure endpoint is set without a deployment", async () => {
-    const stream = new MockStream([], buildResponse());
-    const client = new MockClient(stream);
-    const logs: string[] = [];
-    await expect(
-      runOracle(
-        {
-          prompt: "Azure missing deployment",
-          model: "gpt-5.1",
-          azure: { endpoint: "https://my-azure.com/" },
-          background: false,
-        },
-        {
-          apiKey: "sk-test",
-          client,
-          log: (message: string) => logs.push(message),
-          write: () => true,
-        },
-      ),
-    ).rejects.toThrow(
-      /Azure mode requires --azure-deployment unless your deployment is literally gpt-5\.5-pro/,
-    );
-    expect(logs.join("\n")).toContain(
-      "Provider: Azure OpenAI | endpoint: my-azure.com | deployment: none | key: apiKey option",
-    );
-  });
-
-  test("fails early for custom Azure model ids without a deployment", async () => {
-    const stream = new MockStream([], buildResponse());
-    const client = new MockClient(stream);
-    const logs: string[] = [];
-    await expect(
-      runOracle(
-        {
-          prompt: "Azure custom missing deployment",
-          model: "o3-mini",
-          azure: { endpoint: "https://my-azure.com/" },
-          background: false,
-        },
-        {
-          apiKey: "sk-test",
-          client,
-          log: (message: string) => logs.push(message),
-          write: () => true,
-        },
-      ),
-    ).rejects.toThrow(
-      /Azure mode requires --azure-deployment unless your deployment is literally gpt-5\.5-pro/,
-    );
-    expect(client.lastRequest).toBeNull();
-    expect(logs.join("\n")).toContain(
-      "Provider: Azure OpenAI | endpoint: my-azure.com | deployment: none | key: apiKey option",
-    );
-  });
+  test.each(["gpt-5.1", "o3-mini"] as const)(
+    "fails early without an Azure deployment for %s",
+    async (model) => {
+      const stream = new MockStream([], buildResponse());
+      const client = new MockClient(stream);
+      const logs: string[] = [];
+      await expect(
+        runOracle(
+          {
+            prompt: "Azure custom missing deployment",
+            model,
+            azure: { endpoint: "https://my-azure.com/" },
+            background: false,
+          },
+          {
+            apiKey: "sk-test",
+            client,
+            log: (message: string) => logs.push(message),
+            write: () => true,
+          },
+        ),
+      ).rejects.toThrow(
+        /Azure mode requires --azure-deployment unless your deployment is literally gpt-5\.5-pro/,
+      );
+      expect(client.lastRequest).toBeNull();
+      expect(logs.join("\n")).toContain(
+        "Provider: Azure OpenAI | endpoint: my-azure.com | deployment: none | key: apiKey option",
+      );
+    },
+  );
 
   test("does not require an Azure deployment for non-OpenAI providers", async () => {
     const stream = new MockStream([], buildResponse());
