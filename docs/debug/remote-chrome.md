@@ -5,7 +5,7 @@
 - Date: 2025-11-20 (US timezone)
 - Goal: Run Oracle browser mode from local laptop against VM-hosted Chrome via new `oracle serve` remote service.
 - VM IP: 192.168.64.2
-- Service port/token used during attempts: 49810 / `cd93955b64d5afcb946a4a4a89651313`
+- Service port: 49810. Replace `<token>` with the same private token on the VM and laptop.
 
 ## Attempts
 
@@ -16,7 +16,7 @@ Command:
 ```
 oracle --engine browser \
   --remote-host 192.168.64.2:49810 \
-  --remote-token cd93955b64d5afcb946a4a4a89651313 \
+  --remote-token '<token>' \
   --prompt "Remote service sanity check" \
   --wait
 ```
@@ -39,12 +39,12 @@ Actions taken on VM (tmux `vmssh`):
   ```
   cd ~/Projects/oracle
   export PATH="$HOME/.bun/bin:$PATH"
-  ./runner pnpm run oracle -- serve --port 49810 --token cd93955b64d5afcb946a4a4a89651313
+  ./runner pnpm run oracle -- serve --port 49810 --token '<token>'
   ```
 - When started correctly, logs show:
   ```
   Listening at 0.0.0.0:49810
-  Access token: cd93955b64d5afcb946a4a4a89651313
+  Access token: <token>
   ```
 - One run failed with EADDRINUSE when a stale node listener stayed on 49810; resolved by killing `node ...49810`.
 
@@ -62,7 +62,7 @@ Actions taken on VM (tmux `vmssh`):
   ```
   cd ~/Projects/oracle
   export PATH="$HOME/.bun/bin:$PATH"
-  ./runner pnpm run oracle -- serve --port 49810 --token cd93955b64d5afcb946a4a4a89651313
+  ./runner pnpm run oracle -- serve --port 49810 --token '<token>'
   ```
   Leave it running; verify with `lsof -nP -iTCP:49810 -sTCP:LISTEN`.
 - Sign into ChatGPT in the VM’s Chrome profile used by the service so model switching succeeds. (Currently we rely on host cookies only; client cookie shipping is disabled.)
