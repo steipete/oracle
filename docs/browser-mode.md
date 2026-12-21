@@ -466,19 +466,15 @@ Browser responses use `--browser-timeout` (default `20m`), independently of the 
 
 For a visible Cloudflare challenge, complete verification in the retained browser and rerun after checking the saved session's submission state. Oracle cannot guarantee that a persistent profile will prevent future challenges. To diagnose recurrence, use an unmodified current release and include the OS, Chrome version, exact flags, and redacted challenge/submission state; do not share cookies or profile data.
 
-## Limitations / Follow-Up Plan
+## Upload verification
 
-- **Attachment lifecycle** – in `auto` mode we prefer inlining small text inputs into the composer. When uploads are selected, one text/source file stays native and multiple text/source files become one bundle. Text-only `auto` bundles stay flattened text so existing workflows keep direct text ingestion; `--browser-bundle-format zip` (or mixed raw inputs) creates a ZIP plus an extract instruction. Images, PDFs, archives, and other native attachments stay separate unless `--browser-bundle-files` is set or the upload cap requires a single archive. `--browser-bundle-files` selects the upload plan even for small auto inputs. Fallback bundles are created only if ChatGPT rejects the inline paste on compatible remote hosts. Clients probe the host capability before deferring; older hosts receive a prebuilt fallback so their attachment limits remain intact. Generated bundle directories are removed after the run. The automation waits for uploads to finish (send button enabled, upload chips visible) before submitting. Japanese attachment cards and the `送信` control are supported, including provider-added numeric filename suffixes during upload. Cleanup and submission stay within the active composer; a stale attachment that cannot be removed stops the run before sending.
-- **Model picker drift** – we rely on heuristics to pick GPT-5.6 / GPT-5.5 / GPT-5.4 / GPT-5.2 variants. If OpenAI changes the DOM we need to refresh the selectors quickly. Consider snapshot tests or a small “self check” command.
-- **Non-mac platforms** – window hiding uses AppleScript today; Linux/Windows just ignore the flag. We should detect platforms explicitly and document the behavior.
-- **Streaming UX** – browser runs cannot stream tokens, so we emit heartbeat/status logs while waiting. Investigate whether we can stream clipboard deltas via mutation observers for a closer UX.
+Oracle waits for attachment evidence before sending. It recognizes Japanese file cards, the `送信` button and provider-added numeric filename suffixes. A stale attachment that cannot be removed from the active composer stops the run.
+
+Compatible remote hosts can defer creating a fallback bundle until ChatGPT rejects an inline paste. Older hosts receive a prebuilt fallback. Oracle cleans up generated bundles after the run.
 
 ## Testing Notes
 
-- ChatGPT automation smoke: `pnpm test:browser`
-- Gemini web (cookie) smoke: `ORACLE_LIVE_TEST=1 pnpm vitest run tests/live/gemini-web-live.test.ts` (requires a signed-in Chrome profile at `gemini.google.com`)
-- `pnpm test --filter browser` does not exist yet; manual runs with `--engine browser -v` are the current validation path.
-- Most of the heavy lifting lives in `src/browserMode.ts`. If you change selectors or the mutation observer logic, run a local `oracle --engine browser --browser-keep-browser` session so you can inspect DevTools before cleanup.
+Run `pnpm vitest run tests/browser` for the browser unit tests. The [testing guide](testing.md) covers recorded ChatGPT layouts and synthetic Chromium checks. Use [manual tests](manual-tests.md) to verify account-specific behavior after changing pickers, selectors or response capture.
 
 ### Shared-profile lifecycle
 
