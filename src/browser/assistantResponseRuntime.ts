@@ -1,8 +1,3 @@
-// Shared assistant-response pipeline helpers used by both the local-browser and
-// remote-Chrome run modes in ./index.ts. Each mode previously kept its own copy
-// of these closures; they now live here and receive the mode-specific pieces
-// (connection domains, conversation hint emitters, runtime diagnostics) as
-// parameters so both modes run one implementation.
 import { readAssistantSnapshot, throwIfAssistantUiError } from "./actions/assistantResponse.js";
 import { waitForResumedConversationHydration } from "./actions/navigation.js";
 import { isStableConversationUrl as isConversationUrl } from "./conversationUrl.js";
@@ -21,7 +16,15 @@ export type AssistantAnswerSnapshot = {
 export const normalizeForComparison = (text: string): string =>
   text.toLowerCase().replace(/\s+/g, " ").trim();
 
-export interface FreshAssistantResponseParams {
+export function matchesAssistantBaseline(text: string, baseline: string): boolean {
+  const normalized = normalizeForComparison(text);
+  return (
+    normalized === baseline ||
+    (baseline.length >= 80 && normalized.startsWith(baseline.slice(0, 200)))
+  );
+}
+
+interface FreshAssistantResponseParams {
   baselineTurns?: number;
   expectedConversationId: () => string | undefined;
   baselineNormalized: string;
@@ -29,13 +32,9 @@ export interface FreshAssistantResponseParams {
 }
 
 export async function waitForFreshAssistantResponse(
-  Runtime: ChromeClient["Runtime"],
+  Runtime: Pick<ChromeClient["Runtime"], "evaluate">,
   params: FreshAssistantResponseParams,
 ): Promise<AssistantAnswerSnapshot | null> {
-  const baselinePrefix =
-    params.baselineNormalized.length >= 80
-      ? params.baselineNormalized.slice(0, Math.min(200, params.baselineNormalized.length))
-      : "";
   const deadline = Date.now() + params.timeoutMs;
   while (Date.now() < deadline) {
     const snapshot = await readAssistantSnapshot(
@@ -45,28 +44,22 @@ export async function waitForFreshAssistantResponse(
     ).catch(() => null);
     throwIfAssistantUiError(snapshot);
     const text = typeof snapshot?.text === "string" ? snapshot.text.trim() : "";
-    if (text) {
-      const normalized = normalizeForComparison(text);
-      const isBaseline =
-        normalized === params.baselineNormalized ||
-        (baselinePrefix.length > 0 && normalized.startsWith(baselinePrefix));
-      if (!isBaseline) {
-        return {
-          text,
-          html: snapshot?.html ?? undefined,
-          meta: {
-            turnId: snapshot?.turnId ?? undefined,
-            messageId: snapshot?.messageId ?? undefined,
-          },
-        };
-      }
+    if (text && !matchesAssistantBaseline(text, params.baselineNormalized)) {
+      return {
+        text,
+        html: snapshot?.html ?? undefined,
+        meta: {
+          turnId: snapshot?.turnId ?? undefined,
+          messageId: snapshot?.messageId ?? undefined,
+        },
+      };
     }
     await delay(350);
   }
   return null;
 }
 
-export type RuntimeDiagnostics = Record<string, unknown>;
+type RuntimeDiagnostics = Record<string, unknown>;
 
 export interface BlockingUiWarningCheckParams {
   Runtime: ChromeClient["Runtime"];
@@ -89,7 +82,7 @@ export function createBlockingUiWarningCheck(
     });
 }
 
-export interface AssistantRecheckEnv {
+interface AssistantRecheckEnv {
   Runtime: ChromeClient["Runtime"];
   Page: ChromeClient["Page"];
   logger: BrowserLogger;
@@ -98,7 +91,6 @@ export interface AssistantRecheckEnv {
   fallbackTimeoutMs: number;
   raceWithDisconnect: <T>(operation: Promise<T>) => Promise<T>;
   waitResponse: (timeoutMs: number) => Promise<AssistantAnswerSnapshot>;
-  waitWithThinkingMonitor: <T>(operation: () => Promise<T>) => Promise<T>;
   onRecheckDelayElapsed?: () => Promise<unknown>;
   onConversationUrlResolved?: (url: string) => void;
   onSessionInvalid: () => Promise<unknown>;
@@ -112,59 +104,50 @@ export interface AssistantRecheckEnv {
   ) => Promise<{ valid: boolean; reason?: string }>;
 }
 
-export function createAttemptAssistantRecheck(
+export async function recheckAssistantResponse(
   env: AssistantRecheckEnv,
-): () => Promise<AssistantAnswerSnapshot | null> {
-  return async () => {
-    if (!env.recheckDelayMs) return null;
-    env.logger(
-      `[browser] Assistant response timed out; waiting ${formatElapsed(env.recheckDelayMs)} before rechecking conversation.`,
+): Promise<AssistantAnswerSnapshot | null> {
+  if (!env.recheckDelayMs) return null;
+  env.logger(
+    `[browser] Assistant response timed out; waiting ${formatElapsed(env.recheckDelayMs)} before rechecking conversation.`,
+  );
+  await env.raceWithDisconnect(delay(env.recheckDelayMs));
+  await env.onRecheckDelayElapsed?.();
+  const conversationUrl = await env.readConversationUrl(env.Runtime);
+  if (conversationUrl && isConversationUrl(conversationUrl)) {
+    env.onConversationUrlResolved?.(conversationUrl);
+    env.logger(`[browser] Rechecking assistant response at ${conversationUrl}`);
+    await env.raceWithDisconnect(env.Page.navigate({ url: conversationUrl }));
+    await env.raceWithDisconnect(
+      waitForResumedConversationHydration(env.Runtime, env.recheckTimeoutMs || 30_000, env.logger, {
+        requirePriorTurns: true,
+        requirePromptReady: false,
+        expectedConversationUrl: conversationUrl,
+      }),
     );
-    await env.raceWithDisconnect(delay(env.recheckDelayMs));
-    await env.onRecheckDelayElapsed?.();
-    const conversationUrl = await env.readConversationUrl(env.Runtime);
-    if (conversationUrl && isConversationUrl(conversationUrl)) {
-      env.onConversationUrlResolved?.(conversationUrl);
-      env.logger(`[browser] Rechecking assistant response at ${conversationUrl}`);
-      await env.raceWithDisconnect(env.Page.navigate({ url: conversationUrl }));
-      await env.raceWithDisconnect(
-        waitForResumedConversationHydration(
-          env.Runtime,
-          env.recheckTimeoutMs || 30_000,
-          env.logger,
-          {
-            requirePriorTurns: true,
-            requirePromptReady: false,
-            expectedConversationUrl: conversationUrl,
-          },
-        ),
-      );
-    }
-    // Validate session before attempting recheck - sessions can expire during the delay
-    const sessionValid = await env.validateChatGPTSession(env.Runtime, env.logger);
-    if (!sessionValid.valid) {
-      env.logger(`[browser] Session validation failed: ${sessionValid.reason}`);
-      // Update session metadata to indicate login is needed
-      await env.onSessionInvalid();
-      throw new BrowserAutomationError(
-        `ChatGPT session expired during recheck: ${sessionValid.reason}. ` +
-          `Conversation URL: ${conversationUrl || env.lastUrl() || "unknown"}. ` +
-          `Please sign in and retry.`,
-        {
-          stage: "assistant-recheck",
-          details: {
-            conversationUrl: conversationUrl || env.lastUrl() || null,
-            sessionStatus: "needs_login",
-            validationReason: sessionValid.reason,
-          },
-          runtime: env.buildRuntimeDiagnostics(),
+  }
+  const sessionValid = await env.validateChatGPTSession(env.Runtime, env.logger);
+  if (!sessionValid.valid) {
+    env.logger(`[browser] Session validation failed: ${sessionValid.reason}`);
+    await env.onSessionInvalid();
+    throw new BrowserAutomationError(
+      `ChatGPT session expired during recheck: ${sessionValid.reason}. ` +
+        `Conversation URL: ${conversationUrl || env.lastUrl() || "unknown"}. ` +
+        `Please sign in and retry.`,
+      {
+        stage: "assistant-recheck",
+        details: {
+          conversationUrl: conversationUrl || env.lastUrl() || null,
+          sessionStatus: "needs_login",
+          validationReason: sessionValid.reason,
         },
-      );
-    }
-    await env.onRecheckReady?.();
-    const timeoutMs = env.recheckTimeoutMs > 0 ? env.recheckTimeoutMs : env.fallbackTimeoutMs;
-    const rechecked = await env.waitWithThinkingMonitor(() => env.waitResponse(timeoutMs));
-    env.logger("Recovered assistant response after delayed recheck");
-    return rechecked;
-  };
+        runtime: env.buildRuntimeDiagnostics(),
+      },
+    );
+  }
+  await env.onRecheckReady?.();
+  const timeoutMs = env.recheckTimeoutMs > 0 ? env.recheckTimeoutMs : env.fallbackTimeoutMs;
+  const rechecked = await env.waitResponse(timeoutMs);
+  env.logger("Recovered assistant response after delayed recheck");
+  return rechecked;
 }

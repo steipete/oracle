@@ -1,8 +1,10 @@
 import { readSubmittedPromptFingerprint, readUserMessageIds } from "./promptFingerprint.js";
 import {
-  createAttemptAssistantRecheck,
+  recheckAssistantResponse,
   createBlockingUiWarningCheck,
+  matchesAssistantBaseline,
   normalizeForComparison,
+  type AssistantAnswerSnapshot as AssistantAnswer,
   waitForFreshAssistantResponse,
 } from "./assistantResponseRuntime.js";
 import { mkdtemp, rm, mkdir } from "node:fs/promises";
@@ -280,12 +282,6 @@ async function saveOptionalArtifact<T>(
   }
 }
 
-type AssistantAnswer = {
-  text: string;
-  html?: string;
-  meta: { turnId?: string | null; messageId?: string | null };
-};
-
 async function waitForAssistantOrGeneratedImageResponse(params: {
   Runtime: ChromeClient["Runtime"];
   waitForText: () => Promise<AssistantAnswer>;
@@ -314,19 +310,6 @@ async function waitForAssistantOrGeneratedImageResponse(params: {
   }
 
   throw new Error("assistant response timeout while waiting for generated image or text");
-}
-
-async function attemptAssistantRecheckOrRethrow(
-  operation: () => Promise<AssistantAnswer | null>,
-): Promise<AssistantAnswer | null> {
-  try {
-    return await operation();
-  } catch (error) {
-    if (error instanceof BrowserAutomationError) {
-      throw error;
-    }
-    return null;
-  }
 }
 
 async function pollGeneratedImageOrTextAssistantResponse(
@@ -916,7 +899,7 @@ async function saveResearchArtifacts({
   return { savedArtifacts, providerCapture, archive };
 }
 
-type CapturedTurn = BrowserConversationTurn & { answerHtml: string };
+type CapturedTurn = BrowserConversationTurn & { answerHtml: string; messageId?: string };
 
 async function saveAnswerArtifacts({
   Runtime,
@@ -1031,6 +1014,263 @@ async function saveAnswerArtifacts({
   };
 }
 
+type TurnCaptureContext = {
+  client: ChromeClient;
+  logger: BrowserLogger;
+  config: ResolvedBrowserConfig;
+  options: BrowserRunOptions;
+  conversationUrl: () => string | undefined;
+  updateConversationHint: ConversationUrlMonitor["update"];
+  emitRuntimeHint: () => Promise<void>;
+  buildRuntimeDiagnostics: () => Record<string, unknown>;
+} & (
+  | {
+      mode: "local";
+      raceWithDisconnect: <T>(operation: Promise<T>) => Promise<T>;
+      captureRuntimeSnapshot: () => Promise<void>;
+    }
+  | { mode: "remote"; setConversationUrl: (url: string) => void }
+);
+
+async function captureAssistantTurn(
+  context: TurnCaptureContext,
+  { baselineTurns, baselineAssistantText }: BrowserSubmissionResult,
+  turnPrompt: string,
+  label: string,
+): Promise<CapturedTurn> {
+  const {
+    client: { Runtime, Page },
+    logger,
+    config,
+    options,
+    conversationUrl,
+    updateConversationHint,
+    emitRuntimeHint,
+    buildRuntimeDiagnostics,
+  } = context;
+  const raceWithDisconnect =
+    context.mode === "local" ? context.raceWithDisconnect : <T>(operation: Promise<T>) => operation;
+  const minTurnIndex = baselineTurns ?? undefined;
+  // Navigation can finish between any two reads, especially after a delayed recheck.
+  const expectedConversationId = () => extractConversationIdFromUrl(conversationUrl() ?? "");
+  const readSnapshot = () => readAssistantSnapshot(Runtime, minTurnIndex, expectedConversationId());
+  const imageOutputRequested = Boolean(
+    options.generateImagePath ||
+    options.outputPath ||
+    ("generateImage" in options && options.generateImage),
+  );
+  const waitResponse = async (timeoutMs: number) => {
+    const stop = startThinkingStatusMonitor(Runtime, logger, {
+      intervalMs: options.heartbeatIntervalMs,
+    });
+    try {
+      return await raceWithDisconnect(
+        waitForAssistantOrGeneratedImageResponse({
+          Runtime,
+          timeoutMs,
+          logger,
+          minTurnIndex,
+          expectedConversationId: expectedConversationId(),
+          imageOutputRequested,
+          waitForText: () =>
+            waitForAssistantResponseWithReload(
+              Runtime,
+              Page,
+              timeoutMs,
+              logger,
+              minTurnIndex,
+              expectedConversationId(),
+            ),
+        }),
+      );
+    } finally {
+      stop();
+    }
+  };
+
+  let answer: AssistantAnswer;
+  try {
+    await updateConversationHint("assistant-wait", 15_000).catch(() => false);
+    answer = await waitResponse(config.timeoutMs);
+  } catch (error) {
+    if (!isAssistantResponseTimeoutError(error)) throw error;
+    const rechecked = await recheckAssistantResponse({
+      Runtime,
+      Page,
+      logger,
+      recheckDelayMs: Math.max(0, config.assistantRecheckDelayMs ?? 0),
+      recheckTimeoutMs: Math.max(0, config.assistantRecheckTimeoutMs ?? 0),
+      fallbackTimeoutMs: config.timeoutMs,
+      raceWithDisconnect,
+      waitResponse,
+      onSessionInvalid: emitRuntimeHint,
+      lastUrl: conversationUrl,
+      buildRuntimeDiagnostics,
+      readConversationUrl,
+      validateChatGPTSession,
+      ...(context.mode === "local"
+        ? {
+            onRecheckDelayElapsed: async () => {
+              await updateConversationHint("assistant-recheck", 15_000).catch(() => false);
+              await context.captureRuntimeSnapshot().catch(() => undefined);
+            },
+          }
+        : {
+            onRecheckReady: emitRuntimeHint,
+            onConversationUrlResolved: context.setConversationUrl,
+          }),
+    }).catch((failure) => {
+      if (failure instanceof BrowserAutomationError) throw failure;
+      return null;
+    });
+    if (!rechecked) {
+      await updateConversationHint("assistant-timeout", 15_000).catch(() => false);
+      if (context.mode === "local") await context.captureRuntimeSnapshot().catch(() => undefined);
+      const diagnostics = await captureBrowserDiagnostics(Runtime, logger, "assistant-timeout", {
+        Page,
+        sessionId: options.sessionId,
+      }).catch(() => undefined);
+      throw await createAssistantTimeoutError({
+        Runtime,
+        logger,
+        runtime: buildRuntimeDiagnostics(),
+        diagnostics,
+        cause: error,
+      });
+    }
+    answer = rechecked;
+  }
+  const update = updateConversationHint("post-response", 15_000);
+  await (context.mode === "remote" ? update.catch(() => false) : update);
+  const baselineNormalized = normalizeForComparison(baselineAssistantText ?? "");
+  if (baselineNormalized && matchesAssistantBaseline(answer.text ?? "", baselineNormalized)) {
+    logger("Detected stale assistant response; waiting for new response...");
+    answer =
+      (await waitForFreshAssistantResponse(Runtime, {
+        baselineTurns: minTurnIndex,
+        expectedConversationId,
+        baselineNormalized,
+        timeoutMs: 15_000,
+      })) ?? answer;
+  }
+
+  const copiedMarkdown = await raceWithDisconnect(
+    withRetries(
+      async () => {
+        const attempt = await captureAssistantMarkdown(Runtime, answer.meta, logger);
+        if (!attempt) throw new Error("copy-missing");
+        return attempt;
+      },
+      {
+        retries: 2,
+        delayMs: 350,
+        onRetry: (attempt, error) => {
+          if (options.verbose) {
+            logger(
+              `[retry] Markdown capture attempt ${attempt + 1}: ${error instanceof Error ? error.message : error}`,
+            );
+          }
+        },
+      },
+    ),
+  ).catch(() => null);
+
+  const matcher = buildPromptEchoMatcher(turnPrompt);
+  let { answerText, answerMarkdown } = await maybeRecoverLongAssistantResponse({
+    runtime: Runtime,
+    baselineTurns,
+    answerText: answer.text,
+    answerMarkdown: copiedMarkdown ?? answer.text,
+    logger,
+    allowMarkdownUpdate: !copiedMarkdown,
+  });
+  const finalSnapshot = await readSnapshot().catch(() => null);
+  const finalText = typeof finalSnapshot?.text === "string" ? finalSnapshot.text.trim() : "";
+  const markdown = answerMarkdown.trim();
+  if (finalText && finalText !== turnPrompt.trim() && finalText !== markdown) {
+    const delta = finalText.length - markdown.length;
+    // Local clipboard captures retain formatting unless the copied turn looks truncated.
+    const refresh =
+      context.mode === "remote"
+        ? delta >= 0
+        : !matcher?.isEcho(finalText) &&
+          (!copiedMarkdown
+            ? delta >= 0
+            : markdown.length > 0 && delta >= Math.max(12, Math.floor(markdown.length * 0.75)));
+    if (refresh) {
+      logger("Refreshed assistant response via final DOM snapshot");
+      answerText = finalText;
+      answerMarkdown = finalText;
+    }
+  }
+  ({ answerText, answerMarkdown } = await recoverPromptEcho({
+    answerText,
+    answerMarkdown,
+    matcher,
+    logger,
+    copied: Boolean(copiedMarkdown),
+    readSnapshot,
+  }));
+  if (context.mode === "local") {
+    const longerAnswer = await refreshShortAnswer(answerText, readSnapshot);
+    if (longerAnswer) {
+      logger("Refreshed short assistant response from latest DOM snapshot");
+      answerText = longerAnswer;
+      answerMarkdown = longerAnswer;
+    }
+  }
+  return {
+    label,
+    answerText,
+    answerMarkdown,
+    answerHtml: answer.html ?? "",
+    messageId: answer.meta.messageId ?? undefined,
+  };
+}
+
+async function refreshShortAnswer(
+  answerText: string,
+  readSnapshot: () => ReturnType<typeof readAssistantSnapshot>,
+) {
+  const minAnswerChars = 16;
+  const initial = answerText.trim();
+  if (!initial || initial.length >= minAnswerChars) return;
+  const deadline = Date.now() + 12_000;
+  let bestText = initial;
+  let stableCycles = 0;
+  while (Date.now() < deadline) {
+    const snapshot = await readSnapshot().catch(() => null);
+    throwIfAssistantUiError(snapshot);
+    const text = typeof snapshot?.text === "string" ? snapshot.text.trim() : "";
+    if (text.length > bestText.length) {
+      bestText = text;
+      stableCycles = 0;
+    } else {
+      stableCycles += 1;
+    }
+    if (stableCycles >= 3 && bestText.length >= minAnswerChars) break;
+    await delay(400);
+  }
+  return bestText.length > initial.length ? bestText : undefined;
+}
+
+async function captureConversationTurns(
+  context: TurnCaptureContext,
+  initial: BrowserSubmissionResult,
+  promptText: string,
+  followUps: string[],
+  submitFollowUp: (prompt: string) => Promise<BrowserSubmissionResult>,
+) {
+  const turns = [await captureAssistantTurn(context, initial, promptText, "Initial response")];
+  for (const [index, prompt] of followUps.entries()) {
+    context.logger(`[browser] Sending follow-up ${index + 1}/${followUps.length}`);
+    const submission = await submitFollowUp(prompt);
+    const turn = await captureAssistantTurn(context, submission, prompt, `Follow-up ${index + 1}`);
+    turns.push({ ...turn, prompt });
+  }
+  return turns;
+}
+
 export async function runBrowserMode(options: BrowserRunOptions): Promise<BrowserRunResult> {
   const cancellation = new BrowserCancellation(options.signal, options.log);
   try {
@@ -1080,9 +1320,6 @@ async function runBrowserModeInternal(
   const logger: BrowserLogger = options.log ?? ((_message: string) => {});
   if (logger.verbose === undefined) {
     logger.verbose = Boolean(config.debug);
-  }
-  if (logger.sessionLog === undefined && options.log?.sessionLog) {
-    logger.sessionLog = options.log.sessionLog;
   }
   const runtimeHintCb = options.runtimeHintCb;
   let lastTargetId: string | undefined;
@@ -1296,7 +1533,7 @@ async function runBrowserModeInternal(
     throw error;
   }
   const { chrome, reusedChrome } = acquiredChrome;
-  const chromeHost = (chrome as unknown as { host?: string }).host ?? "127.0.0.1";
+  const chromeHost = chrome.host ?? "127.0.0.1";
   let removeTerminationHooks: (() => void) | null = null;
   try {
     removeTerminationHooks = registerTerminationHooks(
@@ -1321,10 +1558,8 @@ async function runBrowserModeInternal(
   let isolatedTargetId: string | null = null;
   let ownsTarget = true;
   const startedAt = Date.now();
-  let answerMessageId: string | undefined;
   let runStatus: "attempted" | "complete" | "cancelled" = "attempted";
   let connectionClosedUnexpectedly = false;
-  let stopThinkingMonitor: (() => void) | null = null;
   let removeDialogHandler: (() => void) | null = null;
   let appliedCookies = 0;
   let preserveBrowserOnError = false;
@@ -1929,33 +2164,33 @@ async function runBrowserModeInternal(
       await raceWithDisconnect(ensurePromptReady(Runtime, config.inputTimeoutMs, logger));
     };
 
-    let baselineTurns: number | null = null;
-    let baselineAssistantText: string | null = null;
-    let deepResearchTargetKeys: string[] = [];
-    let deepResearchTargetBaselineCaptured = false;
-    await acquireProfileLockIfNeeded();
-    try {
-      const submission = await runSubmissionWithRecovery({
-        prompt: promptText,
-        attachments,
-        fallbackSubmission,
-        submit: (submissionPrompt, submissionAttachments) =>
-          raceWithDisconnect(submitOnce(submissionPrompt, submissionAttachments)),
-        reloadPromptComposer,
-        prepareFallbackSubmission: async () => {
-          await raceWithDisconnect(clearPromptComposer(Runtime, logger));
-          await raceWithDisconnect(ensurePromptReady(Runtime, config.inputTimeoutMs, logger));
-        },
-        logger,
-      });
-      baselineTurns = submission.baselineTurns;
-      baselineAssistantText = submission.baselineAssistantText;
-      deepResearchTargetKeys = submission.deepResearchTargetKeys ?? [];
-      deepResearchTargetBaselineCaptured = submission.deepResearchTargetBaselineCaptured ?? false;
-    } finally {
-      await releaseProfileLockIfHeld();
-    }
-    const imageArtifactMinTurnIndex = baselineTurns;
+    const clearComposer = async () => {
+      await raceWithDisconnect(clearPromptComposer(Runtime, logger));
+      await raceWithDisconnect(ensurePromptReady(Runtime, config.inputTimeoutMs, logger));
+    };
+    const submitTurn = async (prompt: string, initial = false) => {
+      await acquireProfileLockIfNeeded();
+      try {
+        if (!initial) await clearComposer();
+        return await runSubmissionWithRecovery({
+          prompt,
+          attachments: initial ? attachments : [],
+          fallbackSubmission: initial ? fallbackSubmission : undefined,
+          submit: (text, files) => raceWithDisconnect(submitOnce(text, files)),
+          reloadPromptComposer,
+          prepareFallbackSubmission: clearComposer,
+          logger,
+        });
+      } finally {
+        await releaseProfileLockIfHeld();
+      }
+    };
+    const submission = await submitTurn(promptText, true);
+    const {
+      baselineTurns,
+      deepResearchTargetKeys = [],
+      deepResearchTargetBaselineCaptured = false,
+    } = submission;
     if (deepResearch) {
       await raceWithDisconnect(
         waitForResearchPlanAutoConfirm(Runtime, logger, undefined, {
@@ -2023,289 +2258,25 @@ async function runBrowserModeInternal(
         researchPlan,
       };
     }
-    const expectedConversationId = () =>
-      lastUrl ? extractConversationIdFromUrl(lastUrl) : undefined;
-    const waitWithThinkingMonitor = async <T>(operation: () => Promise<T>): Promise<T> => {
-      stopThinkingMonitor?.();
-      stopThinkingMonitor = startThinkingStatusMonitor(Runtime, logger, {
-        intervalMs: options.heartbeatIntervalMs,
-      });
-      try {
-        return await operation();
-      } finally {
-        stopThinkingMonitor?.();
-        stopThinkingMonitor = null;
-      }
-    };
-    const recheckDelayMs = Math.max(0, config.assistantRecheckDelayMs ?? 0);
-    const recheckTimeoutMs = Math.max(0, config.assistantRecheckTimeoutMs ?? 0);
-    const attemptAssistantRecheck = createAttemptAssistantRecheck({
-      Runtime,
-      Page,
-      logger,
-      recheckDelayMs,
-      recheckTimeoutMs,
-      fallbackTimeoutMs: config.timeoutMs,
-      raceWithDisconnect,
-      waitResponse: (timeoutMs) =>
-        raceWithDisconnect(
-          waitForAssistantOrGeneratedImageResponse({
-            Runtime,
-            waitForText: () =>
-              waitForAssistantResponseWithReload(
-                Runtime,
-                Page,
-                timeoutMs,
-                logger,
-                baselineTurns ?? undefined,
-                expectedConversationId(),
-              ),
-            timeoutMs,
-            logger,
-            minTurnIndex: baselineTurns ?? undefined,
-            expectedConversationId: expectedConversationId(),
-            imageOutputRequested,
-          }),
-        ),
-      waitWithThinkingMonitor,
-      onRecheckDelayElapsed: async () => {
-        await updateConversationHint("assistant-recheck", 15_000).catch(() => false);
-        await captureRuntimeSnapshot().catch(() => undefined);
+    const turns = await captureConversationTurns(
+      {
+        client,
+        config,
+        logger,
+        options,
+        mode: "local",
+        raceWithDisconnect,
+        captureRuntimeSnapshot,
+        conversationUrl: () => lastUrl,
+        updateConversationHint,
+        emitRuntimeHint,
+        buildRuntimeDiagnostics,
       },
-      onSessionInvalid: emitRuntimeHint,
-      lastUrl: () => lastUrl,
-      buildRuntimeDiagnostics,
-      readConversationUrl,
-      validateChatGPTSession,
-    });
-    const imageOutputRequested = Boolean(
-      options.generateImagePath ||
-      options.outputPath ||
-      (options as { generateImage?: string }).generateImage,
+      submission,
+      promptText,
+      followUpPrompts,
+      submitTurn,
     );
-    const captureAssistantTurn = async (
-      turnPrompt: string,
-      label: string,
-    ): Promise<CapturedTurn> => {
-      let turnAnswer: AssistantAnswer;
-      try {
-        await updateConversationHint("assistant-wait", 15_000).catch(() => false);
-        turnAnswer = await waitWithThinkingMonitor(() =>
-          raceWithDisconnect(
-            waitForAssistantOrGeneratedImageResponse({
-              Runtime,
-              waitForText: () =>
-                waitForAssistantResponseWithReload(
-                  Runtime,
-                  Page,
-                  config.timeoutMs,
-                  logger,
-                  baselineTurns ?? undefined,
-                  expectedConversationId(),
-                ),
-              timeoutMs: config.timeoutMs,
-              logger,
-              minTurnIndex: baselineTurns ?? undefined,
-              expectedConversationId: expectedConversationId(),
-              imageOutputRequested,
-            }),
-          ),
-        );
-      } catch (error) {
-        if (isAssistantResponseTimeoutError(error)) {
-          const rechecked = await attemptAssistantRecheckOrRethrow(attemptAssistantRecheck);
-          if (rechecked) {
-            turnAnswer = rechecked;
-          } else {
-            await updateConversationHint("assistant-timeout", 15_000).catch(() => false);
-            await captureRuntimeSnapshot().catch(() => undefined);
-            const diagnostics = await captureBrowserDiagnostics(
-              Runtime,
-              logger,
-              "assistant-timeout",
-              {
-                Page,
-                sessionId: options.sessionId,
-              },
-            ).catch(() => undefined);
-            const runtime = buildRuntimeDiagnostics();
-            throw await createAssistantTimeoutError({
-              Runtime,
-              logger,
-              runtime,
-              diagnostics,
-              cause: error,
-            });
-          }
-        } else {
-          throw error;
-        }
-      }
-      // Ensure we store the final conversation URL even if the UI updated late.
-      await updateConversationHint("post-response", 15_000);
-      const baselineNormalized = baselineAssistantText
-        ? normalizeForComparison(baselineAssistantText)
-        : "";
-      if (baselineNormalized) {
-        const normalizedAnswer = normalizeForComparison(turnAnswer.text ?? "");
-        const baselinePrefix =
-          baselineNormalized.length >= 80
-            ? baselineNormalized.slice(0, Math.min(200, baselineNormalized.length))
-            : "";
-        const isBaseline =
-          normalizedAnswer === baselineNormalized ||
-          (baselinePrefix.length > 0 && normalizedAnswer.startsWith(baselinePrefix));
-        if (isBaseline) {
-          logger("Detected stale assistant response; waiting for new response...");
-          const refreshed = await waitForFreshAssistantResponse(Runtime, {
-            baselineTurns: baselineTurns ?? undefined,
-            expectedConversationId,
-            baselineNormalized,
-            timeoutMs: 15_000,
-          });
-          if (refreshed) {
-            turnAnswer = refreshed;
-          }
-        }
-      }
-      let turnAnswerText = turnAnswer.text;
-      const turnAnswerHtml = turnAnswer.html ?? "";
-      const copiedMarkdown = await raceWithDisconnect(
-        withRetries(
-          async () => {
-            const attempt = await captureAssistantMarkdown(Runtime, turnAnswer.meta, logger);
-            if (!attempt) {
-              throw new Error("copy-missing");
-            }
-            return attempt;
-          },
-          {
-            retries: 2,
-            delayMs: 350,
-            onRetry: (attempt, error) => {
-              if (options.verbose) {
-                logger(
-                  `[retry] Markdown capture attempt ${attempt + 1}: ${error instanceof Error ? error.message : error}`,
-                );
-              }
-            },
-          },
-        ),
-      ).catch(() => null);
-      let turnAnswerMarkdown = copiedMarkdown ?? turnAnswerText;
-
-      const promptEchoMatcher = buildPromptEchoMatcher(turnPrompt);
-      ({ answerText: turnAnswerText, answerMarkdown: turnAnswerMarkdown } =
-        await maybeRecoverLongAssistantResponse({
-          runtime: Runtime,
-          baselineTurns,
-          answerText: turnAnswerText,
-          answerMarkdown: turnAnswerMarkdown,
-          logger,
-          allowMarkdownUpdate: !copiedMarkdown,
-        }));
-
-      const finalSnapshot = await readAssistantSnapshot(
-        Runtime,
-        baselineTurns ?? undefined,
-        expectedConversationId(),
-      ).catch(() => null);
-      const finalText = typeof finalSnapshot?.text === "string" ? finalSnapshot.text.trim() : "";
-      if (finalText && finalText !== turnPrompt.trim()) {
-        const trimmedMarkdown = turnAnswerMarkdown.trim();
-        const finalIsEcho = promptEchoMatcher ? promptEchoMatcher.isEcho(finalText) : false;
-        const lengthDelta = finalText.length - trimmedMarkdown.length;
-        const missingCopy = !copiedMarkdown && lengthDelta >= 0;
-        const likelyTruncatedCopy =
-          copiedMarkdown &&
-          trimmedMarkdown.length > 0 &&
-          lengthDelta >= Math.max(12, Math.floor(trimmedMarkdown.length * 0.75));
-        if ((missingCopy || likelyTruncatedCopy) && !finalIsEcho && finalText !== trimmedMarkdown) {
-          logger("Refreshed assistant response via final DOM snapshot");
-          turnAnswerText = finalText;
-          turnAnswerMarkdown = finalText;
-        }
-      }
-
-      ({ answerText: turnAnswerText, answerMarkdown: turnAnswerMarkdown } = await recoverPromptEcho(
-        {
-          answerText: turnAnswerText,
-          answerMarkdown: turnAnswerMarkdown,
-          matcher: promptEchoMatcher,
-          logger,
-          copied: Boolean(copiedMarkdown),
-          readSnapshot: () =>
-            readAssistantSnapshot(Runtime, baselineTurns ?? undefined, expectedConversationId()),
-        },
-      ));
-      const minAnswerChars = 16;
-      if (turnAnswerText.trim().length > 0 && turnAnswerText.trim().length < minAnswerChars) {
-        const deadline = Date.now() + 12_000;
-        let bestText = turnAnswerText.trim();
-        let stableCycles = 0;
-        while (Date.now() < deadline) {
-          const snapshot = await readAssistantSnapshot(
-            Runtime,
-            baselineTurns ?? undefined,
-            expectedConversationId(),
-          ).catch(() => null);
-          throwIfAssistantUiError(snapshot);
-          const text = typeof snapshot?.text === "string" ? snapshot.text.trim() : "";
-          if (text && text.length > bestText.length) {
-            bestText = text;
-            stableCycles = 0;
-          } else {
-            stableCycles += 1;
-          }
-          if (stableCycles >= 3 && bestText.length >= minAnswerChars) {
-            break;
-          }
-          await delay(400);
-        }
-        if (bestText.length > turnAnswerText.trim().length) {
-          logger("Refreshed short assistant response from latest DOM snapshot");
-          turnAnswerText = bestText;
-          turnAnswerMarkdown = bestText;
-        }
-      }
-      answerMessageId = turnAnswer.meta.messageId ?? undefined;
-      return {
-        label,
-        answerText: turnAnswerText,
-        answerMarkdown: turnAnswerMarkdown,
-        answerHtml: turnAnswerHtml,
-      };
-    };
-
-    const turns = [await captureAssistantTurn(promptText, "Initial response")];
-
-    for (let index = 0; index < followUpPrompts.length; index += 1) {
-      const followUpPrompt = followUpPrompts[index];
-      logger(`[browser] Sending follow-up ${index + 1}/${followUpPrompts.length}`);
-      await acquireProfileLockIfNeeded();
-      try {
-        await raceWithDisconnect(clearPromptComposer(Runtime, logger));
-        await raceWithDisconnect(ensurePromptReady(Runtime, config.inputTimeoutMs, logger));
-        const submission = await runSubmissionWithRecovery({
-          prompt: followUpPrompt,
-          attachments: [],
-          submit: (submissionPrompt, submissionAttachments) =>
-            raceWithDisconnect(submitOnce(submissionPrompt, submissionAttachments)),
-          reloadPromptComposer,
-          prepareFallbackSubmission: async () => {
-            await raceWithDisconnect(clearPromptComposer(Runtime, logger));
-            await raceWithDisconnect(ensurePromptReady(Runtime, config.inputTimeoutMs, logger));
-          },
-          logger,
-        });
-        baselineTurns = submission.baselineTurns;
-        baselineAssistantText = submission.baselineAssistantText;
-      } finally {
-        await releaseProfileLockIfHeld();
-      }
-      const turn = await captureAssistantTurn(followUpPrompt, `Follow-up ${index + 1}`);
-      turns.push({ ...turn, prompt: followUpPrompt });
-    }
     if (connectionClosedUnexpectedly) {
       // Bail out on mid-run disconnects so the session stays reattachable.
       throw new Error("Chrome disconnected before completion");
@@ -2329,8 +2300,8 @@ async function runBrowserModeInternal(
       client,
       options,
       turns,
-      imageArtifactMinTurnIndex,
-      answerMessageId,
+      imageArtifactMinTurnIndex: baselineTurns,
+      answerMessageId: turns.at(-1)?.messageId,
       canSaveBrowserDownloadsLocally: true,
       buildRuntimeDiagnostics,
     });
@@ -2373,7 +2344,7 @@ async function runBrowserModeInternal(
     }
     const normalizedError = error instanceof Error ? error : new Error(String(error));
     const socketClosed = connectionClosedUnexpectedly || isWebSocketClosureError(normalizedError);
-    connectionClosedUnexpectedly = connectionClosedUnexpectedly || socketClosed;
+    connectionClosedUnexpectedly = socketClosed;
     const preservedErrorKind = classifyPreservedBrowserError(normalizedError, config.headless);
     if (preservedErrorKind === "cloudflare-challenge") {
       if (usingCopiedProfile) {
@@ -2489,7 +2460,6 @@ async function runBrowserModeInternal(
     );
   } finally {
     await withoutBrowserCancellation(async () => {
-      stopThinkingMonitor?.();
       await conversationUrlMonitor?.stop();
       try {
         if (!connectionClosedUnexpectedly) {
@@ -2789,9 +2759,9 @@ async function maybeRecoverLongAssistantResponse({
     if (laterText.length > bestLength) {
       bestLength = laterText.length;
       bestText = laterText;
-      await delay(800); // More content appeared, keep waiting
+      await delay(800);
     } else {
-      break; // Stable, stop polling
+      break;
     }
   }
   if (bestLength > capturedLength) {
@@ -2940,10 +2910,8 @@ async function runRemoteBrowserMode(
     void conversationUrlMonitor?.schedule("post-submit", config.timeoutMs ?? 120_000);
   };
   const startedAt = Date.now();
-  let answerMessageId: string | undefined;
   let connectionClosedUnexpectedly = false;
   let runStatus: "attempted" | "complete" | "cancelled" = "attempted";
-  let stopThinkingMonitor: (() => void) | null = null;
   let removeDialogHandler: (() => void) | null = null;
   let connection: Awaited<ReturnType<typeof connectToRemoteChrome>> | null = null;
   const browserWSEndpoint = config.remoteChromeBrowserWSEndpoint ?? undefined;
@@ -3292,27 +3260,28 @@ async function runRemoteBrowserMode(
       await ensurePromptReady(Runtime, config.inputTimeoutMs, logger);
     };
 
-    let baselineTurns: number | null = null;
-    let baselineAssistantText: string | null = null;
-    let deepResearchTargetKeys: string[] = [];
-    let deepResearchTargetBaselineCaptured = false;
-    const submission = await runSubmissionWithRecovery({
-      prompt: promptText,
-      attachments,
-      fallbackSubmission: options.fallbackSubmission,
-      submit: submitOnce,
-      reloadPromptComposer,
-      prepareFallbackSubmission: async () => {
-        await clearPromptComposer(Runtime, logger);
-        await ensurePromptReady(Runtime, config.inputTimeoutMs, logger);
-      },
-      logger,
-    });
-    baselineTurns = submission.baselineTurns;
-    baselineAssistantText = submission.baselineAssistantText;
-    deepResearchTargetKeys = submission.deepResearchTargetKeys ?? [];
-    deepResearchTargetBaselineCaptured = submission.deepResearchTargetBaselineCaptured ?? false;
-    const imageArtifactMinTurnIndex = baselineTurns;
+    const clearComposer = async () => {
+      await clearPromptComposer(Runtime, logger);
+      await ensurePromptReady(Runtime, config.inputTimeoutMs, logger);
+    };
+    const submitTurn = async (prompt: string, initial = false) => {
+      if (!initial) await clearComposer();
+      return runSubmissionWithRecovery({
+        prompt,
+        attachments: initial ? attachments : [],
+        fallbackSubmission: initial ? options.fallbackSubmission : undefined,
+        submit: submitOnce,
+        reloadPromptComposer,
+        prepareFallbackSubmission: clearComposer,
+        logger,
+      });
+    };
+    const submission = await submitTurn(promptText, true);
+    const {
+      baselineTurns,
+      deepResearchTargetKeys = [],
+      deepResearchTargetBaselineCaptured = false,
+    } = submission;
     if (deepResearch) {
       await waitForResearchPlanAutoConfirm(Runtime, logger, undefined, {
         Page,
@@ -3374,244 +3343,26 @@ async function runRemoteBrowserMode(
         researchPlan,
       };
     }
-    const expectedConversationId = () =>
-      lastUrl ? extractConversationIdFromUrl(lastUrl) : undefined;
-    const waitWithThinkingMonitor = async <T>(operation: () => Promise<T>): Promise<T> => {
-      stopThinkingMonitor?.();
-      stopThinkingMonitor = startThinkingStatusMonitor(Runtime, logger, {
-        intervalMs: options.heartbeatIntervalMs,
-      });
-      try {
-        return await operation();
-      } finally {
-        stopThinkingMonitor?.();
-        stopThinkingMonitor = null;
-      }
-    };
-    const recheckDelayMs = Math.max(0, config.assistantRecheckDelayMs ?? 0);
-    const recheckTimeoutMs = Math.max(0, config.assistantRecheckTimeoutMs ?? 0);
-    const attemptAssistantRecheck = createAttemptAssistantRecheck({
-      Runtime,
-      Page,
-      logger,
-      recheckDelayMs,
-      recheckTimeoutMs,
-      fallbackTimeoutMs: config.timeoutMs,
-      raceWithDisconnect: <T>(operation: Promise<T>) => operation,
-      waitResponse: (timeoutMs) =>
-        waitForAssistantOrGeneratedImageResponse({
-          Runtime,
-          waitForText: () =>
-            waitForAssistantResponseWithReload(
-              Runtime,
-              Page,
-              timeoutMs,
-              logger,
-              baselineTurns ?? undefined,
-              expectedConversationId(),
-            ),
-          timeoutMs,
-          logger,
-          minTurnIndex: baselineTurns ?? undefined,
-          expectedConversationId: expectedConversationId(),
-          imageOutputRequested,
-        }),
-      waitWithThinkingMonitor,
-      onSessionInvalid: emitRuntimeHint,
-      onRecheckReady: emitRuntimeHint,
-      onConversationUrlResolved: (url) => {
-        lastUrl = url;
-      },
-      lastUrl: () => lastUrl,
-      buildRuntimeDiagnostics,
-      readConversationUrl,
-      validateChatGPTSession,
-    });
-    const imageOutputRequested = Boolean(
-      options.generateImagePath ||
-      options.outputPath ||
-      (options as { generateImage?: string }).generateImage,
-    );
-    const captureAssistantTurn = async (
-      turnPrompt: string,
-      label: string,
-    ): Promise<CapturedTurn> => {
-      let turnAnswer: AssistantAnswer;
-      try {
-        await activeConversationUrlMonitor.update("assistant-wait", 15_000).catch(() => false);
-        turnAnswer = await waitWithThinkingMonitor(() =>
-          waitForAssistantOrGeneratedImageResponse({
-            Runtime,
-            waitForText: () =>
-              waitForAssistantResponseWithReload(
-                Runtime,
-                Page,
-                config.timeoutMs,
-                logger,
-                baselineTurns ?? undefined,
-                expectedConversationId(),
-              ),
-            timeoutMs: config.timeoutMs,
-            logger,
-            minTurnIndex: baselineTurns ?? undefined,
-            expectedConversationId: expectedConversationId(),
-            imageOutputRequested,
-          }),
-        );
-      } catch (error) {
-        if (isAssistantResponseTimeoutError(error)) {
-          const rechecked = await attemptAssistantRecheckOrRethrow(attemptAssistantRecheck);
-          if (rechecked) {
-            turnAnswer = rechecked;
-          } else {
-            await activeConversationUrlMonitor
-              .update("assistant-timeout", 15_000)
-              .catch(() => false);
-            const diagnostics = await captureBrowserDiagnostics(
-              Runtime,
-              logger,
-              "assistant-timeout",
-              {
-                Page,
-                sessionId: options.sessionId,
-              },
-            ).catch(() => undefined);
-            const runtime = buildRuntimeDiagnostics();
-            throw await createAssistantTimeoutError({
-              Runtime,
-              logger,
-              runtime,
-              diagnostics,
-              cause: error,
-            });
-          }
-        } else {
-          throw error;
-        }
-      }
-      await activeConversationUrlMonitor.update("post-response", 15_000).catch(() => false);
-      const baselineNormalized = baselineAssistantText
-        ? normalizeForComparison(baselineAssistantText)
-        : "";
-      if (baselineNormalized) {
-        const normalizedAnswer = normalizeForComparison(turnAnswer.text ?? "");
-        const baselinePrefix =
-          baselineNormalized.length >= 80
-            ? baselineNormalized.slice(0, Math.min(200, baselineNormalized.length))
-            : "";
-        const isBaseline =
-          normalizedAnswer === baselineNormalized ||
-          (baselinePrefix.length > 0 && normalizedAnswer.startsWith(baselinePrefix));
-        if (isBaseline) {
-          logger("Detected stale assistant response; waiting for new response...");
-          const refreshed = await waitForFreshAssistantResponse(Runtime, {
-            baselineTurns: baselineTurns ?? undefined,
-            expectedConversationId,
-            baselineNormalized,
-            timeoutMs: 15_000,
-          });
-          if (refreshed) {
-            turnAnswer = refreshed;
-          }
-        }
-      }
-      let turnAnswerText = turnAnswer.text;
-      const turnAnswerHtml = turnAnswer.html ?? "";
-
-      const copiedMarkdown = await withRetries(
-        async () => {
-          const attempt = await captureAssistantMarkdown(Runtime, turnAnswer.meta, logger);
-          if (!attempt) {
-            throw new Error("copy-missing");
-          }
-          return attempt;
-        },
-        {
-          retries: 2,
-          delayMs: 350,
-          onRetry: (attempt, error) => {
-            if (options.verbose) {
-              logger(
-                `[retry] Markdown capture attempt ${attempt + 1}: ${error instanceof Error ? error.message : error}`,
-              );
-            }
-          },
-        },
-      ).catch(() => null);
-
-      let turnAnswerMarkdown = copiedMarkdown ?? turnAnswerText;
-      ({ answerText: turnAnswerText, answerMarkdown: turnAnswerMarkdown } =
-        await maybeRecoverLongAssistantResponse({
-          runtime: Runtime,
-          baselineTurns,
-          answerText: turnAnswerText,
-          answerMarkdown: turnAnswerMarkdown,
-          logger,
-          allowMarkdownUpdate: !copiedMarkdown,
-        }));
-
-      const finalSnapshot = await readAssistantSnapshot(
-        Runtime,
-        baselineTurns ?? undefined,
-        expectedConversationId(),
-      ).catch(() => null);
-      const finalText = typeof finalSnapshot?.text === "string" ? finalSnapshot.text.trim() : "";
-      if (
-        finalText &&
-        finalText !== turnAnswerMarkdown.trim() &&
-        finalText !== turnPrompt.trim() &&
-        finalText.length >= turnAnswerMarkdown.trim().length
-      ) {
-        logger("Refreshed assistant response via final DOM snapshot");
-        turnAnswerText = finalText;
-        turnAnswerMarkdown = finalText;
-      }
-
-      const promptEchoMatcher = buildPromptEchoMatcher(turnPrompt);
-      ({ answerText: turnAnswerText, answerMarkdown: turnAnswerMarkdown } = await recoverPromptEcho(
-        {
-          answerText: turnAnswerText,
-          answerMarkdown: turnAnswerMarkdown,
-          matcher: promptEchoMatcher,
-          logger,
-          copied: Boolean(copiedMarkdown),
-          readSnapshot: () =>
-            readAssistantSnapshot(Runtime, baselineTurns ?? undefined, expectedConversationId()),
-        },
-      ));
-      answerMessageId = turnAnswer.meta.messageId ?? undefined;
-      return {
-        label,
-        answerText: turnAnswerText,
-        answerMarkdown: turnAnswerMarkdown,
-        answerHtml: turnAnswerHtml,
-      };
-    };
-
-    const followUpPrompts = normalizeBrowserFollowUpPrompts(options.followUpPrompts);
-    const turns = [await captureAssistantTurn(promptText, "Initial response")];
-
-    for (let index = 0; index < followUpPrompts.length; index += 1) {
-      const followUpPrompt = followUpPrompts[index];
-      logger(`[browser] Sending follow-up ${index + 1}/${followUpPrompts.length}`);
-      await clearPromptComposer(Runtime, logger);
-      await ensurePromptReady(Runtime, config.inputTimeoutMs, logger);
-      const submission = await runSubmissionWithRecovery({
-        prompt: followUpPrompt,
-        attachments: [],
-        submit: submitOnce,
-        reloadPromptComposer,
-        prepareFallbackSubmission: async () => {
-          await clearPromptComposer(Runtime, logger);
-          await ensurePromptReady(Runtime, config.inputTimeoutMs, logger);
-        },
+    const turns = await captureConversationTurns(
+      {
+        client,
+        config,
         logger,
-      });
-      baselineTurns = submission.baselineTurns;
-      baselineAssistantText = submission.baselineAssistantText;
-      const turn = await captureAssistantTurn(followUpPrompt, `Follow-up ${index + 1}`);
-      turns.push({ ...turn, prompt: followUpPrompt });
-    }
+        options,
+        mode: "remote",
+        setConversationUrl: (url) => {
+          lastUrl = url;
+        },
+        conversationUrl: () => lastUrl,
+        updateConversationHint: activeConversationUrlMonitor.update,
+        emitRuntimeHint,
+        buildRuntimeDiagnostics,
+      },
+      submission,
+      promptText,
+      normalizeBrowserFollowUpPrompts(options.followUpPrompts),
+      submitTurn,
+    );
     const {
       answerText,
       answerMarkdown,
@@ -3631,8 +3382,8 @@ async function runRemoteBrowserMode(
       client,
       options,
       turns,
-      imageArtifactMinTurnIndex,
-      answerMessageId,
+      imageArtifactMinTurnIndex: baselineTurns,
+      answerMessageId: turns.at(-1)?.messageId,
       canSaveBrowserDownloadsLocally: isLocalChromeHost(host),
       buildRuntimeDiagnostics,
     });
@@ -3679,7 +3430,7 @@ async function runRemoteBrowserMode(
     }
     const normalizedError = error instanceof Error ? error : new Error(String(error));
     const socketClosed = connectionClosedUnexpectedly || isWebSocketClosureError(normalizedError);
-    connectionClosedUnexpectedly = connectionClosedUnexpectedly || socketClosed;
+    connectionClosedUnexpectedly = socketClosed;
 
     if (!socketClosed) {
       // The run's tab is kept after a failed run, so the user can finish the check there.
@@ -3723,7 +3474,6 @@ async function runRemoteBrowserMode(
     });
   } finally {
     await withoutBrowserCancellation(async () => {
-      stopThinkingMonitor?.();
       await conversationUrlMonitor?.stop();
       removeDialogHandler?.();
       const keepRemoteBrowser = Boolean(config.keepBrowser);
@@ -3923,14 +3673,6 @@ interface SessionValidationResult {
   reason?: string;
 }
 
-/**
- * Validates that the ChatGPT session is still active by checking for login CTAs
- * and textarea availability. Sessions can expire during long delays (e.g., recheck).
- *
- * @param Runtime - Chrome Runtime client
- * @param logger - Browser logger for diagnostics
- * @returns SessionValidationResult indicating if session is valid and reason if not
- */
 async function validateChatGPTSession(
   Runtime: ChromeClient["Runtime"],
   logger: BrowserLogger,
@@ -3944,11 +3686,9 @@ async function validateChatGPTSession(
 
     const result = outcome.result?.value as
       | {
-          valid: boolean;
           hasLoginCta: boolean;
           hasTextarea: boolean;
           onAuthPage: boolean;
-          pageUrl: string | null;
         }
       | undefined;
 
