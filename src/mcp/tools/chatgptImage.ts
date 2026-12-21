@@ -5,6 +5,7 @@ import { z } from "zod";
 import { getOracleHomeDir } from "../../oracleHome.js";
 import {
   browserThinkingTimeInputSchema,
+  toolError,
   browserThinkingTimeRawSchema,
   type ConsultInput,
 } from "../types.js";
@@ -68,9 +69,6 @@ const chatGptImageInputShape = {
 } satisfies z.ZodRawShape;
 
 const chatGptImageOutputShape = {
-  // Mirror the consult output contract so structuredContent stays consistent
-  // (images/artifacts/resolved are typed by the shared consult shapes), plus the
-  // image-specific echo of the requested path.
   ...consultOutputShape,
   requestedOutputPath: z.string(),
 } satisfies z.ZodRawShape;
@@ -85,32 +83,29 @@ const chatGptImageInputSchema = z
 export type ChatGptImageInput = z.infer<typeof chatGptImageInputSchema>;
 
 function resolveDefaultImageOutputPath(): string {
-  // Include a random token so concurrent agent calls in the same millisecond do
-  // not resolve to the same default path and overwrite each other.
   const unique = `${Date.now().toString(36)}-${randomUUID().slice(0, 8)}`;
   return path.join(getOracleHomeDir(), "generated", `chatgpt-image-${unique}.png`);
 }
 
 function appendAspectRatio(prompt: string, aspectRatio?: string): string {
   const requestedAspectRatio = aspectRatio?.trim();
+  const text = prompt.trim();
   if (!requestedAspectRatio) {
-    return prompt.trim();
+    return text;
   }
-  return `${prompt.trim()}\n\nCreate the image with aspect ratio ${requestedAspectRatio}.`;
+  return `${text}\n\nCreate the image with aspect ratio ${requestedAspectRatio}.`;
 }
 
 export function buildChatGptImageConsultInput(input: ChatGptImageInput): ConsultInput {
   const files = input.files ?? [];
   const outputPath = input.outputPath?.trim() || resolveDefaultImageOutputPath();
-  const browserAttachments =
-    input.browserAttachments ?? (files.length > 0 ? ("always" as const) : undefined);
   return {
     prompt: appendAspectRatio(input.prompt, input.aspectRatio),
     files,
     model: input.model,
     engine: "browser",
     browserModelLabel: input.browserModelLabel,
-    browserAttachments,
+    browserAttachments: input.browserAttachments ?? (files.length ? "always" : undefined),
     browserThinkingTime: input.browserThinkingTime,
     browserModelStrategy: input.browserModelStrategy,
     browserArchive: input.browserArchive,
@@ -132,15 +127,11 @@ export function registerChatGptImageTool(server: McpServer): void {
       outputSchema: z.object(chatGptImageOutputShape),
     },
     async (input: unknown, context): Promise<CallToolResult> => {
-      const textContent = (text: string) => [{ type: "text" as const, text }];
       let parsed;
       try {
         parsed = chatGptImageInputSchema.parse(input);
       } catch (error) {
-        return {
-          isError: true,
-          content: textContent(error instanceof Error ? error.message : String(error)),
-        };
+        return toolError(error);
       }
       const consultInput = buildChatGptImageConsultInput(parsed);
       const result = await runConsultTool(consultInput, { log: context.mcpReq.log });

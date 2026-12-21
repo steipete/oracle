@@ -4,15 +4,13 @@ import type { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import type { SessionMetadata } from "../../sessionStore.js";
 import { sessionStore } from "../../sessionStore.js";
-import { waitInputSchema } from "../types.js";
+import { textContent } from "../types.js";
 import {
   consultArtifactSummaryShape,
   consultImageSummaryShape,
   consultModelSummaryShape,
   readSessionLogTail,
-  summarizeArtifactsForConsult,
-  summarizeImageArtifactsForConsult,
-  summarizeModelRunsForConsult,
+  summarizeSession,
 } from "./consult.js";
 
 const TERMINAL_SESSION_STATUSES = new Set(["completed", "partial", "error", "cancelled"]);
@@ -29,6 +27,8 @@ const waitInputShape = {
       "How long to wait for a terminal session state. Omit to wait indefinitely; 0 returns an immediate snapshot. A wait timeout never cancels the Oracle session.",
     ),
 } satisfies z.ZodRawShape;
+
+const waitInputSchema = z.strictObject(waitInputShape);
 
 const waitOutputShape = {
   sessionId: z.string(),
@@ -60,8 +60,8 @@ export interface WaitForSessionResult {
   timedOut: boolean;
 }
 
-function abortReason(signal: AbortSignal): Error {
-  return signal.reason instanceof Error
+function abortReason(signal?: AbortSignal): Error {
+  return signal?.reason instanceof Error
     ? signal.reason
     : new DOMException("Oracle session wait was cancelled.", "AbortError");
 }
@@ -72,7 +72,7 @@ function throwIfAborted(signal?: AbortSignal): void {
   }
 }
 
-export function isTerminalSessionStatus(status: string): boolean {
+function isTerminalSessionStatus(status: string): boolean {
   return TERMINAL_SESSION_STATUSES.has(status);
 }
 
@@ -90,15 +90,16 @@ export function createSessionChangeSource(directory: string): SessionChangeSourc
     pendingWake = undefined;
     wake();
   };
-  const onError = (): void => {
-    const failedWatcher = watcher;
+  const close = (): void => {
+    watcher?.off("change", onWake);
+    watcher?.off("error", onError);
+    watcher?.close();
     watcher = undefined;
-    failedWatcher?.off("change", onWake);
-    failedWatcher?.off("error", onError);
-    failedWatcher?.close();
+  };
+  const onError = (): void => {
+    close();
     onWake();
   };
-
   try {
     // Windows short-path aliases can trigger a native libuv prefix assertion.
     watcher = watch(realpathSync.native(directory));
@@ -124,7 +125,7 @@ export function createSessionChangeSource(directory: string): SessionChangeSourc
           else resolve();
         };
         const wake = (): void => finish();
-        const onAbort = (): void => finish(abortReason(signal!));
+        const onAbort = (): void => finish(abortReason(signal));
         const timer = setTimeout(wake, delayMs);
         pendingWake = wake;
         signal?.addEventListener("abort", onAbort, { once: true });
@@ -138,12 +139,7 @@ export function createSessionChangeSource(directory: string): SessionChangeSourc
         }
       });
     },
-    close() {
-      watcher?.off("change", onWake);
-      watcher?.off("error", onError);
-      watcher?.close();
-      watcher = undefined;
-    },
+    close,
   };
 }
 
@@ -207,10 +203,10 @@ export async function runWaitTool(input: unknown, extra?: { signal?: AbortSignal
   const { id, timeoutMs } = waitInputSchema.parse(input);
   const result = await waitForSessionTerminal({ id, timeoutMs, signal: extra?.signal });
   const { metadata } = result;
-  const logTail = (await readSessionLogTail(metadata.id, 4_000)) ?? "";
+  const logTail = await readSessionLogTail(metadata.id);
   const summary = `Session ${metadata.id} (${metadata.status}; wait=${result.waitStatus})`;
   return {
-    content: [{ type: "text" as const, text: [summary, logTail || "(log empty)"].join("\n") }],
+    content: textContent([summary, logTail || "(log empty)"].join("\n")),
     structuredContent: {
       sessionId: metadata.id,
       status: metadata.status,
@@ -218,9 +214,7 @@ export async function runWaitTool(input: unknown, extra?: { signal?: AbortSignal
       timedOut: result.timedOut,
       cancelled: metadata.status === "cancelled",
       output: logTail,
-      models: summarizeModelRunsForConsult(metadata.models),
-      artifacts: summarizeArtifactsForConsult(metadata.artifacts),
-      images: summarizeImageArtifactsForConsult(metadata.artifacts),
+      ...summarizeSession(metadata),
     },
   };
 }
