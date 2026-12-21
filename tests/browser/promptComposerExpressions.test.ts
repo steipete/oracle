@@ -79,35 +79,23 @@ describe("prompt composer attachment expressions", () => {
     },
   );
 
-  test("attachment ready check does not match prompt text", () => {
-    const expression = buildAttachmentReadyExpressionForTest(["oracle-attach-verify.txt"]);
-    expect(expression).not.toContain("document.querySelector('[data-testid*=\"composer\"]') ||");
-    expect(expression).toContain("attachmentRoots");
-    expect(expression).toContain('input[type="file"]');
-    expect(expression).toContain('[aria-label*="Remove file"]');
-    // Composer-internal nodes (the editable prompt itself) must not be treated as chips,
-    // otherwise prompt text containing the filename would falsely satisfy the check.
-    expect(expression).toContain("closest('textarea,[contenteditable=\"true\"]')");
-    expect(expression).not.toContain("a,div,span");
-    expect(expression).not.toContain(
-      'document.querySelectorAll(\'[data-testid*="chip"],[data-testid*="attachment"],a,div,span\')',
+  test("ignores chips in the editor and files belonging to another form", () => {
+    const name = "paper.md";
+    const editor = new FakeElement("div", { id: "prompt-textarea", contenteditable: "true" }, [
+      new FakeElement("span", { "data-testid": "chip" }, [], name),
+    ]);
+    const composer = new FakeElement("form", { "data-testid": "composer" }, [editor]);
+    const document = new FakeDocument([
+      new FakeElement("form", {}, [new FakeInputElement([{ name }])]),
+      composer,
+    ]);
+    expect(evaluateAttachmentReadyExpression([name], document)).toBe(false);
+    composer.append(
+      new FakeElement("div", { "data-testid": "attachment" }, [
+        new FakeElement("span", {}, [new FakeElement("span", {}, [], name)]),
+      ]),
     );
-  });
-
-  test("attachment ready check tolerates ChatGPT chip DOM that omits filename in attributes", () => {
-    const expression = buildAttachmentReadyExpressionForTest(["paper1_plan_v3.md"]);
-    // Walks into ancestor and descendant text so filenames buried in nested spans are still found.
-    expect(expression).toContain("collectLabelHaystack");
-    expect(expression).toContain("parentElement");
-    expect(expression).toContain("__oracleAttachmentEvidence");
-    expect(expression).not.toContain("countReady");
-  });
-
-  test("attachment ready check stays scoped to the active composer", () => {
-    const expression = buildAttachmentReadyExpressionForTest(["paper1_plan_v3.md"]);
-
-    expect(expression).toContain("const attachmentRoots = Array.from(new Set([composer]))");
-    expect(expression).not.toContain("new Set([composer, document])");
+    expect(evaluateAttachmentReadyExpression([name], document)).toBe(true);
   });
 
   test("attachment ready check ignores a composer-plus button before the real form", () => {

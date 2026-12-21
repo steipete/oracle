@@ -13,7 +13,8 @@ import {
 import { buildConversationTurnListExpression } from "../conversationTurns.js";
 import { delay } from "../utils.js";
 import { isDeepResearchIncompleteText } from "../deepResearchResult.js";
-import { buildClickDispatcher } from "./domEvents.js";
+import type { AssistantAnswerSnapshot } from "../assistantResponseRuntime.js";
+import { buildClickDispatcher, clickTrustedPoint } from "./domEvents.js";
 import {
   captureAssistantMarkdown,
   readAssistantSnapshot,
@@ -28,10 +29,6 @@ type ActivateOutcome =
   | { status: "dropdown-item-missing"; available?: string[] }
   | { status: "pill-not-confirmed"; clickPoint?: { x?: number; y?: number } };
 
-/**
- * Activates Deep Research mode through ChatGPT's composer tools menu and
- * verifies the selected tool pill before prompt submission.
- */
 export async function activateDeepResearch(
   Runtime: ChromeClient["Runtime"],
   Input: ChromeClient["Input"],
@@ -88,29 +85,6 @@ export async function activateDeepResearch(
   }
 }
 
-async function clickTrustedPoint(
-  Runtime: ChromeClient["Runtime"],
-  Input: ChromeClient["Input"],
-  x: number,
-  y: number,
-): Promise<void> {
-  if (Input && typeof Input.dispatchMouseEvent === "function") {
-    await Input.dispatchMouseEvent({ type: "mouseMoved", x, y });
-    await Input.dispatchMouseEvent({ type: "mousePressed", x, y, button: "left", clickCount: 1 });
-    await Input.dispatchMouseEvent({ type: "mouseReleased", x, y, button: "left", clickCount: 1 });
-    return;
-  }
-  await Runtime.evaluate({
-    expression: `(() => {
-      const el = document.elementFromPoint(${JSON.stringify(x)}, ${JSON.stringify(y)});
-      if (!(el instanceof HTMLElement)) return false;
-      el.click();
-      return true;
-    })()`,
-    returnByValue: true,
-  });
-}
-
 async function waitForDeepResearchPill(
   Runtime: ChromeClient["Runtime"],
   timeoutMs = 5000,
@@ -123,10 +97,6 @@ async function waitForDeepResearchPill(
   return Boolean(result?.value);
 }
 
-/**
- * After prompt submission, waits for the research plan to appear and
- * auto-confirm (~60s countdown + 10s safety margin).
- */
 export async function waitForResearchPlanAutoConfirm(
   Runtime: ChromeClient["Runtime"],
   logger: BrowserLogger,
@@ -171,7 +141,7 @@ export async function waitForResearchPlanAutoConfirm(
           minTurnIndex,
         ).catch(() => null)
       : null;
-    return inPageRead?.read ?? targetRead;
+    return inPageRead ?? targetRead;
   };
 
   const capturePlan = async (
@@ -215,7 +185,6 @@ export async function waitForResearchPlanAutoConfirm(
     return capturedPlan;
   };
 
-  // Phase A: Detect research plan appearance (up to 60s)
   const planDeadline = Date.now() + 60_000;
   let planDetected = false;
 
@@ -263,8 +232,7 @@ export async function waitForResearchPlanAutoConfirm(
     return capturedPlan;
   }
 
-  // Phase B: Wait for the OOPIF's real execution state instead of sleeping for
-  // the full countdown. The main page cannot see this sandboxed iframe's text.
+  // Track execution inside the sandboxed frame instead of sleeping through the countdown.
   const confirmStart = Date.now();
   while (Date.now() - confirmStart < autoConfirmWaitMs) {
     const frameStatus = await readPlanStatus();
@@ -299,10 +267,6 @@ export async function waitForResearchPlanAutoConfirm(
   return capturedPlan;
 }
 
-/**
- * Polls for Deep Research completion over 5-30+ minutes.
- * Returns the full response text, optional HTML, and turn metadata.
- */
 export async function waitForDeepResearchCompletion(
   Runtime: ChromeClient["Runtime"],
   logger: BrowserLogger,
@@ -315,11 +279,7 @@ export async function waitForDeepResearchCompletion(
     requireScopedTargetOwner?: boolean;
     targetBaselineCaptured?: boolean;
   },
-): Promise<{
-  text: string;
-  html?: string;
-  meta: { turnId?: string | null; messageId?: string | null };
-}> {
+): Promise<AssistantAnswerSnapshot> {
   const start = Date.now();
   let lastLogTime = start;
   let lastTextLength = 0;
@@ -362,14 +322,7 @@ export async function waitForDeepResearchCompletion(
         { stage: "chatgpt-account-blocked", code: "chatgpt-account-blocked" },
       );
     }
-    // ChatGPT renders the Deep Research report inside an out-of-process,
-    // sandboxed iframe (connector_openai_deep_research.*.oaiusercontent.com),
-    // doubly nested and same-origin. That OOPIF does NOT appear in the main
-    // page's frame tree, so the in-page isolated-world path
-    // (readDeepResearchFrameResult) can never see it. The target-attach path
-    // (readDeepResearchTargetResult) attaches to the iframe's own CDP target and
-    // walks its nested frames, so it CAN read the report. Prefer the target path
-    // and fall back to the in-page frame path for legacy/inline rendering.
+    // Out-of-process reports are absent from the page frame tree.
     const rawTargetResult = client
       ? ((
           await readDeepResearchTargetResult(
@@ -386,10 +339,8 @@ export async function waitForDeepResearchCompletion(
         )?.read ?? null)
       : null;
     const targetResult = filterIncompleteDeepResearchRead(rawTargetResult);
-    // A completed target read is authoritative. If the target read is missing or
-    // only in-progress, still try the in-page frame path so an incomplete target
-    // read does not suppress a completed report there (legacy/inline rendering).
-    const inPageScan =
+    // An unfinished target can coexist with a completed inline report.
+    const rawInPageResult =
       !targetResult?.completed && Page
         ? await readDeepResearchFrameResult(
             Runtime,
@@ -398,7 +349,6 @@ export async function waitForDeepResearchCompletion(
             scopedToNewTurns ? minTurnLiteral : -1,
           ).catch(() => null)
         : null;
-    const rawInPageResult = inPageScan?.read ?? null;
     const inPageResult = filterIncompleteDeepResearchRead(rawInPageResult);
     const read = pickPreferredDeepResearchRead(targetResult, inPageResult);
     // Target keys captured before submission are ignored, so a target result is
@@ -419,7 +369,6 @@ export async function waitForDeepResearchCompletion(
       };
     }
 
-    // Completion detected
     if (val?.finished) {
       if (!observedResearchEvidence) {
         throw new BrowserAutomationError(
@@ -440,7 +389,6 @@ export async function waitForDeepResearchCompletion(
       loggedIncompleteResult = true;
     }
 
-    // Progress logging every 60 seconds
     const now = Date.now();
     if (now - lastLogTime >= 60_000) {
       const elapsed = Math.round((now - start) / 1000);
@@ -459,7 +407,6 @@ export async function waitForDeepResearchCompletion(
     await delay(DEEP_RESEARCH_POLL_INTERVAL_MS);
   }
 
-  // Timeout — throw with metadata for potential reattach
   const elapsed = Math.round((Date.now() - start) / 1000);
   throw new BrowserAutomationError(
     `Deep Research did not complete within ${Math.round(timeoutMs / 60_000)} minutes (${elapsed}s elapsed). ` +
@@ -473,19 +420,11 @@ export async function waitForDeepResearchCompletion(
   );
 }
 
-/**
- * Extracts the Deep Research result using existing assistant response
- * extraction logic (readAssistantSnapshot + captureAssistantMarkdown).
- */
 export async function extractDeepResearchResult(
   Runtime: ChromeClient["Runtime"],
   logger: BrowserLogger,
   minTurnIndex?: number,
-): Promise<{
-  text: string;
-  html?: string;
-  meta: { turnId?: string | null; messageId?: string | null };
-}> {
+): Promise<AssistantAnswerSnapshot> {
   const snapshot = await readAssistantSnapshot(Runtime, minTurnIndex);
   throwIfAssistantUiError(snapshot);
   const meta = {
@@ -493,13 +432,11 @@ export async function extractDeepResearchResult(
     messageId: snapshot?.messageId ?? null,
   };
 
-  // Try the copy-button approach first for clean markdown
   const markdown = await captureAssistantMarkdown(Runtime, meta, logger);
   if (markdown && !isDeepResearchIncompleteText(markdown)) {
     return { text: markdown, html: snapshot?.html ?? undefined, meta };
   }
 
-  // Fall back to snapshot text
   if (snapshot?.text && !isDeepResearchIncompleteText(snapshot.text)) {
     return { text: snapshot.text, html: snapshot.html ?? undefined, meta };
   }
@@ -508,10 +445,6 @@ export async function extractDeepResearchResult(
     "Deep Research completed but failed to extract the response text.",
     { stage: "deep-research-extract", code: "extraction-failed" },
   );
-}
-
-export function isDeepResearchPlaceholderTextForTest(text: string): boolean {
-  return isDeepResearchIncompleteText(text);
 }
 
 interface DeepResearchFrameTree {
@@ -542,9 +475,9 @@ interface DeepResearchTargetSessionResult {
   frameId?: string;
 }
 
-interface DeepResearchFrameReadResult {
-  read: DeepResearchFrameStatus;
-  ownerTurnIndex: number | null;
+interface ResearchClient {
+  send(method: string, params?: Record<string, unknown>, sessionId?: string): Promise<unknown>;
+  oraclePageSessionId?: string;
 }
 
 function filterIncompleteDeepResearchRead(
@@ -556,20 +489,6 @@ function filterIncompleteDeepResearchRead(
   return { ...result, completed: false, inProgress: true };
 }
 
-export function filterIncompleteDeepResearchReadForTest(
-  result: DeepResearchFrameStatus | null,
-): DeepResearchFrameStatus | null {
-  return filterIncompleteDeepResearchRead(result);
-}
-
-/**
- * Choose the authoritative Deep Research read between the target-attach result
- * and the in-page frame result. A completed read wins (target preferred, since
- * it reads the live OOPIF directly); otherwise the best in-progress/text-bearing
- * read is kept so progress logging still advances. This preserves the legacy
- * Page-first inline behaviour: when the target read is missing or incomplete,
- * a completed in-page result is still returned.
- */
 function pickPreferredDeepResearchRead(
   targetResult: DeepResearchFrameStatus | null,
   inPageResult: DeepResearchFrameStatus | null,
@@ -583,19 +502,12 @@ function pickPreferredDeepResearchRead(
   return targetResult ?? inPageResult;
 }
 
-export function pickPreferredDeepResearchReadForTest(
-  targetResult: DeepResearchFrameStatus | null,
-  inPageResult: DeepResearchFrameStatus | null,
-): DeepResearchFrameStatus | null {
-  return pickPreferredDeepResearchRead(targetResult, inPageResult);
-}
-
 async function readDeepResearchFrameResult(
   Runtime: ChromeClient["Runtime"],
   Page: ChromeClient["Page"],
   client?: ChromeClient,
   minTurnIndex = -1,
-): Promise<DeepResearchFrameReadResult | null> {
+): Promise<DeepResearchFrameStatus | null> {
   const pageWithFrames = Page as ChromeClient["Page"] & {
     getFrameTree?: () => Promise<{ frameTree?: DeepResearchFrameTree }>;
     createIsolatedWorld?: (params: {
@@ -615,27 +527,13 @@ async function readDeepResearchFrameResult(
   if (frameIds.length === 0) {
     return null;
   }
-  const rawClient = client as
-    | (ChromeClient & {
-        send?: (
-          method: string,
-          params?: Record<string, unknown>,
-          sessionId?: string,
-        ) => Promise<unknown>;
-        oraclePageSessionId?: string;
-      })
-    | undefined;
-  if (minTurnIndex >= 0) {
-    if (typeof rawClient?.send !== "function") {
-      return null;
-    }
-  }
-  let best: DeepResearchFrameReadResult | null = null;
+  const rawClient = client as ResearchClient | undefined;
+  if (minTurnIndex >= 0 && typeof rawClient?.send !== "function") return null;
+  let best: DeepResearchFrameStatus | null = null;
   for (const frameId of frameIds) {
-    let ownerTurnIndex: number | null = null;
-    if (minTurnIndex >= 0 && rawClient?.send) {
-      ownerTurnIndex = await readDeepResearchTargetOwnerTurnIndex(
-        rawClient as ChromeClient & { send: NonNullable<typeof rawClient.send> },
+    if (minTurnIndex >= 0 && rawClient) {
+      const ownerTurnIndex = await readDeepResearchTargetOwnerTurnIndex(
+        rawClient,
         frameId,
         rawClient.oraclePageSessionId,
       );
@@ -660,7 +558,7 @@ async function readDeepResearchFrameResult(
     if (!read) {
       continue;
     }
-    best = { read, ownerTurnIndex };
+    best = read;
     if (read.completed) {
       return best;
     }
@@ -676,14 +574,7 @@ async function readDeepResearchTargetResult(
     rejectCompletedWhenOwnerUnknown?: boolean;
   },
 ): Promise<DeepResearchTargetScanResult | null> {
-  const rawClient = client as ChromeClient & {
-    send?: (
-      method: string,
-      params?: Record<string, unknown>,
-      sessionId?: string,
-    ) => Promise<unknown>;
-    oraclePageSessionId?: string;
-  };
+  const rawClient = client as ResearchClient;
   if (typeof rawClient.send !== "function") {
     return null;
   }
@@ -691,20 +582,13 @@ async function readDeepResearchTargetResult(
     return null;
   }
 
-  // On the browser-WSEndpoint path, `client` is a session-bound wrapper whose
-  // domain methods target the page session but whose raw `send` is the
-  // browser-level send. We must therefore pass the page session id explicitly so
-  // Target.setAutoAttach binds to THIS page (not the whole browser). For a direct
-  // tab client this is undefined and `send` already defaults to the page session.
+  // Browser-level CDP needs an explicit page session. A direct tab defaults to its own.
   const pageSessionId = rawClient.oraclePageSessionId;
 
   const sessions = new Map<string, { targetId?: string; url: string }>();
   const ownedSessionIds = new Set<string>();
   const onAttached = (params: unknown, parentSessionId?: string) => {
-    // chrome-remote-interface emits flattened target events both on the
-    // session-specific event name and on the shared base event. The second
-    // callback argument identifies the parent page session; ignore events from
-    // other tabs when this client wraps a shared browser WebSocket.
+    // The shared event also receives attachments from other tabs.
     if (pageSessionId && parentSessionId !== pageSessionId) {
       return;
     }
@@ -723,16 +607,8 @@ async function readDeepResearchTargetResult(
 
   client.on("Target.attachedToTarget", onAttached as never);
   try {
-    // Scope discovery to the current Oracle-controlled page. `client` is
-    // connected to the conversation page target, so enabling auto-attach on this
-    // session only attaches THIS page's related targets (its Deep Research OOPIF
-    // subframe) and emits Target.attachedToTarget for them.
-    //
-    // We deliberately do NOT enumerate Target.getTargets / attachToTarget here:
-    // that scan is browser-wide, and in a shared/persistent Chrome profile it
-    // would surface another tab's completed Deep Research report and let it be
-    // saved into the current session (cross-tab leak). Only auto-attached,
-    // page-scoped sessions are treated as belonging to this run.
+    // Auto-attach only to the submitted page. Browser-wide discovery could
+    // save another conversation's completed report into this session.
     const autoAttachEnabled = await rawClient
       .send(
         "Target.setAutoAttach",
@@ -757,9 +633,7 @@ async function readDeepResearchTargetResult(
       await rawClient.send("Runtime.enable", {}, pageSessionId).catch(() => undefined);
     }
 
-    // Baseline targets and owner turns before the submitted prompt are removed
-    // first. Among remaining targets, a completed report is authoritative;
-    // otherwise retain the newest meaningful progress read for status logging.
+    // Exclude pre-submission frames before comparing completed and partial reports.
     let completed: DeepResearchFrameStatus | null = null;
     let latestProgress: DeepResearchFrameStatus | null = null;
     const targetKeys: string[] = [];
@@ -836,13 +710,7 @@ export async function captureDeepResearchTargetKeys(client: ChromeClient): Promi
 }
 
 async function readDeepResearchTargetOwnerTurnIndex(
-  rawClient: {
-    send: (
-      method: string,
-      params?: Record<string, unknown>,
-      sessionId?: string,
-    ) => Promise<unknown>;
-  },
+  rawClient: ResearchClient,
   frameId: string,
   pageSessionId?: string,
 ): Promise<number | null> {
@@ -887,13 +755,7 @@ async function readDeepResearchTargetOwnerTurnIndex(
 }
 
 async function readDeepResearchTargetSession(
-  rawClient: {
-    send: (
-      method: string,
-      params?: Record<string, unknown>,
-      sessionId?: string,
-    ) => Promise<unknown>;
-  },
+  rawClient: ResearchClient,
   sessionId: string,
   targetUrl: string,
 ): Promise<DeepResearchTargetSessionResult> {
@@ -950,13 +812,7 @@ async function readDeepResearchTargetSession(
 }
 
 async function evaluateDeepResearchFrameStatus(
-  rawClient: {
-    send: (
-      method: string,
-      params?: Record<string, unknown>,
-      sessionId?: string,
-    ) => Promise<unknown>;
-  },
+  rawClient: ResearchClient,
   sessionId: string,
   contextId?: number,
 ): Promise<DeepResearchFrameStatus | null> {
@@ -1130,92 +986,6 @@ function buildDeepResearchFrameStatusExpression(): string {
   })()`;
 }
 
-export function findDeepResearchFrameIdForTest(
-  tree: DeepResearchFrameTree | undefined,
-): string | null {
-  return findDeepResearchFrameId(tree);
-}
-
-export function isConfirmedDeepResearchTargetForTest(
-  targetUrl: string,
-  tree: DeepResearchFrameTree | undefined,
-): boolean {
-  return isConfirmedDeepResearchTarget(targetUrl, tree);
-}
-
-export function buildDeepResearchFrameStatusExpressionForTest(): string {
-  return buildDeepResearchFrameStatusExpression();
-}
-
-/**
- * Quick status check for Deep Research — used during reattach to determine
- * whether research has completed, is still in progress, or is in an unknown state.
- */
-export async function checkDeepResearchStatus(
-  Runtime: ChromeClient["Runtime"],
-  _logger: BrowserLogger,
-): Promise<{
-  completed: boolean;
-  inProgress: boolean;
-  hasIframe: boolean;
-  textLength: number;
-  placeholderOnly: boolean;
-}> {
-  const { result } = await Runtime.evaluate({
-    expression: buildDeepResearchStatusExpression(),
-    returnByValue: true,
-  });
-
-  const val = result?.value as
-    | {
-        completed?: boolean;
-        inProgress?: boolean;
-        hasIframe?: boolean;
-        textLength?: number;
-        placeholderOnly?: boolean;
-      }
-    | undefined;
-
-  return {
-    completed: val?.completed ?? false,
-    inProgress: val?.inProgress ?? false,
-    hasIframe: val?.hasIframe ?? false,
-    textLength: val?.textLength ?? 0,
-    placeholderOnly: val?.placeholderOnly ?? false,
-  };
-}
-
-// ---------------------------------------------------------------------------
-// DOM expression builder
-// ---------------------------------------------------------------------------
-
-function buildDeepResearchStatusExpression(): string {
-  const finishedSelector = JSON.stringify(FINISHED_ACTIONS_SELECTOR);
-  const stopSelector = JSON.stringify(STOP_BUTTON_SELECTOR);
-
-  return `(() => {
-    const stopVisible = Boolean(document.querySelector(${stopSelector}));
-    const iframes = Array.from(document.querySelectorAll('iframe')).filter(f => {
-      const rect = f.getBoundingClientRect();
-      return rect.width > 200 && rect.height > 200;
-    });
-    const turns = document.querySelectorAll(':is([data-message-author-role="assistant"], [data-content-search-unit-key$=":assistant"], [data-chatgpt-search-unit-key$=":assistant"])');
-    const lastTurn = turns[turns.length - 1];
-    const finished = Boolean(lastTurn?.querySelector?.(${finishedSelector}));
-    const text = (lastTurn?.textContent || '').trim();
-    const normalized = text.toLowerCase().replace(/\\s+/g, ' ').trim();
-    const placeholderOnly = /^(called tool|used tool|użyto narzędzia|narzędzie wywołane)$/.test(normalized);
-    const textLength = text.length;
-    return {
-      completed: finished && !placeholderOnly && textLength >= 40,
-      inProgress: stopVisible || iframes.length > 0,
-      hasIframe: iframes.length > 0,
-      textLength,
-      placeholderOnly,
-    };
-  })()`;
-}
-
 function buildDeepResearchCompletionPollExpression(minTurnIndex: number): string {
   const finishedSelector = JSON.stringify(FINISHED_ACTIONS_SELECTOR);
   const stopSelector = JSON.stringify(STOP_BUTTON_SELECTOR);
@@ -1284,10 +1054,6 @@ function buildDeepResearchCompletionPollExpression(minTurnIndex: number): string
     // an iframe-hosted report finishes through the frame read instead.
     return { finished: finished && !hasScopedDeepResearchIframe, stopVisible, textLength, hasIframe, isToolStub, incompleteResult, researchActivity: tailIsPlanningPanel || (isToolStub && hasScopedDeepResearchIframe), hasActiveScopedResearch, accountBlocked };
   })()`;
-}
-
-export function buildDeepResearchStatusExpressionForTest(): string {
-  return buildDeepResearchStatusExpression();
 }
 
 export function buildDeepResearchCompletionPollExpressionForTest(minTurnIndex = -1): string {
@@ -1387,17 +1153,6 @@ function buildActivateDeepResearchExpression(): string {
       '[class*="__menu-item"]',
       '[class*="menu-item"]',
     ].join(',');
-    const dropdownItemSelector = [
-      '[data-radix-collection-item]',
-      '[role="menuitem"]',
-      '[role="menuitemradio"]',
-      '[role="option"]',
-      '[cmdk-item]',
-      'button',
-      '.__menu-item',
-      '[class*="__menu-item"]',
-      '[class*="menu-item"]',
-    ].join(',');
     const popoverSelector = [
       '.popover',
       '[class*="popover"]',
@@ -1446,17 +1201,15 @@ function buildActivateDeepResearchExpression(): string {
         descriptionLabels.some(label => compact.includes(compactText(label)));
       return exactLabel || exactDescription || combinedLabel;
     };
-    const getClickableItem = (item) => item.closest?.(
-      '[data-radix-collection-item], [role="option"], [cmdk-item], button, [role="menuitem"], [role="menuitemradio"], .__menu-item, [class*="__menu-item"], [class*="menu-item"]'
-    ) || item;
-    const findDeepResearchItem = (options = {}) => {
+    const getClickableItem = (item) => item.closest?.(menuItemSelector) || item;
+    const findDeepResearchItem = () => {
       const matches = Array.from(document.querySelectorAll(menuItemSelector))
         .filter(item => {
           const text = getText(item);
           return text &&
             text.length <= 180 &&
             isVisible(item) &&
-            (!options.requirePopover || isInPopover(item)) &&
+            isInPopover(item) &&
             isDeepResearchText(text);
         })
         .map(item => {
@@ -1469,10 +1222,10 @@ function buildActivateDeepResearchExpression(): string {
         .sort((a, b) => a.score - b.score || a.textLength - b.textLength);
       return matches[0]?.item || null;
     };
-    const collectAvailableItems = (options = {}) => {
+    const collectAvailableItems = () => {
       const seen = new Set();
-      return Array.from(document.querySelectorAll(dropdownItemSelector))
-        .filter(item => !options.requirePopover || isInPopover(item))
+      return Array.from(document.querySelectorAll(menuItemSelector))
+        .filter(item => isInPopover(item))
         .filter(item => isVisible(item))
         .map(item => (item.textContent || '').replace(/\\s+/g, ' ').trim())
         .filter(text => text && text.length <= 180)
@@ -1484,13 +1237,11 @@ function buildActivateDeepResearchExpression(): string {
         });
     };
 
-    // Step 0: Check if already active
     if (findDeepResearchPill()) {
       return { status: 'already-active' };
     }
 
-    // Step 1: Open the composer tools menu. Avoid slash commands because they
-    // mutate the main composer and can be submitted as normal prompt text.
+    // Slash commands can mutate the prompt and submit it as ordinary text.
     const plusBtn = document.querySelector(${plusBtnSelector}) ||
       Array.from(document.querySelectorAll('button')).find(
         b => addFilesLabels.some(label =>
@@ -1500,12 +1251,11 @@ function buildActivateDeepResearchExpression(): string {
     if (!plusBtn) return { status: 'plus-button-missing' };
     dispatchClickSequence(plusBtn);
 
-    // Step 2: Wait for dropdown
     const waitForDropdown = () => new Promise((resolve) => {
       let elapsed = 0;
       const tick = () => {
-        const items = collectAvailableItems({ requirePopover: true });
-        if (findDeepResearchItem({ requirePopover: true }) || items.some(text => {
+        const items = collectAvailableItems();
+        if (findDeepResearchItem() || items.some(text => {
           const normalized = normalizeText(text);
           return dropdownReadyLabels.some(label => normalized.includes(label));
         })) { resolve(items); return; }
@@ -1518,22 +1268,20 @@ function buildActivateDeepResearchExpression(): string {
     const items = await waitForDropdown();
     if (!items) return { status: 'dropdown-item-missing', available: [] };
 
-    // Step 3: Find "Deep research" item. Some ChatGPT variants only reveal it
-    // after typing in the tools menu search field.
-    let match = findDeepResearchItem({ requirePopover: true });
-    let available = Array.isArray(items) ? items : collectAvailableItems({ requirePopover: true });
+    // Some layouts reveal Deep research only through the menu search field.
+    let match = findDeepResearchItem();
+    let available = items;
     if (!match) {
       const searchInput = findPopoverSearchInput();
       if (searchInput) {
         setSearchText(searchInput, ${targetText});
         await new Promise(resolve => setTimeout(resolve, 600));
-        match = findDeepResearchItem({ requirePopover: true });
-        available = collectAvailableItems({ requirePopover: true });
+        match = findDeepResearchItem();
+        available = collectAvailableItems();
       }
     }
     if (!match) return { status: 'dropdown-item-missing', available };
 
-    // Step 4: Click it
     match.scrollIntoView?.({ block: 'center', inline: 'center' });
     await new Promise(resolve => setTimeout(resolve, 100));
     const rect = match.getBoundingClientRect();
@@ -1542,12 +1290,17 @@ function buildActivateDeepResearchExpression(): string {
       : undefined;
     dispatchClickSequence(match);
 
-    // Step 5: Verify pill appeared
     const pillConfirmed = await waitForPill();
     return pillConfirmed ? { status: 'activated' } : { status: 'pill-not-confirmed', clickPoint };
   })()`;
 }
 
-export function buildActivateDeepResearchExpressionForTest(): string {
-  return buildActivateDeepResearchExpression();
-}
+export {
+  isDeepResearchIncompleteText as isDeepResearchPlaceholderTextForTest,
+  filterIncompleteDeepResearchRead as filterIncompleteDeepResearchReadForTest,
+  pickPreferredDeepResearchRead as pickPreferredDeepResearchReadForTest,
+  findDeepResearchFrameId as findDeepResearchFrameIdForTest,
+  isConfirmedDeepResearchTarget as isConfirmedDeepResearchTargetForTest,
+  buildDeepResearchFrameStatusExpression as buildDeepResearchFrameStatusExpressionForTest,
+  buildActivateDeepResearchExpression as buildActivateDeepResearchExpressionForTest,
+};
