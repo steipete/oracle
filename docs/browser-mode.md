@@ -8,9 +8,7 @@ Oracle’s `--engine browser` supports three different execution paths:
 - **ChatGPT attach-running mode** (GPT-\* models): Oracle attaches to your already-running local Chrome session through Chrome’s local remote-debugging toggle, opens a dedicated tab, and leaves the browser process/profile alone.
 - **Gemini web mode** (Gemini models): talks directly to `gemini.google.com` using your signed-in Chrome cookies (no ChatGPT automation).
 
-If you’re running Gemini, also see `docs/gemini.md`.
-
-`oracle --engine browser` routes the assembled prompt bundle through the ChatGPT web UI instead of the Responses API. (Legacy `--browser` still maps to `--engine browser`, but it will be removed.) If you omit `--engine`, Oracle first honors `ORACLE_ENGINE`, then any `engine` value in the effective config, including project `.oracle/config.json` files layered over `~/.oracle/config.json`. It auto-picks API when `OPENAI_API_KEY` is available and falls back to browser otherwise. The CLI writes the same session metadata/logs as API runs. Use `--browser-manual-login` for the recommended persistent automation profile, or supply inline cookies. A plain launcher run still uses a temporary Chrome profile, but it no longer copies cookies from your live Chrome profile unless you explicitly opt in.
+For ChatGPT, use `--browser-manual-login` to keep a separate automation profile or supply inline cookies. A plain launcher run uses a temporary Chrome profile. Copying cookies from your live profile requires explicit opt-in. See [Gemini](gemini.md) for Google sign-in and [Configuration](configuration.md) for engine selection.
 
 `--preview` now works with `--engine browser`: it renders the composed prompt, lists which files would be uploaded vs inlined, and shows the bundle location when bundling is enabled, without launching Chrome.
 
@@ -115,7 +113,7 @@ Multiline prompts are pasted into contenteditable composers in small chunks and 
 
 ### CLI Options
 
-- `--engine browser`: enables browser mode (legacy `--browser` remains as an alias for now). Without `--engine`, Oracle chooses API when `OPENAI_API_KEY` exists, otherwise browser.
+- `--engine browser` enables browser mode. The legacy `--browser` alias still works.
 - `--browser-chrome-profile`: selects the cookie source profile when copying is explicitly enabled. `--browser-chrome-path` overrides the launched Chrome/Chromium binary.
 - Chrome channel selection follows `chrome-launcher` discovery, which may select Canary when several channels are installed. Set `--browser-chrome-path` (or `browser.chromePath`) to pin stable Chrome. This controls new launches only: a reachable manual-login profile keeps using its existing browser. Oracle warns when an explicit executable accompanies reuse; finish active runs and close that profile’s Chrome, or choose a different `--browser-manual-login-profile-dir`, to apply the new executable.
 - Linux Brave executables, including `brave-origin` and Nix's `.brave-wrapped`, use the same owned-profile cleanup checks as Chrome. Oracle only terminates the recorded browser process when its executable and profile directory both match.

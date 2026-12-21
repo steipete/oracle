@@ -63,9 +63,6 @@ export const FILE_INPUT_SELECTORS = [
   'input[type="file"]',
   'input[type="file"][data-testid*="file"]',
 ];
-// Legacy single selectors kept for compatibility with older call-sites
-export const FILE_INPUT_SELECTOR = FILE_INPUT_SELECTORS[0];
-export const GENERIC_FILE_INPUT_SELECTOR = FILE_INPUT_SELECTORS[3];
 export const MENU_CONTAINER_SELECTOR = '[role="menu"], [data-radix-collection-root]';
 export const MENU_ITEM_SELECTOR =
   'button, [role="menuitem"], [role="menuitemradio"], [data-testid*="model-switcher-"]';
@@ -97,7 +94,6 @@ export const SEND_BUTTON_SELECTORS = [
   'button[type="submit"][data-testid*="send"]',
   'button[aria-label*="Send"]',
 ];
-export const SEND_BUTTON_SELECTOR = SEND_BUTTON_SELECTORS[0];
 export const MODEL_BUTTON_SELECTOR =
   'button[aria-label="Select ChatGPT model"], ' +
   'button[data-codex-intelligence-trigger="true"], ' +

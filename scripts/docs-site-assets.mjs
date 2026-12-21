@@ -105,7 +105,6 @@ main{min-width:0;padding:32px clamp(20px,4.5vw,56px) 80px;max-width:1180px;margi
 .home-services{display:flex;flex-wrap:wrap;gap:6px;margin:6px 0 18px}
 .home-services span{display:inline-block;padding:3px 10px;border:1px solid var(--pill-border);border-radius:999px;font-size:.78rem;color:var(--muted);background:var(--paper)}
 .home-services span.pill-pro{background:var(--accent-soft);color:var(--accent);border-color:transparent;font-weight:600}
-.home-visual{display:block;width:min(100%,620px);height:auto;margin:22px 0 0;border-radius:8px;border:1px solid var(--line);box-shadow:var(--shadow-card);background:var(--paper)}
 .doc-grid{display:grid;grid-template-columns:minmax(0,1fr);gap:48px;margin-top:24px}
 .doc-grid-home{margin-top:8px}
 @media(min-width:1180px){.doc-grid{grid-template-columns:minmax(0,72ch) 200px;justify-content:start}.doc-grid-home{grid-template-columns:minmax(0,76ch);justify-content:start}}
@@ -177,7 +176,6 @@ body:not(.home) .doc>h1:first-child{display:none}
   .doc h1{font-size:2.1rem}
   .hero-meta{width:100%;justify-content:flex-start}
   .home-hero{padding-top:8px}
-  .home-visual{margin-top:18px}
   .doc{padding:0}
   .doc-grid{margin-top:18px;gap:24px}
   .doc :is(h2,h3,h4) .anchor{display:none}

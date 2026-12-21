@@ -53,13 +53,9 @@ export const sessionsInputSchema = z.object({
   detail: z.boolean().optional(),
 });
 
-export type SessionsInput = z.infer<typeof sessionsInputSchema>;
-
 export const waitInputSchema = z
   .object({
     id: z.string().min(1, "Session id is required."),
     timeoutMs: z.number().int().nonnegative().optional(),
   })
   .strict();
-
-export type WaitInput = z.infer<typeof waitInputSchema>;

@@ -675,7 +675,10 @@ function ensureModelLogReference(sessionId: string, record: SessionModelRun): Se
   };
 }
 
-async function readModelRunFile(sessionId: string, model: string): Promise<SessionModelRun | null> {
+export async function readModelRunMetadata(
+  sessionId: string,
+  model: string,
+): Promise<SessionModelRun | null> {
   try {
     const raw = await fs.readFile(modelJsonPath(sessionId, model), "utf8");
     const parsed = JSON.parse(raw) as SessionModelRun;
@@ -691,7 +694,7 @@ export async function updateModelRunMetadata(
   updates: Partial<SessionModelRun>,
 ): Promise<SessionModelRun> {
   await ensureDir(modelsDir(sessionId));
-  const existing = (await readModelRunFile(sessionId, model)) ?? {
+  const existing = (await readModelRunMetadata(sessionId, model)) ?? {
     model,
     status: "pending",
   };
@@ -705,13 +708,6 @@ export async function updateModelRunMetadata(
     mode: SESSION_FILE_MODE,
   });
   return next;
-}
-
-export async function readModelRunMetadata(
-  sessionId: string,
-  model: string,
-): Promise<SessionModelRun | null> {
-  return readModelRunFile(sessionId, model);
 }
 
 export async function initializeSession(

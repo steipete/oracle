@@ -1,57 +1,47 @@
 ---
 title: Overview
 permalink: /
-description: "Oracle bundles your prompt and files so a mythical pro agent — GPT-5.5 Pro, Gemini 3.1 Pro, Claude Opus, and friends — can answer with real repository context. CLI, MCP, browser, and API in one tool."
+description: "Select files, preview the prompt, and ask a model to review your code. Oracle saves the answer so you can replay it or ask a followup."
 ---
 
 ## Try it
 
-After installing (`brew install steipete/tap/oracle` or `npm i -g @steipete/oracle`), every consult is a one-liner.
+After [installing Oracle](install.md), run this in a project with a `src` directory. The first command prints the numbered files and prompt locally.
 
 ```bash
-# Browser path — no API key, drives ChatGPT directly (default: GPT-5.5 Pro).
-oracle --engine browser --browser-manual-login -p "Review the storage layer for schema drift" --file "src/**/*.ts"
-
-# API path — multi-model cross-check in one run.
-oracle -p "Cross-check the data layer assumptions" \
-  --models gpt-5.5-pro,gemini-3-pro,claude-4.6-sonnet \
-  --file "src/**/*.ts"
-
-# Manual fallback — assemble the bundle and copy it to your clipboard.
-oracle --render --copy -p "Architecture review" --file "src/**/*.ts"
-
-# Sessions you can replay or continue.
-oracle status --hours 72
-oracle session <id> --render
-oracle --followup <id> -p "Re-evaluate with this new context" --file "src/**/*.ts"
+oracle --render -p "Review the storage layer for schema drift" --file "src/**/*.ts"
 ```
 
-`--render` emits the assembled markdown, sessions persist machine-readable metadata, and progress stays out of saved answers so pipes remain usable.
+To send the bundle, choose a signed-in browser or configure [API keys](install.md#api-keys-optional) for each provider.
 
-## What Oracle does
+```bash
+# Sign in to ChatGPT with a separate Chrome profile.
+oracle --engine browser --browser-manual-login \
+  -p "Review the storage layer for schema drift" --file "src/**/*.ts"
 
-- **One CLI to a stable of pro agents.** GPT-5.5 Pro (default), GPT-5.5, GPT-5.4 Pro, GPT-5.4, GPT-5.2 Pro, GPT-5.1 Pro, GPT-5.1 Codex, Gemini 3.1 Pro, Gemini 3.5 Flash, Gemini 3.1 Flash-Lite, Claude Sonnet 4.6, Claude Opus 4.1 — plus any OpenRouter id.
-- **Engines, plural.** API mode for reliability, browser mode (Chrome over CDP) when you don't want to pay or want the Pro tier, `--render --copy` when neither is an option.
-- **Multi-model in one run.** Aggregate cost, token usage, and lineage across providers in a single command.
-- **Recoverable panels.** `doctor --providers`, `--preflight`, `--route`, and `--allow-partial` make provider/key failures clear without losing successful model output.
-- **Followups + lineage.** Continue from any stored session id or `resp_…` response id; `oracle status` shows parent/child trees.
-- **Sessions you can replay.** Every run is stored under `~/.oracle/sessions/<id>/`. Reattach to long browser runs without re-spending tokens.
-- **Built for coding agents.** Use it from Claude Code, Codex, Cursor, or any MCP host via `oracle-mcp`. Plain stdout JSON envelopes for scripting.
-- **Bundles, not chats.** Globs + excludes + size guards + `--files-report` so you know exactly what is shipped to the model.
-- **Traceable startup.** `--perf-trace` records startup and first-output timing when agent handoffs need performance proof.
+# Compare three API responses to the same question.
+oracle --models latest,gemini,claude \
+  -p "Review the storage layer for schema drift" --file "src/**/*.ts"
+```
 
-## Pick your path
+## Review a session
 
-- **Trying it.** [Install](install.md) → [Quickstart](quickstart.md). Five minutes from `brew install` to your first answer.
-- **Choosing a model.** The [Mythical Pro Agents](mythical-pro-agents.md) lineup covers when to reach for GPT-5.5 Pro vs. Gemini 3.1 Pro vs. Claude Opus, and what each costs.
-- **Wiring up an agent.** [Agents](agents.md) covers Claude Code, Codex, Cursor, and the `oracle` skill. [MCP](mcp.md) plugs Oracle into any MCP-aware client.
-- **Driving ChatGPT without keys.** [Browser mode](browser-mode.md) walks through manual-login profiles, attach-running, remote browsers, and Deep Research.
-- **Long Pro runs.** [Sessions](sessions.md) and the [followup](followup.md) flow handle background runs, reattach, and lineage.
+`oracle status --hours 72` lists recent sessions. Replace `<id>` with the ID of a saved run to replay the answer or continue a supported conversation.
 
-## Why "mythical pro agents"?
+```bash
+oracle session <id> --render
+oracle --followup <id> -p "Does the migration handle existing rows?" --file "migrations/*.sql"
+```
 
-The frontier models marked "Pro" — GPT-5.5 Pro, Gemini 3.1 Pro, Claude Opus, OpenAI Deep Research — are slow, expensive, and gated behind ChatGPT Plus / Pro tiers, separate APIs, or per-token bills that scale fast. Oracle is the single entry point: one config, one session store, one set of flags. Bundle the right files, ask the right model, get a second opinion without remembering which provider charges for what.
+## Guides
+
+- [Quickstart](quickstart.md) covers file filters, token estimates, sign-in, and provider checks.
+- [Choosing a model](mythical-pro-agents.md) explains the tradeoffs. The [model catalog](models.md) lists current IDs, prices, and limits.
+- [Browser mode](browser-mode.md) covers Chrome profiles, remote browsers, and Deep Research.
+- [Multi-model runs](multimodel.md) explains how to keep successful answers if one provider fails.
+- [Sessions](sessions.md) and [followups](followup.md) cover reattachment and conversation history.
+- [Coding agents](agents.md) and [MCP](mcp.md) explain how to connect your editor or agent.
 
 ## Project
 
-Active development under MIT. The [changelog](https://github.com/steipete/oracle/blob/main/CHANGELOG.md) tracks recent releases. Source on [GitHub](https://github.com/steipete/oracle). Not affiliated with OpenAI, Google, or Anthropic.
+Oracle is available under the MIT license. See the [source](https://github.com/steipete/oracle) and [changelog](https://github.com/steipete/oracle/blob/main/CHANGELOG.md). Oracle is independent of OpenAI, Google, and Anthropic.

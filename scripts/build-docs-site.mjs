@@ -15,9 +15,9 @@ const cname = readCname();
 const siteBase = cname ? `https://${cname}` : "";
 
 const productName = "oracle";
-const productTagline = "Whisper your prompt to a mythical pro agent";
+const productTagline = "Review code from your terminal";
 const productDescription =
-  "Oracle bundles your prompt and files so a Pro AI — GPT-5.5 Pro, Gemini 3 Pro, Claude Opus, and friends — can answer with real repository context. CLI, MCP, browser, and API in one tool.";
+  "Oracle bundles a prompt with project files, sends it through an API or browser, and saves the answer for review.";
 const brewInstall = "brew install steipete/tap/oracle";
 const codeTheme = "github-dark-dimmed";
 const highlighter = await createHighlighter({
@@ -28,9 +28,10 @@ const highlighter = await createHighlighter({
 const sections = [
   ["Start", ["index.md", "install.md", "quickstart.md", "configuration.md"]],
   [
-    "Mythical Pro Agents",
+    "Models and providers",
     [
       "mythical-pro-agents.md",
+      "models.md",
       "openai-endpoints.md",
       "anthropic.md",
       "gemini.md",
@@ -520,18 +521,16 @@ function homeHero(page) {
     ? hrefToOutRel(pageMap.get("quickstart.md").outRel, page.outRel)
     : "quickstart.html";
   const services = [
-    { name: "GPT-5.5 Pro", pro: true },
-    { name: "Gemini 3 Pro", pro: true },
-    { name: "Claude Opus 4.1", pro: true },
+    { name: "ChatGPT", pro: true },
+    { name: "Gemini", pro: true },
+    { name: "Claude", pro: true },
     { name: "Deep Research", pro: true },
-    { name: "GPT-5.x" },
-    { name: "Gemini 3.1 Pro" },
-    { name: "Claude Sonnet 4.6" },
+    { name: "Grok" },
     { name: "OpenRouter" },
     { name: "Azure OpenAI" },
   ];
   return `<header class="home-hero">
-        <p class="eyebrow">One CLI · Every Pro agent</p>
+        <p class="eyebrow">Oracle CLI and MCP server</p>
         <h1>${escapeHtml(productTagline)}</h1>
         <p class="lede">${escapeHtml(description)}</p>
         <div class="home-cta">
@@ -546,7 +545,6 @@ function homeHero(page) {
           ${services.map((s) => `<span${s.pro ? ' class="pill-pro"' : ""}>${escapeHtml(s.name)}</span>`).join("")}
         </div>
         <p class="muted"><a href="${installRel}">Other install options →</a></p>
-        <img class="home-visual" src="social-card.png" width="1200" height="630" alt="oracle command-line preview">
       </header>`;
 }
 

@@ -169,12 +169,12 @@ export {
 
 function isCloudflareChallengeError(error: unknown): error is BrowserAutomationError {
   if (!(error instanceof BrowserAutomationError)) return false;
-  return (error.details as { stage?: string } | undefined)?.stage === "cloudflare-challenge";
+  return error.details?.stage === "cloudflare-challenge";
 }
 
 function isReattachableCaptureError(error: unknown): error is BrowserAutomationError {
   if (!(error instanceof BrowserAutomationError)) return false;
-  const stage = (error.details as { stage?: string } | undefined)?.stage;
+  const stage = error.details?.stage;
   return (
     stage === "assistant-timeout" || stage === "assistant-recheck" || stage === "assistant-ui-error"
   );
@@ -207,17 +207,6 @@ function shouldKeepLocalBrowserOpen(options: {
 }): boolean {
   if (options.usingCopiedProfile) return false;
   return options.effectiveKeepBrowser || options.preserveBrowserOnError;
-}
-
-export function shouldPreserveBrowserOnErrorForTest(error: unknown, headless: boolean): boolean {
-  return shouldPreserveBrowserOnError(error, headless);
-}
-
-export function classifyPreservedBrowserErrorForTest(
-  error: unknown,
-  headless: boolean,
-): PreservedBrowserErrorKind | null {
-  return classifyPreservedBrowserError(error, headless);
 }
 
 type BrowserConfigWithThinkingTime = Pick<
@@ -505,12 +494,6 @@ async function maybeArchiveCompletedConversation({
   });
 }
 
-export function maybeArchiveCompletedConversationForTest(
-  args: Parameters<typeof maybeArchiveCompletedConversation>[0],
-): Promise<BrowserArchiveResult> {
-  return maybeArchiveCompletedConversation(args);
-}
-
 type BrowserSubmissionResult = {
   baselineTurns: number | null;
   baselineAssistantText: string | null;
@@ -593,18 +576,6 @@ async function runSubmissionWithRecovery({
   }
 }
 
-export async function runSubmissionWithRecoveryForTest(args: {
-  prompt: string;
-  attachments: BrowserAttachment[];
-  fallbackSubmission?: BrowserSubmissionFallback;
-  submit: (prompt: string, attachments: BrowserAttachment[]) => Promise<BrowserSubmissionResult>;
-  reloadPromptComposer: () => Promise<void>;
-  prepareFallbackSubmission: () => Promise<void>;
-  logger: BrowserLogger;
-}): Promise<BrowserSubmissionResult> {
-  return runSubmissionWithRecovery(args);
-}
-
 function resolveRemoteTabLeaseProfileDir(
   config: ReturnType<typeof resolveBrowserConfig>,
 ): string | null {
@@ -612,12 +583,6 @@ function resolveRemoteTabLeaseProfileDir(
     return null;
   }
   return path.resolve(config.manualLoginProfileDir);
-}
-
-export function resolveRemoteTabLeaseProfileDirForTest(
-  config: ReturnType<typeof resolveBrowserConfig>,
-): string | null {
-  return resolveRemoteTabLeaseProfileDir(config);
 }
 
 function isLocalChromeHost(host: string): boolean {
@@ -629,10 +594,6 @@ function isLocalChromeHost(host: string): boolean {
     return true;
   }
   return net.isIPv4(normalized) && normalized.startsWith("127.");
-}
-
-export function isLocalChromeHostForTest(host: string): boolean {
-  return isLocalChromeHost(host);
 }
 
 async function closeRemoteConnectionAfterRun(options: {
@@ -838,6 +799,238 @@ function buildSkippedModelSelectionEvidence(
   };
 }
 
+async function recoverPromptEcho({
+  answerText,
+  answerMarkdown,
+  matcher,
+  logger,
+  copied,
+  readSnapshot,
+}: {
+  answerText: string;
+  answerMarkdown: string;
+  matcher: ReturnType<typeof buildPromptEchoMatcher>;
+  logger: BrowserLogger;
+  copied: boolean;
+  readSnapshot: () => ReturnType<typeof readAssistantSnapshot>;
+}): Promise<{ answerText: string; answerMarkdown: string }> {
+  const aligned = alignPromptEchoPair(
+    answerText,
+    answerMarkdown,
+    matcher,
+    copied ? logger : undefined,
+    {
+      text: "Aligned assistant response text to copied markdown after prompt echo",
+      markdown: "Aligned assistant markdown to response text after prompt echo",
+    },
+  );
+  if (!aligned.isEcho) return aligned;
+  logger("Detected prompt echo in response; waiting for actual assistant response...");
+  const deadline = Date.now() + 15_000;
+  let best = "";
+  let repeats = 0;
+  while (Date.now() < deadline) {
+    const snapshot = await readSnapshot().catch(() => null);
+    throwIfAssistantUiError(snapshot);
+    const text = typeof snapshot?.text === "string" ? snapshot.text.trim() : "";
+    if (text && !matcher?.isEcho(text)) {
+      if (text.length > best.length) {
+        best = text;
+        repeats = 0;
+      } else if (text === best) {
+        repeats++;
+        if (repeats >= 2) break;
+      }
+    }
+    await new Promise((resolve) => setTimeout(resolve, 300));
+  }
+  if (!best) return aligned;
+  logger("Recovered assistant response after detecting prompt echo");
+  return { answerText: best, answerMarkdown: best };
+}
+
+interface TurnArtifactContext {
+  Runtime: ChromeClient["Runtime"];
+  config: ResolvedBrowserConfig;
+  logger: BrowserLogger;
+  sessionId?: string;
+  promptText: string;
+  // Navigation may update this between awaited saves.
+  conversationUrl: () => string | undefined;
+}
+
+async function saveResearchArtifacts({
+  Runtime,
+  config,
+  logger,
+  sessionId,
+  promptText,
+  conversationUrl,
+  reportMarkdown,
+}: TurnArtifactContext & { reportMarkdown: string }) {
+  const reportArtifact = await saveOptionalArtifact(
+    () =>
+      saveDeepResearchReportArtifact({
+        sessionId,
+        reportMarkdown,
+        conversationUrl: conversationUrl(),
+        logger,
+      }),
+    logger,
+  );
+  const providerCapture = await runProviderNativeCapture({
+    Runtime,
+    config,
+    conversationUrl: conversationUrl(),
+    sessionId,
+    answerMarkdown: reportMarkdown,
+    logger,
+  });
+  const transcriptArtifact = await saveOptionalArtifact(
+    () =>
+      saveBrowserTranscriptArtifact({
+        sessionId,
+        prompt: promptText,
+        answerMarkdown: reportMarkdown,
+        conversationUrl: conversationUrl(),
+        artifacts: appendArtifacts(
+          appendArtifacts(undefined, [reportArtifact]),
+          providerCapture.artifacts,
+        ),
+        logger,
+      }),
+    logger,
+  );
+  const savedArtifacts = appendArtifacts(
+    appendArtifacts(undefined, [reportArtifact, transcriptArtifact]),
+    providerCapture.artifacts,
+  );
+  const archive = await maybeArchiveCompletedConversation({
+    Runtime,
+    logger,
+    config,
+    conversationUrl: conversationUrl(),
+    followUpCount: 0,
+    requiredArtifactsSaved: Boolean(reportArtifact && transcriptArtifact),
+  });
+  return { savedArtifacts, providerCapture, archive };
+}
+
+type CapturedTurn = BrowserConversationTurn & { answerHtml: string };
+
+async function saveAnswerArtifacts({
+  Runtime,
+  config,
+  logger,
+  sessionId,
+  promptText,
+  conversationUrl,
+  client,
+  options,
+  turns,
+  imageArtifactMinTurnIndex,
+  answerMessageId,
+  canSaveBrowserDownloadsLocally,
+  buildRuntimeDiagnostics,
+}: TurnArtifactContext & {
+  client: ChromeClient;
+  options: BrowserRunOptions;
+  turns: CapturedTurn[];
+  imageArtifactMinTurnIndex: number | null;
+  answerMessageId?: string;
+  canSaveBrowserDownloadsLocally: boolean;
+  buildRuntimeDiagnostics: () => Record<string, unknown>;
+}) {
+  const { Page, Network } = client;
+  let { answerText, answerMarkdown } = formatBrowserTurnTranscript(turns);
+  const answerHtml = turns.length === 1 ? turns[0].answerHtml : "";
+  const imageArtifacts = await collectGeneratedImageArtifacts({
+    Browser: canSaveBrowserDownloadsLocally ? client.Browser : undefined,
+    Client: canSaveBrowserDownloadsLocally ? client : undefined,
+    Page: canSaveBrowserDownloadsLocally ? Page : undefined,
+    Runtime,
+    Network,
+    logger,
+    minTurnIndex: imageArtifactMinTurnIndex,
+    sessionId,
+    generateImagePath: options.generateImagePath,
+    outputPath: options.outputPath,
+    answerText,
+    waitTimeoutMs: options.config?.timeoutMs,
+    checkBlockingUiWarning: createBlockingUiWarningCheck({
+      Runtime,
+      logger,
+      stage: "image-artifact-wait",
+      waitTarget: "generated image artifacts",
+      buildRuntimeDiagnostics,
+    }),
+  });
+  answerText = imageArtifacts.answerText || answerText;
+  if (imageArtifacts.markdownSuffix) {
+    answerMarkdown += imageArtifacts.markdownSuffix;
+  }
+  const fileArtifacts = await collectChatGptFileArtifacts({
+    Browser: client.Browser,
+    Client: client,
+    Page,
+    Runtime,
+    Network,
+    answerText: [answerText, answerMarkdown, answerHtml].filter(Boolean).join("\n"),
+    logger,
+    minTurnIndex: imageArtifactMinTurnIndex,
+    sessionId,
+  });
+  const savedImageArtifacts = appendArtifacts(undefined, imageArtifacts.savedImages);
+  const savedBrowserArtifacts = appendArtifacts(savedImageArtifacts, fileArtifacts.savedFiles);
+  const providerCapture = await runProviderNativeCapture({
+    Runtime,
+    config,
+    conversationUrl: conversationUrl(),
+    sessionId,
+    answerMarkdown,
+    answerMessageId,
+    logger,
+  });
+  const browserArtifactsWithCapture = appendArtifacts(
+    savedBrowserArtifacts,
+    providerCapture.artifacts,
+  );
+  const transcriptArtifact = await saveOptionalArtifact(
+    () =>
+      saveBrowserTranscriptArtifact({
+        sessionId,
+        prompt: promptText,
+        answerMarkdown,
+        conversationUrl: conversationUrl(),
+        artifacts: browserArtifactsWithCapture,
+        logger,
+      }),
+    logger,
+  );
+  const savedArtifacts = appendArtifacts(browserArtifactsWithCapture, [transcriptArtifact]);
+  const archive = await maybeArchiveCompletedConversation({
+    Runtime,
+    logger,
+    config,
+    conversationUrl: conversationUrl(),
+    followUpCount: turns.length - 1,
+    requiredArtifactsSaved:
+      Boolean(transcriptArtifact) &&
+      imageArtifacts.savedImages.length === imageArtifacts.imageCount &&
+      fileArtifacts.savedFiles.length === fileArtifacts.fileCount,
+  });
+  return {
+    answerText,
+    answerMarkdown,
+    answerHtml,
+    savedArtifacts,
+    providerCapture,
+    imageArtifacts,
+    fileArtifacts,
+    archive,
+  };
+}
+
 export async function runBrowserMode(options: BrowserRunOptions): Promise<BrowserRunResult> {
   const cancellation = new BrowserCancellation(options.signal, options.log);
   try {
@@ -1022,7 +1215,6 @@ async function runBrowserModeInternal(
   const effectiveKeepBrowser = Boolean(config.keepBrowser);
   try {
     if (manualLogin) {
-      // Learned: manual login reuses a persistent profile so cookies/SSO survive.
       await cancellation.call(() => mkdir(userDataDir, { recursive: true }));
       logger(`Manual login mode enabled; reusing persistent profile at ${userDataDir}`);
       await cancellation.call(() =>
@@ -1129,10 +1321,7 @@ async function runBrowserModeInternal(
   let isolatedTargetId: string | null = null;
   let ownsTarget = true;
   const startedAt = Date.now();
-  let answerText = "";
-  let answerMarkdown = "";
   let answerMessageId: string | undefined;
-  let answerHtml = "";
   let runStatus: "attempted" | "complete" | "cancelled" = "attempted";
   let connectionClosedUnexpectedly = false;
   let stopThinkingMonitor: (() => void) | null = null;
@@ -1298,7 +1487,7 @@ async function runBrowserModeInternal(
       } else {
         logger("Applying inline cookies (skipping Chrome profile read and Keychain prompt)");
       }
-      // Learned: always sync cookies before the first navigation so /backend-api/me succeeds.
+      // The first navigation must already have the cookies needed by /backend-api/me.
       const cookieCount = await syncCookies(Network, config.url, config.chromeProfile, logger, {
         allowErrors: config.allowCookieErrors ?? false,
         filterNames: config.cookieNames ?? undefined,
@@ -1334,7 +1523,6 @@ async function runBrowserModeInternal(
     });
 
     if (cookieSyncEnabled && !manualLogin && (appliedCookies ?? 0) === 0 && !config.inlineCookies) {
-      // Learned: if the profile has no ChatGPT cookies, browser mode will just bounce to login.
       // Fail early so the user knows to sign in.
       throw new BrowserAutomationError(
         "No ChatGPT cookies were applied from your Chrome profile; cannot proceed in browser mode. " +
@@ -1374,7 +1562,7 @@ async function runBrowserModeInternal(
       // then hop to the requested URL if it differs.
       await raceWithDisconnect(navigateToChatGPT(Page, Runtime, baseUrl, logger));
       await raceWithDisconnect(ensureNotBlocked(Runtime, config.headless, logger));
-      // Learned: login checks must happen on the base domain before jumping into project URLs.
+      // Check login on the base domain before navigating to a project.
       await raceWithDisconnect(
         waitForLogin({
           runtime: Runtime,
@@ -1656,7 +1844,6 @@ async function runBrowserModeInternal(
         );
       }
       let baselineTurns = await readConversationTurnCount(Runtime, logger);
-      // Learned: return baselineTurns so assistant polling can ignore earlier content.
       const providerState: Record<string, unknown> = {
         runtime: Runtime,
         input: Input,
@@ -1801,50 +1988,14 @@ async function runBrowserModeInternal(
       runStatus = "complete";
       const durationMs = Date.now() - startedAt;
       const tokens = estimateTokenCount(researchResult.text);
-      const reportArtifact = await saveOptionalArtifact(
-        () =>
-          saveDeepResearchReportArtifact({
-            sessionId: options.sessionId,
-            reportMarkdown: researchResult.text,
-            conversationUrl: lastUrl,
-            logger,
-          }),
-        logger,
-      );
-      const providerCapture = await runProviderNativeCapture({
+      const { savedArtifacts, providerCapture, archive } = await saveResearchArtifacts({
         Runtime,
         config,
-        conversationUrl: lastUrl,
+        logger,
         sessionId: options.sessionId,
-        answerMarkdown: researchResult.text,
-        logger,
-      });
-      const transcriptArtifact = await saveOptionalArtifact(
-        () =>
-          saveBrowserTranscriptArtifact({
-            sessionId: options.sessionId,
-            prompt: promptText,
-            answerMarkdown: researchResult.text,
-            conversationUrl: lastUrl,
-            artifacts: appendArtifacts(
-              appendArtifacts(undefined, [reportArtifact]),
-              providerCapture.artifacts,
-            ),
-            logger,
-          }),
-        logger,
-      );
-      const savedArtifacts = appendArtifacts(
-        appendArtifacts(undefined, [reportArtifact, transcriptArtifact]),
-        providerCapture.artifacts,
-      );
-      const archive = await maybeArchiveCompletedConversation({
-        Runtime,
-        logger,
-        config,
-        conversationUrl: lastUrl,
-        followUpCount: 0,
-        requiredArtifactsSaved: Boolean(reportArtifact && transcriptArtifact),
+        promptText,
+        conversationUrl: () => lastUrl,
+        reportMarkdown: researchResult.text,
       });
       return {
         answerText: researchResult.text,
@@ -1935,7 +2086,7 @@ async function runBrowserModeInternal(
     const captureAssistantTurn = async (
       turnPrompt: string,
       label: string,
-    ): Promise<BrowserConversationTurn & { answerHtml: string }> => {
+    ): Promise<CapturedTurn> => {
       let turnAnswer: AssistantAnswer;
       try {
         await updateConversationHint("assistant-wait", 15_000).catch(() => false);
@@ -2054,7 +2205,6 @@ async function runBrowserModeInternal(
           allowMarkdownUpdate: !copiedMarkdown,
         }));
 
-      // Final sanity check: ensure we didn't accidentally capture the user prompt instead of the assistant turn.
       const finalSnapshot = await readAssistantSnapshot(
         Runtime,
         baselineTurns ?? undefined,
@@ -2077,53 +2227,17 @@ async function runBrowserModeInternal(
         }
       }
 
-      // Detect prompt echo using normalized comparison (whitespace-insensitive).
-      const alignedEcho = alignPromptEchoPair(
-        turnAnswerText,
-        turnAnswerMarkdown,
-        promptEchoMatcher,
-        copiedMarkdown ? logger : undefined,
+      ({ answerText: turnAnswerText, answerMarkdown: turnAnswerMarkdown } = await recoverPromptEcho(
         {
-          text: "Aligned assistant response text to copied markdown after prompt echo",
-          markdown: "Aligned assistant markdown to response text after prompt echo",
+          answerText: turnAnswerText,
+          answerMarkdown: turnAnswerMarkdown,
+          matcher: promptEchoMatcher,
+          logger,
+          copied: Boolean(copiedMarkdown),
+          readSnapshot: () =>
+            readAssistantSnapshot(Runtime, baselineTurns ?? undefined, expectedConversationId()),
         },
-      );
-      turnAnswerText = alignedEcho.answerText;
-      turnAnswerMarkdown = alignedEcho.answerMarkdown;
-      const isPromptEcho = alignedEcho.isEcho;
-      if (isPromptEcho) {
-        logger("Detected prompt echo in response; waiting for actual assistant response...");
-        const deadline = Date.now() + 15_000;
-        let bestText: string | null = null;
-        let stableCount = 0;
-        while (Date.now() < deadline) {
-          const snapshot = await readAssistantSnapshot(
-            Runtime,
-            baselineTurns ?? undefined,
-            expectedConversationId(),
-          ).catch(() => null);
-          throwIfAssistantUiError(snapshot);
-          const text = typeof snapshot?.text === "string" ? snapshot.text.trim() : "";
-          const isStillEcho = !text || Boolean(promptEchoMatcher?.isEcho(text));
-          if (!isStillEcho) {
-            if (!bestText || text.length > bestText.length) {
-              bestText = text;
-              stableCount = 0;
-            } else if (text === bestText) {
-              stableCount += 1;
-            }
-            if (stableCount >= 2) {
-              break;
-            }
-          }
-          await new Promise((resolve) => setTimeout(resolve, 300));
-        }
-        if (bestText) {
-          logger("Recovered assistant response after detecting prompt echo");
-          turnAnswerText = bestText;
-          turnAnswerMarkdown = bestText;
-        }
-      }
+      ));
       const minAnswerChars = 16;
       if (turnAnswerText.trim().length > 0 && turnAnswerText.trim().length < minAnswerChars) {
         const deadline = Date.now() + 12_000;
@@ -2163,12 +2277,7 @@ async function runBrowserModeInternal(
       };
     };
 
-    const turns: BrowserConversationTurn[] = [];
-    const initialTurn = await captureAssistantTurn(promptText, "Initial response");
-    turns.push(initialTurn);
-    answerText = initialTurn.answerText;
-    answerMarkdown = initialTurn.answerMarkdown;
-    answerHtml = initialTurn.answerHtml;
+    const turns = [await captureAssistantTurn(promptText, "Initial response")];
 
     for (let index = 0; index < followUpPrompts.length; index += 1) {
       const followUpPrompt = followUpPrompts[index];
@@ -2196,95 +2305,34 @@ async function runBrowserModeInternal(
       }
       const turn = await captureAssistantTurn(followUpPrompt, `Follow-up ${index + 1}`);
       turns.push({ ...turn, prompt: followUpPrompt });
-      answerText = turn.answerText;
-      answerMarkdown = turn.answerMarkdown;
-      answerHtml = turn.answerHtml;
-    }
-
-    if (turns.length > 1) {
-      const formatted = formatBrowserTurnTranscript(turns);
-      answerText = formatted.answerText;
-      answerMarkdown = formatted.answerMarkdown;
-      answerHtml = "";
     }
     if (connectionClosedUnexpectedly) {
       // Bail out on mid-run disconnects so the session stays reattachable.
       throw new Error("Chrome disconnected before completion");
     }
-    const imageArtifacts = await collectGeneratedImageArtifacts({
-      Browser: client.Browser,
-      Client: client,
-      Page,
-      Runtime,
-      Network,
-      logger,
-      minTurnIndex: imageArtifactMinTurnIndex,
-      sessionId: options.sessionId,
-      generateImagePath: options.generateImagePath,
-      outputPath: options.outputPath,
+    const {
       answerText,
-      waitTimeoutMs: options.config?.timeoutMs,
-      checkBlockingUiWarning: createBlockingUiWarningCheck({
-        Runtime,
-        logger,
-        stage: "image-artifact-wait",
-        waitTarget: "generated image artifacts",
-        buildRuntimeDiagnostics,
-      }),
-    });
-    answerText = imageArtifacts.answerText || answerText;
-    if (imageArtifacts.markdownSuffix) {
-      answerMarkdown += imageArtifacts.markdownSuffix;
-    }
-    const fileArtifacts = await collectChatGptFileArtifacts({
-      Browser: client.Browser,
-      Client: client,
-      Page,
-      Runtime,
-      Network,
-      answerText: [answerText, answerMarkdown, answerHtml].filter(Boolean).join("\n"),
-      logger,
-      minTurnIndex: imageArtifactMinTurnIndex,
-      sessionId: options.sessionId,
-    });
-    const savedImageArtifacts = appendArtifacts(undefined, imageArtifacts.savedImages);
-    const savedBrowserArtifacts = appendArtifacts(savedImageArtifacts, fileArtifacts.savedFiles);
-    const providerCapture = await runProviderNativeCapture({
-      Runtime,
-      config,
-      conversationUrl: lastUrl,
-      sessionId: options.sessionId,
       answerMarkdown,
-      answerMessageId,
-      logger,
-    });
-    const browserArtifactsWithCapture = appendArtifacts(
-      savedBrowserArtifacts,
-      providerCapture.artifacts,
-    );
-    const transcriptArtifact = await saveOptionalArtifact(
-      () =>
-        saveBrowserTranscriptArtifact({
-          sessionId: options.sessionId,
-          prompt: promptText,
-          answerMarkdown,
-          conversationUrl: lastUrl,
-          artifacts: browserArtifactsWithCapture,
-          logger,
-        }),
-      logger,
-    );
-    const savedArtifacts = appendArtifacts(browserArtifactsWithCapture, [transcriptArtifact]);
-    const archive = await maybeArchiveCompletedConversation({
+      answerHtml,
+      savedArtifacts,
+      providerCapture,
+      imageArtifacts,
+      fileArtifacts,
+      archive,
+    } = await saveAnswerArtifacts({
       Runtime,
-      logger,
       config,
-      conversationUrl: lastUrl,
-      followUpCount: followUpPrompts.length,
-      requiredArtifactsSaved:
-        Boolean(transcriptArtifact) &&
-        imageArtifacts.savedImages.length === imageArtifacts.imageCount &&
-        fileArtifacts.savedFiles.length === fileArtifacts.fileCount,
+      logger,
+      sessionId: options.sessionId,
+      promptText,
+      conversationUrl: () => lastUrl,
+      client,
+      options,
+      turns,
+      imageArtifactMinTurnIndex,
+      answerMessageId,
+      canSaveBrowserDownloadsLocally: true,
+      buildRuntimeDiagnostics,
     });
     runStatus = "complete";
     const durationMs = Date.now() - startedAt;
@@ -2724,8 +2772,7 @@ async function maybeRecoverLongAssistantResponse({
   logger: BrowserLogger;
   allowMarkdownUpdate: boolean;
 }): Promise<{ answerText: string; answerMarkdown: string }> {
-  // Learned: long streaming responses can still be rendering after initial capture.
-  // Add a brief delay and re-poll to catch any additional content (#71).
+  // The last DOM update can trail a long stream (#71).
   const capturedLength = answerText.trim().length;
   if (capturedLength <= 500) {
     return { answerText, answerMarkdown };
@@ -2893,10 +2940,7 @@ async function runRemoteBrowserMode(
     void conversationUrlMonitor?.schedule("post-submit", config.timeoutMs ?? 120_000);
   };
   const startedAt = Date.now();
-  let answerText = "";
-  let answerMarkdown = "";
   let answerMessageId: string | undefined;
-  let answerHtml = "";
   let connectionClosedUnexpectedly = false;
   let runStatus: "attempted" | "complete" | "cancelled" = "attempted";
   let stopThinkingMonitor: (() => void) | null = null;
@@ -3296,50 +3340,14 @@ async function runRemoteBrowserMode(
       await activeConversationUrlMonitor.update("post-deep-research", 15_000).catch(() => false);
       const durationMs = Date.now() - startedAt;
       const tokens = estimateTokenCount(researchResult.text);
-      const reportArtifact = await saveOptionalArtifact(
-        () =>
-          saveDeepResearchReportArtifact({
-            sessionId: options.sessionId,
-            reportMarkdown: researchResult.text,
-            conversationUrl: lastUrl,
-            logger,
-          }),
-        logger,
-      );
-      const providerCapture = await runProviderNativeCapture({
+      const { savedArtifacts, providerCapture, archive } = await saveResearchArtifacts({
         Runtime,
         config,
-        conversationUrl: lastUrl,
+        logger,
         sessionId: options.sessionId,
-        answerMarkdown: researchResult.text,
-        logger,
-      });
-      const transcriptArtifact = await saveOptionalArtifact(
-        () =>
-          saveBrowserTranscriptArtifact({
-            sessionId: options.sessionId,
-            prompt: promptText,
-            answerMarkdown: researchResult.text,
-            conversationUrl: lastUrl,
-            artifacts: appendArtifacts(
-              appendArtifacts(undefined, [reportArtifact]),
-              providerCapture.artifacts,
-            ),
-            logger,
-          }),
-        logger,
-      );
-      const savedArtifacts = appendArtifacts(
-        appendArtifacts(undefined, [reportArtifact, transcriptArtifact]),
-        providerCapture.artifacts,
-      );
-      const archive = await maybeArchiveCompletedConversation({
-        Runtime,
-        logger,
-        config,
-        conversationUrl: lastUrl,
-        followUpCount: 0,
-        requiredArtifactsSaved: Boolean(reportArtifact && transcriptArtifact),
+        promptText,
+        conversationUrl: () => lastUrl,
+        reportMarkdown: researchResult.text,
       });
       runStatus = "complete";
       return {
@@ -3427,7 +3435,7 @@ async function runRemoteBrowserMode(
     const captureAssistantTurn = async (
       turnPrompt: string,
       label: string,
-    ): Promise<BrowserConversationTurn & { answerHtml: string }> => {
+    ): Promise<CapturedTurn> => {
       let turnAnswer: AssistantAnswer;
       try {
         await activeConversationUrlMonitor.update("assistant-wait", 15_000).catch(() => false);
@@ -3542,7 +3550,6 @@ async function runRemoteBrowserMode(
           allowMarkdownUpdate: !copiedMarkdown,
         }));
 
-      // Final sanity check: ensure we didn't accidentally capture the user prompt instead of the assistant turn.
       const finalSnapshot = await readAssistantSnapshot(
         Runtime,
         baselineTurns ?? undefined,
@@ -3560,54 +3567,18 @@ async function runRemoteBrowserMode(
         turnAnswerMarkdown = finalText;
       }
 
-      // Detect prompt echo using normalized comparison (whitespace-insensitive).
       const promptEchoMatcher = buildPromptEchoMatcher(turnPrompt);
-      const alignedEcho = alignPromptEchoPair(
-        turnAnswerText,
-        turnAnswerMarkdown,
-        promptEchoMatcher,
-        copiedMarkdown ? logger : undefined,
+      ({ answerText: turnAnswerText, answerMarkdown: turnAnswerMarkdown } = await recoverPromptEcho(
         {
-          text: "Aligned assistant response text to copied markdown after prompt echo",
-          markdown: "Aligned assistant markdown to response text after prompt echo",
+          answerText: turnAnswerText,
+          answerMarkdown: turnAnswerMarkdown,
+          matcher: promptEchoMatcher,
+          logger,
+          copied: Boolean(copiedMarkdown),
+          readSnapshot: () =>
+            readAssistantSnapshot(Runtime, baselineTurns ?? undefined, expectedConversationId()),
         },
-      );
-      turnAnswerText = alignedEcho.answerText;
-      turnAnswerMarkdown = alignedEcho.answerMarkdown;
-      const isPromptEcho = alignedEcho.isEcho;
-      if (isPromptEcho) {
-        logger("Detected prompt echo in response; waiting for actual assistant response...");
-        const deadline = Date.now() + 15_000;
-        let bestText: string | null = null;
-        let stableCount = 0;
-        while (Date.now() < deadline) {
-          const snapshot = await readAssistantSnapshot(
-            Runtime,
-            baselineTurns ?? undefined,
-            expectedConversationId(),
-          ).catch(() => null);
-          throwIfAssistantUiError(snapshot);
-          const text = typeof snapshot?.text === "string" ? snapshot.text.trim() : "";
-          const isStillEcho = !text || Boolean(promptEchoMatcher?.isEcho(text));
-          if (!isStillEcho) {
-            if (!bestText || text.length > bestText.length) {
-              bestText = text;
-              stableCount = 0;
-            } else if (text === bestText) {
-              stableCount += 1;
-            }
-            if (stableCount >= 2) {
-              break;
-            }
-          }
-          await new Promise((resolve) => setTimeout(resolve, 300));
-        }
-        if (bestText) {
-          logger("Recovered assistant response after detecting prompt echo");
-          turnAnswerText = bestText;
-          turnAnswerMarkdown = bestText;
-        }
-      }
+      ));
       answerMessageId = turnAnswer.meta.messageId ?? undefined;
       return {
         label,
@@ -3618,12 +3589,7 @@ async function runRemoteBrowserMode(
     };
 
     const followUpPrompts = normalizeBrowserFollowUpPrompts(options.followUpPrompts);
-    const turns: BrowserConversationTurn[] = [];
-    const initialTurn = await captureAssistantTurn(promptText, "Initial response");
-    turns.push(initialTurn);
-    answerText = initialTurn.answerText;
-    answerMarkdown = initialTurn.answerMarkdown;
-    answerHtml = initialTurn.answerHtml;
+    const turns = [await captureAssistantTurn(promptText, "Initial response")];
 
     for (let index = 0; index < followUpPrompts.length; index += 1) {
       const followUpPrompt = followUpPrompts[index];
@@ -3645,92 +3611,30 @@ async function runRemoteBrowserMode(
       baselineAssistantText = submission.baselineAssistantText;
       const turn = await captureAssistantTurn(followUpPrompt, `Follow-up ${index + 1}`);
       turns.push({ ...turn, prompt: followUpPrompt });
-      answerText = turn.answerText;
-      answerMarkdown = turn.answerMarkdown;
-      answerHtml = turn.answerHtml;
     }
-
-    if (turns.length > 1) {
-      const formatted = formatBrowserTurnTranscript(turns);
-      answerText = formatted.answerText;
-      answerMarkdown = formatted.answerMarkdown;
-      answerHtml = "";
-    }
-    const canSaveBrowserDownloadsLocally = isLocalChromeHost(host);
-    const imageArtifacts = await collectGeneratedImageArtifacts({
-      Browser: canSaveBrowserDownloadsLocally ? client.Browser : undefined,
-      Client: canSaveBrowserDownloadsLocally ? client : undefined,
-      Page: canSaveBrowserDownloadsLocally ? Page : undefined,
-      Runtime,
-      Network,
-      logger,
-      minTurnIndex: imageArtifactMinTurnIndex,
-      sessionId: options.sessionId,
-      generateImagePath: options.generateImagePath,
-      outputPath: options.outputPath,
+    const {
       answerText,
-      waitTimeoutMs: options.config?.timeoutMs,
-      checkBlockingUiWarning: createBlockingUiWarningCheck({
-        Runtime,
-        logger,
-        stage: "image-artifact-wait",
-        waitTarget: "generated image artifacts",
-        buildRuntimeDiagnostics,
-      }),
-    });
-    answerText = imageArtifacts.answerText || answerText;
-    if (imageArtifacts.markdownSuffix) {
-      answerMarkdown += imageArtifacts.markdownSuffix;
-    }
-    const fileArtifacts = await collectChatGptFileArtifacts({
-      Browser: client.Browser,
-      Client: client,
-      Page,
-      Runtime,
-      Network,
-      answerText: [answerText, answerMarkdown, answerHtml].filter(Boolean).join("\n"),
-      logger,
-      minTurnIndex: imageArtifactMinTurnIndex,
-      sessionId: options.sessionId,
-    });
-    const savedImageArtifacts = appendArtifacts(undefined, imageArtifacts.savedImages);
-    const savedBrowserArtifacts = appendArtifacts(savedImageArtifacts, fileArtifacts.savedFiles);
-    const providerCapture = await runProviderNativeCapture({
-      Runtime,
-      config,
-      conversationUrl: lastUrl,
-      sessionId: options.sessionId,
       answerMarkdown,
-      answerMessageId,
-      logger,
-    });
-    const browserArtifactsWithCapture = appendArtifacts(
-      savedBrowserArtifacts,
-      providerCapture.artifacts,
-    );
-    const transcriptArtifact = await saveOptionalArtifact(
-      () =>
-        saveBrowserTranscriptArtifact({
-          sessionId: options.sessionId,
-          prompt: promptText,
-          answerMarkdown,
-          conversationUrl: lastUrl,
-          artifacts: browserArtifactsWithCapture,
-          logger,
-        }),
-      logger,
-    );
-    const savedArtifacts = appendArtifacts(browserArtifactsWithCapture, [transcriptArtifact]);
-    const archive = await maybeArchiveCompletedConversation({
+      answerHtml,
+      savedArtifacts,
+      providerCapture,
+      imageArtifacts,
+      fileArtifacts,
+      archive,
+    } = await saveAnswerArtifacts({
       Runtime,
-      logger,
       config,
-      conversationUrl: lastUrl,
-      followUpCount: followUpPrompts.length,
-      requiredArtifactsSaved:
-        Boolean(transcriptArtifact) &&
-        imageArtifacts.savedImages.length === imageArtifacts.imageCount &&
-        fileArtifacts.savedFiles.length === fileArtifacts.fileCount,
+      logger,
+      sessionId: options.sessionId,
+      promptText,
+      conversationUrl: () => lastUrl,
+      client,
+      options,
+      turns,
+      imageArtifactMinTurnIndex,
+      answerMessageId,
+      canSaveBrowserDownloadsLocally: isLocalChromeHost(host),
+      buildRuntimeDiagnostics,
     });
     const durationMs = Date.now() - startedAt;
     const answerChars = answerText.length;
@@ -3881,7 +3785,19 @@ async function runRemoteBrowserMode(
 export { estimateTokenCount } from "./utils.js";
 export { resolveBrowserConfig, DEFAULT_BROWSER_CONFIG } from "./config.js";
 
+export {
+  shouldPreserveBrowserOnError as shouldPreserveBrowserOnErrorForTest,
+  classifyPreservedBrowserError as classifyPreservedBrowserErrorForTest,
+  maybeArchiveCompletedConversation as maybeArchiveCompletedConversationForTest,
+  runSubmissionWithRecovery as runSubmissionWithRecoveryForTest,
+  resolveRemoteTabLeaseProfileDir as resolveRemoteTabLeaseProfileDirForTest,
+  isLocalChromeHost as isLocalChromeHostForTest,
+  acquireManualLoginChromeForRun as acquireManualLoginChromeForRunForTest,
+  shouldPreferSystemTmpDir as shouldPreferSystemTmpDirForTest,
+};
+
 export const __test__ = {
+  recoverPromptEcho,
   assertManualLoginProfileReadyForRun,
   closeRemoteConnectionAfterRun,
   classifyChatGptUiWarningText,
@@ -3916,19 +3832,6 @@ export {
   uploadAttachmentFile,
   waitForAttachmentCompletion,
 } from "./pageActions.js";
-
-export async function acquireManualLoginChromeForRunForTest(
-  userDataDir: string,
-  config: ReturnType<typeof resolveBrowserConfig>,
-  logger: BrowserLogger,
-  sessionId: string | undefined,
-  deps: {
-    maybeReuse?: typeof maybeReuseRunningChrome;
-    launch?: typeof launchChrome;
-  },
-): Promise<{ chrome: BrowserChrome; reusedChrome: LaunchedChrome | null }> {
-  return acquireManualLoginChromeForRun(userDataDir, config, logger, sessionId, deps);
-}
 
 export function isWebSocketClosureError(error: Error): boolean {
   const message = error.message.toLowerCase();
@@ -4235,12 +4138,4 @@ function shouldPreferSystemTmpDir(
   }
   const firstSegment = relativeToHome.split(path.sep, 1)[0];
   return Boolean(firstSegment?.startsWith("."));
-}
-
-export function shouldPreferSystemTmpDirForTest(
-  platform: NodeJS.Platform,
-  tmpDir: string,
-  homeDir: string,
-): boolean {
-  return shouldPreferSystemTmpDir(platform, tmpDir, homeDir);
 }

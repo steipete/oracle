@@ -1,6 +1,5 @@
 import type { BrowserSessionConfig } from "../sessionStore.js";
 import type { BrowserRunResult } from "../browserMode.js";
-import type { BrowserAttachment } from "../browser/types.js";
 import type { SessionArtifactValidation } from "../sessionManager.js";
 
 export const MAX_REMOTE_ARTIFACT_BYTES = 512 * 1024 * 1024;
@@ -101,8 +100,3 @@ export type RemoteRunEvent =
     }
   | { type: "result"; result: BrowserRunResult }
   | { type: "error"; message: string };
-
-export interface SerializedAttachment extends BrowserAttachment {
-  fileName: string;
-  contentBase64: string;
-}
