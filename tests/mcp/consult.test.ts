@@ -3,9 +3,9 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, expect, test, vi } from "vitest";
 import { z } from "zod";
+import { registeredTool } from "./registeredTool.js";
 import { sessionStore, type SessionModelRun } from "../../src/sessionStore.js";
-import { applyConsultPreset } from "../../src/mcp/consultPresets.ts";
-import { consultInputSchema } from "../../src/mcp/types.ts";
+import { applyConsultPreset, consultInputSchema } from "../../src/mcp/types.ts";
 import { setOracleHomeDirOverrideForTest } from "../../src/oracleHome.js";
 import {
   buildConsultBrowserConfig,
@@ -18,7 +18,16 @@ import {
   summarizeModelRunsForConsult,
 } from "../../src/mcp/tools/consult.ts";
 
-describe("summarizeModelRunsForConsult", () => {
+describe("MCP consult", () => {
+  const { inputSchema, call: handler } = registeredTool(registerConsultTool);
+
+  test("advertises every accepted field and rejects unrecognized input before scheduling", () => {
+    expect(Object.keys(consultInputSchema.shape)).toEqual(
+      Object.keys(z.toJSONSchema(inputSchema).properties ?? {}),
+    );
+    expect(consultInputSchema.safeParse({ prompt: "test", unsupported: true }).success).toBe(false);
+  });
+
   test("starts a detached consult and returns a durable session id", async () => {
     const home = mkdtempSync(path.join(tmpdir(), "oracle-home-"));
     setOracleHomeDirOverrideForTest(home);
@@ -41,7 +50,7 @@ describe("summarizeModelRunsForConsult", () => {
         },
         {
           log: vi.fn(async () => undefined),
-          launchDetached: launchDetached as never,
+          launchDetached,
         },
       );
       const structured = result.structuredContent as {
@@ -52,10 +61,10 @@ describe("summarizeModelRunsForConsult", () => {
 
       expect(result.isError).not.toBe(true);
       expect(structured).toMatchObject({ status: "running", detached: true });
-      expect(structured.sessionId).toBeTruthy();
+      if (!structured.sessionId) throw new Error("Detached consult returned no session id");
       expect(launchDetached).toHaveBeenCalledTimes(1);
 
-      const stored = await sessionStore.readSession(structured.sessionId!);
+      const stored = await sessionStore.readSession(structured.sessionId);
       expect(stored).toMatchObject({
         status: "running",
         lifecycle: {
@@ -90,7 +99,7 @@ describe("summarizeModelRunsForConsult", () => {
         },
         {
           log: vi.fn(async () => undefined),
-          launchDetached: launchDetached as never,
+          launchDetached,
         },
       );
 
@@ -155,15 +164,10 @@ describe("summarizeModelRunsForConsult", () => {
   });
 
   test("keeps the registered MCP input schema JSON-schema compatible", () => {
-    let inputSchema: z.ZodType | undefined;
-    registerConsultTool({
-      registerTool: (_name: string, def: unknown) => {
-        inputSchema = (def as { inputSchema: z.ZodType }).inputSchema;
-      },
-    } as unknown as Parameters<typeof registerConsultTool>[0]);
-
-    expect(inputSchema).toBeDefined();
-    expect(() => z.toJSONSchema(inputSchema!)).not.toThrow();
+    expect(z.toJSONSchema(inputSchema)).toMatchObject({
+      required: expect.arrayContaining(["prompt"]),
+      properties: expect.objectContaining({ browserThinkingTime: expect.any(Object) }),
+    });
   });
 
   test("maps per-model metadata into consult summaries", () => {
@@ -693,19 +697,6 @@ describe("summarizeModelRunsForConsult", () => {
     setOracleHomeDirOverrideForTest(home);
     const imagePath = path.join(home, "generated", "from-mcp.png");
     try {
-      const handlers: Array<(input: unknown) => Promise<unknown>> = [];
-      registerConsultTool({
-        registerTool: (
-          _name: string,
-          _def: unknown,
-          fn: (input: unknown, context: unknown) => Promise<unknown>,
-        ) => {
-          handlers.push((input) => fn(input, { mcpReq: { log: async () => undefined } }));
-        },
-      } as unknown as Parameters<typeof registerConsultTool>[0]);
-      const handler = handlers[0];
-      if (!handler) throw new Error("handler not registered");
-
       const result = (await handler({
         dryRun: true,
         engine: "browser",
@@ -749,19 +740,6 @@ describe("summarizeModelRunsForConsult", () => {
     const home = mkdtempSync(path.join(tmpdir(), "oracle-home-"));
     setOracleHomeDirOverrideForTest(home);
     try {
-      const handlers: Array<(input: unknown) => Promise<unknown>> = [];
-      registerConsultTool({
-        registerTool: (
-          _name: string,
-          _def: unknown,
-          fn: (input: unknown, context: unknown) => Promise<unknown>,
-        ) => {
-          handlers.push((input) => fn(input, { mcpReq: { log: async () => undefined } }));
-        },
-      } as unknown as Parameters<typeof registerConsultTool>[0]);
-      const handler = handlers[0];
-      if (!handler) throw new Error("handler not registered");
-
       const result = (await handler({
         dryRun: true,
         engine: "browser",
@@ -787,19 +765,6 @@ describe("summarizeModelRunsForConsult", () => {
     process.env.ORACLE_REMOTE_HOST = "remote.example:8080";
     process.env.ORACLE_REMOTE_TOKEN = "remote-token";
     try {
-      const handlers: Array<(input: unknown) => Promise<unknown>> = [];
-      registerConsultTool({
-        registerTool: (
-          _name: string,
-          _def: unknown,
-          fn: (input: unknown, context: unknown) => Promise<unknown>,
-        ) => {
-          handlers.push((input) => fn(input, { mcpReq: { log: async () => undefined } }));
-        },
-      } as unknown as Parameters<typeof registerConsultTool>[0]);
-      const handler = handlers[0];
-      if (!handler) throw new Error("handler not registered");
-
       const result = (await handler({
         dryRun: true,
         engine: "browser",
@@ -825,19 +790,6 @@ describe("summarizeModelRunsForConsult", () => {
     const home = mkdtempSync(path.join(tmpdir(), "oracle-home-"));
     setOracleHomeDirOverrideForTest(home);
     try {
-      const handlers: Array<(input: unknown) => Promise<unknown>> = [];
-      registerConsultTool({
-        registerTool: (
-          _name: string,
-          _def: unknown,
-          fn: (input: unknown, context: unknown) => Promise<unknown>,
-        ) => {
-          handlers.push((input) => fn(input, { mcpReq: { log: async () => undefined } }));
-        },
-      } as unknown as Parameters<typeof registerConsultTool>[0]);
-      const handler = handlers[0];
-      if (!handler) throw new Error("handler not registered");
-
       const result = (await handler({
         dryRun: true,
         engine: "api",
@@ -856,19 +808,6 @@ describe("summarizeModelRunsForConsult", () => {
   });
 
   test("rejects unsupported consult fields instead of silently ignoring them", async () => {
-    const handlers: Array<(input: unknown) => Promise<unknown>> = [];
-    registerConsultTool({
-      registerTool: (
-        _name: string,
-        _def: unknown,
-        fn: (input: unknown, context: unknown) => Promise<unknown>,
-      ) => {
-        handlers.push((input) => fn(input, { mcpReq: { log: async () => undefined } }));
-      },
-    } as unknown as Parameters<typeof registerConsultTool>[0]);
-    const handler = handlers[0];
-    if (!handler) throw new Error("handler not registered");
-
     const result = (await handler({
       dryRun: true,
       engine: "browser",

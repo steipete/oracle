@@ -1,6 +1,7 @@
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { registeredTool } from "./registeredTool.js";
 import { beforeEach, describe, expect, test, vi } from "vitest";
 
 const loadUserConfig = vi.fn(async () => ({
@@ -30,30 +31,13 @@ vi.mock("../../src/browser/projectSourcesRunner.js", () => ({ runBrowserProjectS
 const { registerProjectSourcesTool } = await import("../../src/mcp/tools/projectSources.ts");
 
 describe("project_sources MCP tool", () => {
-  let handler: ((input: unknown) => Promise<unknown>) | null = null;
-  const sendLoggingMessage = vi.fn(async () => undefined);
-
+  const { call: handler } = registeredTool(registerProjectSourcesTool);
   beforeEach(() => {
-    handler = null;
-    loadUserConfig.mockClear();
-    resolveRemoteServiceConfig.mockClear();
-    runBrowserProjectSources.mockClear();
-    sendLoggingMessage.mockClear();
-    registerProjectSourcesTool({
-      registerTool: (
-        _name: string,
-        _def: unknown,
-        fn: (input: unknown, context: unknown) => Promise<unknown>,
-      ) => {
-        handler = (input) => fn(input, { mcpReq: { log: sendLoggingMessage } });
-      },
-      server: { sendLoggingMessage },
-    } as unknown as Parameters<typeof registerProjectSourcesTool>[0]);
-    if (!handler) throw new Error("handler not registered");
+    vi.clearAllMocks();
   });
 
   test("requires explicit confirmation for persistent source mutations", async () => {
-    const result = (await handler?.({
+    const result = (await handler({
       operation: "add",
       files: ["/tmp/context.md"],
     })) as { isError?: boolean; content: Array<{ text: string }> };
@@ -69,7 +53,7 @@ describe("project_sources MCP tool", () => {
       const filePath = path.join(dir, "architecture.md");
       await writeFile(filePath, "shared project context\n", "utf8");
 
-      const result = (await handler?.({
+      const result = (await handler({
         operation: "add",
         files: [filePath],
         dryRun: true,
