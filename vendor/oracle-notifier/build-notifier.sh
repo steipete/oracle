@@ -60,7 +60,7 @@ cat > "$CONTENTS/Info.plist" <<'PLIST'
 PLIST
 
 # Compile Swift helper (arm64)
-swiftc -target arm64-apple-macos13 -o "$MACOS/OracleNotifier" OracleNotifier.swift -framework Foundation -framework UserNotifications
+swiftc -swift-version 6 -target arm64-apple-macos13 -o "$MACOS/OracleNotifier" OracleNotifier.swift -framework Foundation -framework UserNotifications
 
 echo "Signing with $IDENTITY"
 if ! codesign --force --deep --options runtime --timestamp --sign "$IDENTITY" "$APP"; then

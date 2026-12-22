@@ -105,6 +105,7 @@ describe("Gemini Client", () => {
         },
       ],
       config: {
+        httpOptions: { apiVersion: "v1beta" },
         systemInstruction: { role: "system", parts: [{ text: "System prompt" }] },
         tools: undefined,
         maxOutputTokens: 100,

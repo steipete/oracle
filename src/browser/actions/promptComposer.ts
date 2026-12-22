@@ -681,7 +681,6 @@ async function attemptSendButton(
     );
   }
   const script = `(() => {
-    ${buildClickDispatcher()}
     const selectors = ${JSON.stringify(SEND_BUTTON_SELECTORS)};
     const isVisible = (node) => {
       if (!(node instanceof HTMLElement)) return false;
@@ -722,9 +721,8 @@ async function attemptSendButton(
       if (!hit || !button.contains(hit)) return { status: 'settling' };
       return { status: 'point', x, y };
     }
-    // Last-resort fallback for unusual DOMs where the button is visible but has no useful rect.
-    dispatchClickSequence(button);
-    return { status: 'clicked' };
+    // A synthetic click cannot prove which run sent the first message.
+    return { status: 'settling' };
   })()`;
 
   const timeoutMs = sendButtonTimeoutMs(attachmentNames, attachmentTimeoutMs);
@@ -772,7 +770,7 @@ async function attemptSendButton(
     }
     const { result } = await Runtime.evaluate({ expression: script, returnByValue: true });
     const value = result.value as
-      | { status?: "clicked" | "missing" | "point" | "settling"; x?: number; y?: number }
+      | { status?: "missing" | "point" | "settling"; x?: number; y?: number }
       | string
       | undefined;
     const status = typeof value === "string" ? value : value?.status;
@@ -794,9 +792,6 @@ async function attemptSendButton(
       }
       const { x, y } = value;
       await dispatchSend(Runtime, archiveRunId, () => clickTrustedPoint(Runtime, Input, x, y));
-      return true;
-    }
-    if (status === "clicked") {
       return true;
     }
     previousPoint = undefined;

@@ -7,6 +7,8 @@ Oracle supports Gemini in two distinct ways:
 
 ## Usage (API)
 
+Oracle keeps using the Gemini Developer API `v1beta` endpoint for preview models and stable IDs. Vertex AI requests use `v1beta1`.
+
 The `gemini` API alias now selects **Gemini 4 Carbon**. Explicit stable targets include `gemini-4-neon`, `gemini-4-hydrogen`, `gemini-3.8-flash`, `gemini-3.6-flash`, and `gemini-3.5-flash-lite`. See [models](models.md) for pricing and limits. New API IDs are rejected in web mode until their web routing is verified; use `--engine api`.
 
 1. **Get an API Key:** Obtain a key from [Google AI Studio](https://aistudio.google.com/).

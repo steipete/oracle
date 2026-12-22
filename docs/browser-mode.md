@@ -103,7 +103,7 @@ Notes:
 
 Browser mode recognizes the Chat/Work layout as well as the older conversation markup, including Japanese effort triggers, assistant copy/regenerate controls, and completion announcements. New chats switch to Chat when necessary; an existing Work conversation is still rejected during follow-up. Submitted prompt identity and Markdown capture use the same conversation markers across initial capture and recovery.
 
-For text-only prompts, Oracle waits up to 20 seconds for Send to become available before falling back to Enter. If a button appears but never settles, Oracle stops to avoid a duplicate submission.
+For text-only prompts, Oracle waits up to 20 seconds for Send to become available before falling back to Enter. If the button disappears during measurement, Oracle waits for stable coordinates before sending. If a button appears but never settles, Oracle stops to avoid a duplicate submission.
 
 When verifying attachments, Oracle compares the latest eligible user message with both the original prompt and its rendered text. Headings, code blocks, inline code, emphasis, and links can lose their Markdown delimiters in ChatGPT. A prompt mismatch has a separate diagnostic from a missing attachment.
 
