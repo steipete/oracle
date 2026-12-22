@@ -10,12 +10,24 @@ function findOption(command: Command, flag: string): Option | undefined {
   }
 }
 
-function isFlag(value: string): boolean {
+function hasDashPrefix(value: string): boolean {
   return value.length > 1 && value.startsWith("-");
+}
+
+function isSeparateValue(command: Command, token: string | undefined): boolean {
+  if (token === undefined || token === "--") return false;
+  if (!hasDashPrefix(token)) return true;
+  const [name] = token.split("=", 1);
+  return name !== "-h" && !/^--[A-Za-z][A-Za-z0-9-]*$/.test(name) && !findOption(command, name);
+}
+
+function attachValue(flag: string, value: string): string {
+  return flag.startsWith("--") ? `${flag}=${value}` : flag + value;
 }
 
 function readFlag(command: Command, arg: string) {
   if (arg === "--help" || arg === "-h") return "help";
+  if (arg.startsWith("-h=")) return;
   if (arg.startsWith("--")) {
     const equals = arg.indexOf("=");
     const flag = equals < 0 ? arg : arg.slice(0, equals);
@@ -38,12 +50,13 @@ function readFlag(command: Command, arg: string) {
 function valueError(option: Option, value: string | undefined): string | undefined {
   const flag = option.long ?? option.short;
   if (value?.trim() || (value === "" && flag && allowEmpty.has(flag))) return;
-  return `${flag} needs a value. Supply non-blank text. Use ${flag}=value for a value starting with a dash or put a positional argument after --.`;
+  return `${flag} needs a value. Supply non-blank text. Use ${flag}=value to pass a literal flag or put a positional argument after --.`;
 }
 
 // Commander consumes even another flag as a required value. Resolve help and
 // check the original token boundaries before any parsers, defaults or actions run.
 export function inspectArguments(root: Command, args: string[]) {
+  const argv: string[] = [];
   let command = root;
   let help = false;
   let helpCommand = false;
@@ -54,11 +67,18 @@ export function inspectArguments(root: Command, args: string[]) {
 
   for (let i = 0; i < args.length; i++) {
     const arg = args[i];
+    if (!literal && variadic && isSeparateValue(command, arg)) {
+      error ??= valueError(variadic, arg);
+      // An attached value ends Commander's variadic group, so repeat its flag.
+      argv.push(attachValue(variadic.long ?? variadic.short!, arg));
+      continue;
+    }
+    argv.push(arg);
     if (!literal && arg === "--") {
       literal = true;
       continue;
     }
-    if (!literal && isFlag(arg)) {
+    if (!literal && hasDashPrefix(arg)) {
       variadic = undefined;
       const flag = readFlag(command, arg);
       if (flag === "help") {
@@ -69,17 +89,19 @@ export function inspectArguments(root: Command, args: string[]) {
       if (!option?.required && !option?.optional) continue;
       if (flag?.value !== undefined) {
         error ??= valueError(option, flag.value);
-      } else if (i + 1 < args.length && !isFlag(args[i + 1])) {
+      } else if (isSeparateValue(command, args[i + 1])) {
         const value = args[++i];
         error ??= valueError(option, value);
+        if (hasDashPrefix(value)) {
+          // Bind the value before Commander can take e.g. "-p 2222" for a global prompt.
+          argv[argv.length - 1] = attachValue(arg, value);
+        } else {
+          argv.push(value);
+        }
         if (option.variadic) variadic = option;
       } else if (option.required) {
         error ??= valueError(option, undefined);
       }
-      continue;
-    }
-    if (!literal && variadic) {
-      error ??= valueError(variadic, arg);
       continue;
     }
     if (positional === 0) {
@@ -106,19 +128,19 @@ export function inspectArguments(root: Command, args: string[]) {
     }
   }
   if (help || (helpCommand && !error)) return { help: command };
-  return { error };
+  return { error, argv };
 }
 
-export function handleHelpOrError(program: Command, args: string[]): boolean {
-  const { help, error } = inspectArguments(program, args);
+export function prepareArguments(program: Command, args: string[]): string[] | undefined {
+  const { help, error, argv } = inspectArguments(program, args);
   if (help) {
     const flags = args.includes("--") ? args.slice(0, args.indexOf("--")) : args;
     if (flags.includes("--verbose") || flags.includes("-v")) {
       program.setOptionValue("verbose", true);
     }
     help.outputHelp();
-    return true;
+    return;
   }
   if (error) program.error(`error: ${error}`);
-  return false;
+  return argv;
 }

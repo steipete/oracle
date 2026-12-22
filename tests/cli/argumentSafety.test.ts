@@ -44,6 +44,10 @@ for (const command of ["status", "session"]) {
     { args: ["--clear", "--all", "--model", "-h"], error: undefined },
     { args: ["", "--clear", "--all"], error: "id" },
     { args: ["--clear", "--all", "--model", "--json"], error: "--model" },
+    { args: ["--clear", "--all", "--model", "-v"], error: "--model" },
+    { args: ["--clear", "--all", "--model", "--jsn=one\ntwo"], error: "--model" },
+    { args: ["--clear", "--all", "--model", "--verbose_render"], error: "cannot filter" },
+    { args: ["--clean", "--all", "-m", "fixture-model"], error: "cannot filter" },
   ])(
     `${command} preserves every session for $args`,
     async ({ args, error }) => {
@@ -121,3 +125,22 @@ test.each(["oracle-mcp", "status", "session", "--help"])(
   },
   15_000,
 );
+
+test.each(["- list the bugs", "- milk\n- eggs", "-foo bar", "-h text"])(
+  "preserves a separate dash-leading prompt %j",
+  async (prompt) => {
+    const { cli } = await fixture();
+    const { stdout } = await cli(["--engine", "api", "--dry-run", "json", "--prompt", prompt]);
+    expect(JSON.parse(stdout).prompt).toBe(prompt);
+  },
+  15_000,
+);
+
+test("a missing value cannot expose a cleanup command after --", async () => {
+  const { cli, unchanged } = await fixture();
+  await expect(cli(["--prompt", "--", "session", "--clear", "--all"])).rejects.toMatchObject({
+    code: 1,
+    stderr: expect.stringContaining("--prompt needs a value"),
+  });
+  await unchanged();
+}, 15_000);
