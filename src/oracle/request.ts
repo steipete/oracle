@@ -2,12 +2,14 @@ import fs from "node:fs/promises";
 import type {
   BuildRequestBodyParams,
   FileContent,
+  ModelConfig,
   MinimalFsModule,
   OracleRequestBody,
   RunOracleOptions,
   ToolConfig,
 } from "./types.js";
 import { DEFAULT_SYSTEM_PROMPT } from "./config.js";
+import { isProModel } from "./modelResolver.js";
 import { createFileSections, readFiles } from "./files.js";
 import { formatFileSections } from "./markdown.js";
 import { createFsAdapter } from "./fsAdapter.js";
@@ -19,6 +21,28 @@ export function buildPrompt(basePrompt: string, files: FileContent[], cwd = proc
   const sections = createFileSections(files, cwd);
   const sectionText = formatFileSections(sections, { includeFileIndex: true });
   return `${basePrompt.trim()}\n\n${sectionText}`;
+}
+
+export function buildRunRequest(
+  options: RunOracleOptions,
+  modelConfig: ModelConfig,
+  userPrompt: string,
+): OracleRequestBody {
+  const background =
+    modelConfig.supportsBackground !== false &&
+    (options.background ?? (isProModel(options.model) || options.reasoningMode === "pro"));
+  return buildRequestBody({
+    modelConfig,
+    reasoningEffort: options.reasoningEffort,
+    reasoningMode: options.reasoningMode,
+    systemPrompt: options.system?.trim() || DEFAULT_SYSTEM_PROMPT,
+    userPrompt,
+    searchEnabled: options.search !== false,
+    maxOutputTokens: options.maxOutput,
+    background,
+    storeResponse: background || Boolean(options.previousResponseId),
+    previousResponseId: options.previousResponseId,
+  });
 }
 
 export function buildRequestBody({

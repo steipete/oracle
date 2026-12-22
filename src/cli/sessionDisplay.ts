@@ -993,7 +993,7 @@ export function formatCompletionSummary(
       : (metadata.model ?? "n/a");
   const usage = metadata.usage;
   const cost = resolveSessionCost(metadata);
-  const filesCount = metadata.options?.file?.length ?? 0;
+  const filesCount = metadata.fileCount ?? metadata.options?.file?.length ?? 0;
   const filesPart = filesCount > 0 ? `files=${filesCount}` : null;
   const slugPart = options.includeSlug ? `slug=${metadata.id}` : null;
   const { line1, line2 } = formatFinishLine({

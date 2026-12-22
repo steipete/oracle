@@ -33,6 +33,45 @@ async function browserSummary(
 }
 
 describe("runDryRunSummary", () => {
+  test("estimates search overhead offline and keeps credentials out of the JSON bundle", async () => {
+    const preview = async (search: boolean) => {
+      const log = vi.fn();
+      await runDryRunSummary({
+        ...base,
+        engine: "api",
+        runOptions: { ...runOptions, search, apiKey: "synthetic-only", maxInput: 8000 },
+        previewMode: "json",
+        log,
+      });
+      expect(log).toHaveBeenCalledOnce();
+      const json = log.mock.calls[0][0];
+      expect(json).not.toContain("synthetic-only");
+      expect(JSON.parse(json)).toMatchObject({
+        inputTokenBudget: 8000,
+        prompt: "Review this",
+        files: [],
+      });
+      return JSON.parse(json).tokenEstimate;
+    };
+    expect(await preview(true)).toBeGreaterThan(await preview(false));
+  });
+
+  test.each([true, false])(
+    "includes the assembled API prompt in full mode with files=%s",
+    async (matched) => {
+      const lines: string[] = [];
+      await runDryRunSummary(
+        { ...base, engine: "api", previewMode: "full", log: (line) => lines.push(line) },
+        {
+          readFilesImpl: async () =>
+            matched ? [{ path: "/repo/notes.md", content: "notes" }] : [],
+        },
+      );
+      expect(lines.join("\n")).toContain("Assembled Prompt\nReview this");
+      expect(lines.join("\n").includes("1 | notes")).toBe(matched);
+    },
+  );
+
   test.each([true, false])("reports API token estimates with matched files=%s", async (matched) => {
     const log = vi.fn();
     await runDryRunSummary(

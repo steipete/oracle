@@ -11,10 +11,9 @@ let title = args[1]
 let message = args[2]
 let soundName = args.count >= 4 ? args[3] : "Glass"
 
-let center = UNUserNotificationCenter.current()
 let group = DispatchGroup()
 group.enter()
-center.requestAuthorization(options: [.alert, .sound, .badge]) { granted, error in
+UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge]) { granted, error in
   if let error = error {
     fputs("auth error: \(error)\n", stderr)
     group.leave()
@@ -34,7 +33,7 @@ center.requestAuthorization(options: [.alert, .sound, .badge]) { granted, error 
     content.sound = UNNotificationSound.default
   }
   let request = UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil)
-  center.add(request) { addError in
+  UNUserNotificationCenter.current().add(request) { addError in
     if let addError = addError {
       fputs("add error: \(addError)\n", stderr)
     }

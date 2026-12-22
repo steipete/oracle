@@ -243,11 +243,14 @@ describe("sessionDisplay helpers", () => {
       mode: "api",
       elapsedMs: 1500,
       usage: { inputTokens: 10, outputTokens: 20, reasoningTokens: 0, totalTokens: 30, cost: 0.02 },
-      options: { file: ["a"] },
+      options: { file: ["src/**", "!**/*.test.ts"] },
     };
     const summary = formatCompletionSummary(summaryMeta, { includeSlug: true });
     expect(summary).toContain("↑10 ↓20 ↻0 Δ30");
     expect(summary).toContain("slug=s2");
+    expect(summary).toContain("files=2");
+    expect(formatCompletionSummary({ ...summaryMeta, fileCount: 0 })).not.toContain("files=");
+    expect(formatCompletionSummary({ ...summaryMeta, fileCount: 3 })).toContain("files=3");
 
     const browserSummary = formatCompletionSummary({
       ...summaryMeta,
