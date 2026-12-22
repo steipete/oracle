@@ -35,7 +35,10 @@ test("CLI preserves model and engine precedence with a browser-only default", as
   try {
     expect((await cli("--engine", "browser")).stdout).toContain('"model": "gpt-6-pro"');
     expect((await cli()).stdout).toContain('"model": "gpt-6-pro"');
-    expect((await cli("--engine", "api")).stdout).toContain(`would call ${DEFAULT_MODEL} with`);
+    expect(JSON.parse((await cli("--engine", "api")).stdout)).toMatchObject({
+      engine: "api",
+      model: DEFAULT_MODEL,
+    });
     const deepThink = ["--model", "gemini-3-deep-think"];
     const preview = await cli(
       "--engine",

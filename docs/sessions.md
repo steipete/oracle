@@ -19,7 +19,7 @@ Override the root with `ORACLE_HOME_DIR=/some/path`.
 
 `oracle session <id> --path` lists `meta.json` as the request path for modern sessions. Read its `options` field for the saved prompt and file patterns. Older sessions may have a separate `request.json`.
 
-New session summaries count the files selected after expanding globs and exclusions. A bundle counts as its original files. Replay omits the count for older sessions that only saved the input patterns. Use `--write-output` to save a separate answer file.
+New session summaries count the files selected after expanding globs and exclusions. A bundle counts as its original files. Older sessions only saved the input patterns, so replay retains their original pattern count. Use `--write-output` to save a separate answer file.
 
 ## Listing
 

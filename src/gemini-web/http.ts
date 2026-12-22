@@ -1,14 +1,11 @@
-import { Dispatcher1Wrapper, EnvHttpProxyAgent, type Dispatcher } from "undici";
+import { EnvHttpProxyAgent, type Dispatcher } from "undici";
 
 // Gemini's /app policy/reporting headers exceed Node's default 16 KiB limit.
 const GEMINI_MAX_HEADER_SIZE = 64 * 1024;
 let geminiDispatcher: Dispatcher | undefined;
 
 export function createGeminiWebDispatcher(options: EnvHttpProxyAgent.Options = {}): Dispatcher {
-  // Node 24's built-in fetch still passes legacy handlers to Undici 8.
-  return new Dispatcher1Wrapper(
-    new EnvHttpProxyAgent({ proxyTunnel: true, ...options, maxHeaderSize: GEMINI_MAX_HEADER_SIZE }),
-  );
+  return new EnvHttpProxyAgent({ ...options, maxHeaderSize: GEMINI_MAX_HEADER_SIZE });
 }
 
 export async function fetchGeminiWebResource(

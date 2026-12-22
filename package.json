@@ -80,7 +80,7 @@
     "shiki": "^4.6.1",
     "toasted-notifier": "^10.1.0",
     "tokentally": "^0.2.0",
-    "undici": "^8.14.1",
+    "undici": "^7.30.5",
     "zod": "^4.6.7"
   },
   "devDependencies": {

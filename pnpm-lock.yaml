@@ -249,7 +249,7 @@ importers:
         version: 18.4.2
       openai:
         specifier: ^7.80.0
-        version: 7.80.0(google-auth-library@10.9.1(supports-color@11.0.0))(undici@8.14.1)(ws@8.23.2)(zod@4.6.7)
+        version: 7.80.0(google-auth-library@10.9.1(supports-color@11.0.0))(undici@7.30.5)(ws@8.23.2)(zod@4.6.7)
       osc-progress:
         specifier: ^0.3.5
         version: 0.3.5
@@ -263,8 +263,8 @@ importers:
         specifier: ^0.2.0
         version: 0.2.0
       undici:
-        specifier: ^8.14.1
-        version: 8.14.1
+        specifier: ^7.30.5
+        version: 7.30.5
       zod:
         specifier: ^4.6.7
         version: 4.6.7
@@ -2466,9 +2466,9 @@ packages:
   undici-types@8.9.0:
     resolution: {integrity: sha512-KTDyRTYX8sWmKXAikPHHSyc63CRPETMctyjKFupcC6OBLXT3xsN0e9aF7m+mIXutFWpUXuedtowG7iLOzp0kQg==}
 
-  undici@8.14.1:
-    resolution: {integrity: sha512-mZ8eZekRw1Cv94xAigmXNwZJqvLz8VSt4w61TYkf61twqjTMog818vNzOIbnnuUeyWE5VrKQHG3607WVwRHEGQ==}
-    engines: {node: '>=22.19.0'}
+  undici@7.30.5:
+    resolution: {integrity: sha512-i3Q7zyqV+qOwVSWUtILr0mXTQt0oUevFobbyCKiQ2MZKgYufbel4+RtdTcfvFt89g0kIaLkTzuYsNZNrUNnwHA==}
+    engines: {node: '>=20.18.1'}
 
   unicorn-magic@0.3.0:
     resolution: {integrity: sha512-+QBBXBCvifc56fsbuxZQ6Sic3wqqc3WWaqxs58gvJrcOuN83HGTCwz3oS5phzU9LthRNE9VrJCFCLUgHeeFnfA==}
@@ -4118,10 +4118,10 @@ snapshots:
       regex: 6.1.0
       regex-recursion: 6.0.2
 
-  openai@7.80.0(google-auth-library@10.9.1(supports-color@11.0.0))(undici@8.14.1)(ws@8.23.2)(zod@4.6.7):
+  openai@7.80.0(google-auth-library@10.9.1(supports-color@11.0.0))(undici@7.30.5)(ws@8.23.2)(zod@4.6.7):
     optionalDependencies:
       google-auth-library: 10.9.1(supports-color@11.0.0)
-      undici: 8.14.1
+      undici: 7.30.5
       ws: 8.23.2
       zod: 4.6.7
 
@@ -4529,7 +4529,7 @@ snapshots:
 
   undici-types@8.9.0: {}
 
-  undici@8.14.1: {}
+  undici@7.30.5: {}
 
   unicorn-magic@0.3.0: {}
 
