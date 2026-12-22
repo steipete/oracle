@@ -126,7 +126,7 @@ test.each(["oracle-mcp", "status", "session", "--help"])(
   15_000,
 );
 
-test.each(["- list the bugs", "- milk\n- eggs", "-foo bar", "-h text"])(
+test.each(["- list the bugs", "- milk\n- eggs", "-foo bar", "-h text", "-h=text"])(
   "preserves a separate dash-leading prompt %j",
   async (prompt) => {
     const { cli } = await fixture();

@@ -38,7 +38,15 @@ function checkCommand(command: Command, path: string[], inherited: string[] = []
         }
         if (!option.required && !option.optional) return;
         const name = option.long ?? flag;
-        for (const value of ["-1.5", "-1001234567", "- first item", "-foo bar", "-5d", "-h text"]) {
+        for (const value of [
+          "-1.5",
+          "-1001234567",
+          "- first item",
+          "-foo bar",
+          "-5d",
+          "-h text",
+          "-h=text",
+        ]) {
           const result = inspect(flag, value);
           expect(result.error).toBeUndefined();
           expect(result.help).toBeUndefined();
@@ -100,7 +108,7 @@ test("resolves nested help without parsing malformed options or treating values 
   expect(inspect("help", "unknown").error).toContain("Unknown help topic");
   expect(inspect("--prompt", "status", "--help").help).toBe(program);
   expect(inspect("--prompt=--help").help).toBeUndefined();
-  expect(inspect("--prompt", "-h=text").error).toContain("--prompt");
+  expect(inspect("--prompt", "--help=text").error).toContain("--prompt");
   expect(inspect("--prompt", "--jsn").error).toContain("--prompt");
   expect(inspect("--prompt", "--verbose_render").argv).toEqual(["--prompt=--verbose_render"]);
   expect(inspect("--", "--help").help).toBeUndefined();

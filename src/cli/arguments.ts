@@ -15,10 +15,10 @@ function hasDashPrefix(value: string): boolean {
 }
 
 function isSeparateValue(command: Command, token: string | undefined): boolean {
-  if (token === undefined || token === "--") return false;
+  if (token === undefined || token === "--" || token === "-h") return false;
   if (!hasDashPrefix(token)) return true;
   const [name] = token.split("=", 1);
-  return name !== "-h" && !/^--[A-Za-z][A-Za-z0-9-]*$/.test(name) && !findOption(command, name);
+  return !/^--[A-Za-z][A-Za-z0-9-]*$/.test(name) && !findOption(command, name);
 }
 
 function attachValue(flag: string, value: string): string {
