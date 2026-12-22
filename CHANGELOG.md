@@ -2,12 +2,21 @@
 
 ## Unreleased
 
+## 0.27.2 - 2026-12-22
+
+**Highlights:** Oracle no longer saves an empty answer as a success when a gateway sends no chat chunks, and it verifies thinking time in ChatGPT’s new slider layout. Thanks @postoso for the browser fix.
+
+- API: report a gateway that sends no streaming chat chunks instead of saving an empty answer as a success.
+- Browser: verify thinking time when ChatGPT nests the Power row inside the slider, including when Pro is already selected. Thanks @postoso (#652).
 - CLI: emit parseable JSON for API and browser previews, show the assembled API prompt in full previews, and apply file limits and request overhead consistently. Reject conflicting preview and clipboard flags.
 - Sessions: count the files selected by globs and exclusions, and show where the request was actually saved with `session --path`.
-- API: report a gateway that sends no streaming chat chunks instead of saving an empty answer as a success.
+- Docs: remove a stale `oracle serve` token from debugging examples (#689).
 - Docs: wrap long option and environment variable names so reference tables fit narrow screens.
 - Dependencies: update OpenAI, Google GenAI, DevTools and pnpm while preserving Gemini preview endpoints and Node 24 proxy support.
-- Browser: verify thinking time when ChatGPT nests the Power row inside the slider, including when Pro is already selected. Thanks @postoso (#652).
+
+**Known issue:** Selecting GPT-6 under “Older models” in ChatGPT can still fail in browser mode (#659, #647). The fix in #690 is awaiting a test with a signed-in account. API mode is unaffected.
+
+[npm](https://www.npmjs.com/package/@steipete/oracle/v/0.27.2) · [Registry tarball](https://registry.npmjs.org/@steipete/oracle/-/oracle-0.27.2.tgz) · [Integrity metadata](https://registry.npmjs.org/@steipete%2foracle/0.27.2) · [CI proof](https://github.com/steipete/oracle/actions/runs/51127075637)
 
 ## 0.27.1 - 2026-12-21
 
