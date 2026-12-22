@@ -1,8 +1,8 @@
 import { OracleTransportError, asOracleUserError } from "./errors.js";
 import { buildProviderRoutePlan } from "./providerRoutePlan.js";
-import type { ApiProviderMode, AzureOptions, ModelName } from "./types.js";
+import type { ApiProviderMode, AzureOptions } from "./types.js";
 
-export type ProviderFailureCategory =
+type ProviderFailureCategory =
   | "auth-failed"
   | "auth-expired"
   | "quota-exceeded"
@@ -31,13 +31,12 @@ export function classifyProviderFailure(
   error: unknown,
   context?: string | ProviderFailureContext,
 ): ProviderFailureClassification | null {
-  const userError = asOracleUserError(error);
-  if (userError) {
+  if (asOracleUserError(error)) {
     return null;
   }
   const normalizedContext = normalizeContext(context);
   const route = inferFailureRoute(normalizedContext);
-  const rawProviderMessage = extractProviderMessage(error);
+  const rawProviderMessage = error instanceof Error ? error.message : String(error);
   const lower = rawProviderMessage.toLowerCase();
   const category = classifyMessage(lower, error);
   if (!category) {
@@ -108,7 +107,7 @@ function hasStatusCode(lower: string, status: string): boolean {
 function isLocalPermissionError(error: unknown, lower: string): boolean {
   const code =
     typeof error === "object" && error !== null && "code" in error
-      ? String((error as { code?: unknown }).code).toUpperCase()
+      ? String(error.code).toUpperCase()
       : "";
   return (
     code === "EACCES" ||
@@ -117,10 +116,6 @@ function isLocalPermissionError(error: unknown, lower: string): boolean {
     lower.includes("eperm:") ||
     /permission denied, (open|scandir|mkdir|access|unlink|rename)\b/.test(lower)
   );
-}
-
-function extractProviderMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
 }
 
 export function sanitizeProviderMessage(message: string): string {
@@ -149,7 +144,7 @@ function inferFailureRoute(context: ProviderFailureContext): {
 } {
   if (context.model) {
     const plan = buildProviderRoutePlan({
-      model: context.model as ModelName,
+      model: context.model,
       providerMode: context.providerMode,
       azure: context.azure,
       baseUrl: context.baseUrl,
@@ -164,25 +159,12 @@ function inferFailureRoute(context: ProviderFailureContext): {
     if (plan.provider === "google") return { provider: "gemini", keySource };
     return { provider: plan.provider, keySource };
   }
-  const normalized = context.model?.toLowerCase() ?? "";
-  const baseUrl = context.baseUrl?.toLowerCase() ?? "";
-  if (baseUrl.includes("openrouter.ai") || (normalized.includes("/") && !baseUrl)) {
-    return { provider: "openrouter", keySource: keyEnvForProvider("openrouter") };
+  if (context.baseUrl?.toLowerCase().includes("openrouter.ai")) {
+    return providerRoute("openrouter");
   }
-  if (
-    context.azure?.endpoint?.trim() &&
-    context.providerMode !== "openai" &&
-    (normalized.startsWith("gpt") || normalized.startsWith("openai/") || !normalized.includes("/"))
-  ) {
-    return { provider: "azure", keySource: keyEnvForProvider("azure") };
+  if (context.azure?.endpoint?.trim() && context.providerMode !== "openai") {
+    return providerRoute("azure");
   }
-  if (normalized.startsWith("anthropic/")) return providerRoute("anthropic");
-  if (normalized.startsWith("google/")) return providerRoute("gemini");
-  if (normalized.startsWith("xai/")) return providerRoute("xai");
-  if (normalized.startsWith("openai/")) return providerRoute("openai");
-  if (normalized.startsWith("claude")) return providerRoute("anthropic");
-  if (normalized.startsWith("gemini")) return providerRoute("gemini");
-  if (normalized.startsWith("grok")) return providerRoute("xai");
   return providerRoute("openai");
 }
 

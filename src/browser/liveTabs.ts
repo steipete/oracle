@@ -13,7 +13,11 @@ import { captureAssistantMarkdown, readAssistantSnapshot } from "./actions/assis
 import { buildConversationTurnListExpression } from "./conversationTurns.js";
 import { extractStableConversationIdFromUrl } from "./conversationUrl.js";
 import { delay } from "./utils.js";
-import { connectToRemoteChromeTarget, listRemoteChromeTargets } from "./chromeLifecycle.js";
+import {
+  connectToRemoteChromeTarget,
+  listRemoteChromeTargets,
+  openBackgroundChromeWindow,
+} from "./chromeLifecycle.js";
 
 export const DEFAULT_REMOTE_CHROME_HOST = "127.0.0.1";
 export const DEFAULT_REMOTE_CHROME_PORT = 9222;
@@ -83,18 +87,12 @@ interface HarvestChatGptTabOptions extends ResolveChatGptTabOptions {
   stallWindowMs?: number;
 }
 
-const noopLogger = Object.assign((_message: string) => {}, {}) as ((message: string) => void) & {
-  verbose?: boolean;
-};
+const noopLogger = () => {};
 
-function trimToSnippet(text: string, max = 140): string {
-  const normalized = String(text ?? "")
-    .replace(/\s+/g, " ")
-    .trim();
-  if (normalized.length <= max) {
-    return normalized;
-  }
-  return `${normalized.slice(0, Math.max(0, max - 1)).trimEnd()}…`;
+function trimToSnippet(text: string): string {
+  const max = 140;
+  const normalized = normalizeTitle(text);
+  return normalized.length <= max ? normalized : `${normalized.slice(0, max - 1).trimEnd()}…`;
 }
 
 function normalizeHostPort(
@@ -168,24 +166,14 @@ function extractTargetId(target: ChromeTarget | undefined | null): string | null
   return target?.targetId ?? target?.id ?? null;
 }
 
-function escapeLiteral(value: string): string {
-  return JSON.stringify(value);
-}
-
 function buildTabInspectionExpression(): string {
-  const inputSelectorsLiteral = JSON.stringify(INPUT_SELECTORS);
-  const sendSelectorsLiteral = JSON.stringify(SEND_BUTTON_SELECTORS);
-  const answerSelectorsLiteral = JSON.stringify(ANSWER_SELECTORS);
-  const assistantRoleLiteral = escapeLiteral(ASSISTANT_ROLE_SELECTOR);
-  const modelButtonSelectorLiteral = escapeLiteral(MODEL_BUTTON_SELECTOR);
-  const stopSelectorLiteral = escapeLiteral(STOP_BUTTON_SELECTORS.join(","));
   return `(() => {
-      const INPUT_SELECTORS = ${inputSelectorsLiteral};
-      const SEND_SELECTORS = ${sendSelectorsLiteral};
-      const ANSWER_SELECTORS = ${answerSelectorsLiteral};
-      const ASSISTANT_ROLE_SELECTOR = ${assistantRoleLiteral};
-      const MODEL_BUTTON_SELECTOR = ${modelButtonSelectorLiteral};
-      const STOP_BUTTON_SELECTOR = ${stopSelectorLiteral};
+      const INPUT_SELECTORS = ${JSON.stringify(INPUT_SELECTORS)};
+      const SEND_SELECTORS = ${JSON.stringify(SEND_BUTTON_SELECTORS)};
+      const ANSWER_SELECTORS = ${JSON.stringify(ANSWER_SELECTORS)};
+      const ASSISTANT_ROLE_SELECTOR = ${JSON.stringify(ASSISTANT_ROLE_SELECTOR)};
+      const MODEL_BUTTON_SELECTOR = ${JSON.stringify(MODEL_BUTTON_SELECTOR)};
+      const STOP_BUTTON_SELECTOR = ${JSON.stringify(STOP_BUTTON_SELECTORS.join(","))};
       const LOGIN_CTA = ${LOGIN_CTA_PATTERN.toString()};
       const normalize = (value) => String(value ?? '').replace(/\\s+/g, ' ').trim();
       const isVisible = (node) => {
@@ -208,26 +196,18 @@ function buildTabInspectionExpression(): string {
         return LOGIN_CTA.test(label);
       });
       const stopExists = Array.from(document.querySelectorAll(STOP_BUTTON_SELECTOR)).some(isVisible);
-      const sendButton = firstVisible(SEND_SELECTORS);
-      const sendExists = Boolean(sendButton);
-      const promptNode = firstVisible(INPUT_SELECTORS);
-      const promptReady = Boolean(promptNode);
+      const sendExists = Boolean(firstVisible(SEND_SELECTORS));
+      const promptReady = Boolean(firstVisible(INPUT_SELECTORS));
       const turns = ${buildConversationTurnListExpression()};
-      const assistantTurns = turns.filter((turn) => {
+      const userMessageSelector = ':is([data-message-author-role="user"], [data-content-search-unit-key$=":user"], [data-chatgpt-search-unit-key$=":user"])';
+      const userSelector = userMessageSelector + ', [data-turn="user"]';
+      const hasRole = (turn, expected, selector) => {
         const role = normalize(turn.getAttribute('data-message-author-role') || (turn.getAttribute?.('data-content-search-unit-key') || turn.getAttribute?.('data-chatgpt-search-unit-key'))?.split(':').at(-1) || turn.getAttribute('data-turn')).toLowerCase();
-        if (role === 'assistant') return true;
-        return Boolean(turn.querySelector(ASSISTANT_ROLE_SELECTOR));
-      });
-      const fallbackUserTurns = Array.from(
-        document.querySelectorAll(':is([data-message-author-role="user"], [data-content-search-unit-key$=":user"], [data-chatgpt-search-unit-key$=":user"]), [data-turn="user"]'),
-      );
-      const userTurns = turns.filter((turn) => {
-        const role = normalize(turn.getAttribute('data-message-author-role') || (turn.getAttribute?.('data-content-search-unit-key') || turn.getAttribute?.('data-chatgpt-search-unit-key'))?.split(':').at(-1) || turn.getAttribute('data-turn')).toLowerCase();
-        if (role === 'user') return true;
-        return Boolean(
-          turn.querySelector(':is([data-message-author-role="user"], [data-content-search-unit-key$=":user"], [data-chatgpt-search-unit-key$=":user"]), [data-turn="user"]'),
-        );
-      });
+        return role === expected || Boolean(turn.querySelector(selector));
+      };
+      const assistantTurns = turns.filter(turn => hasRole(turn, 'assistant', ASSISTANT_ROLE_SELECTOR));
+      const userTurns = turns.filter(turn => hasRole(turn, 'user', userSelector));
+      const fallbackUserTurns = document.querySelectorAll(userSelector);
       const answerNode = ANSWER_SELECTORS
         .map((selector) => document.querySelectorAll(selector))
         .find((matches) => matches && matches.length > 0);
@@ -237,49 +217,32 @@ function buildTabInspectionExpression(): string {
       if (currentModelLabel === 'ChatGPT' && hasProPill) {
         currentModelLabel = 'ChatGPT + Pro';
       }
-      const rawAnswerNodes = Array.from(answerNode || []);
-      const userCandidates = Array.from(new Set([...userTurns, ...fallbackUserTurns]));
-      const lastUserTurn = userCandidates.reduce((latest, candidate) => {
-        if (!latest) return candidate;
-        return latest.compareDocumentPosition(candidate) & 4 ? candidate : latest;
-      }, null);
-      const lastUserContainer = lastUserTurn
-        ? turns.find((turn) => turn === lastUserTurn || turn.contains?.(lastUserTurn))
-        : null;
-      const answerNodes = rawAnswerNodes.filter(
+      const lastInDocument = (nodes) => nodes.reduce((latest, candidate) =>
+        !latest || (latest.compareDocumentPosition(candidate) & 4) ? candidate : latest, null);
+      const owner = node => node && turns.find(turn => turn === node || turn.contains?.(node));
+      const lastUserTurn = lastInDocument([...new Set([...userTurns, ...fallbackUserTurns])]);
+      const answerNodes = Array.from(answerNode || []).filter(
         (node) =>
           !lastUserTurn ||
           (node !== lastUserTurn &&
             !lastUserTurn.contains?.(node) &&
             !node.contains?.(lastUserTurn)),
       );
-      const answerTexts = answerNodes.map((node) => normalize(node.textContent)).filter(Boolean);
-      const assistantCandidates = Array.from(new Set([...assistantTurns, ...answerNodes]));
-      const lastAssistantNode = assistantCandidates.reduce((latest, candidate) => {
-        if (!latest) return candidate;
-        return latest.compareDocumentPosition(candidate) & 4 ? candidate : latest;
-      }, null);
-      const lastAssistantContainer = lastAssistantNode
-        ? turns.find((turn) => turn === lastAssistantNode || turn.contains?.(lastAssistantNode))
-        : null;
+      const assistantCandidates = [...new Set([...assistantTurns, ...answerNodes])];
+      const lastAssistantNode = lastInDocument(assistantCandidates);
       const assistantFollowsLatestUser = Boolean(
         lastAssistantNode &&
         lastUserTurn &&
         lastAssistantNode !== lastUserTurn &&
         (lastUserTurn.compareDocumentPosition(lastAssistantNode) & 4),
       );
-      const lastAssistantTurnIndex = lastAssistantContainer
-        ? turns.indexOf(lastAssistantContainer)
-        : -1;
-      const lastUserTurnIndex = lastUserContainer ? turns.indexOf(lastUserContainer) : -1;
-      const assistantOwners = assistantCandidates.map(
-        (node) => turns.find((turn) => turn === node || turn.contains?.(node)) || node,
-      );
-      const assistantCount = new Set(assistantOwners).size;
+      const lastAssistantTurnIndex = turns.indexOf(owner(lastAssistantNode));
+      const lastUserTurnIndex = turns.indexOf(owner(lastUserTurn));
+      const assistantCount = new Set(assistantCandidates.map(node => owner(node) || node)).size;
       const lastAssistantText = normalize(lastAssistantNode?.textContent);
       const lastUserText = normalize(lastUserTurn?.textContent);
-      const lastUserMessage = lastUserTurn?.matches?.(':is([data-message-author-role="user"], [data-content-search-unit-key$=":user"], [data-chatgpt-search-unit-key$=":user"])')
-        ? lastUserTurn : lastUserTurn?.querySelector?.(':is([data-message-author-role="user"], [data-content-search-unit-key$=":user"], [data-chatgpt-search-unit-key$=":user"])');
+      const lastUserMessage = lastUserTurn?.matches?.(userMessageSelector)
+        ? lastUserTurn : lastUserTurn?.querySelector?.(userMessageSelector);
       const userContent = lastUserMessage?.querySelectorAll?.('[data-user-message-bubble="true"], [class~="whitespace-pre-wrap"]');
       const authenticated = !loginButtonExists && (promptReady || sendExists || stopExists || assistantCount > 0);
       return {
@@ -323,7 +286,7 @@ export async function listChatGptTargets(
 }
 
 export async function openChatGptTarget(
-  options: LiveChromeEndpoint & { url?: string } = {},
+  options: LiveChromeEndpoint & { url?: string; background?: boolean } = {},
 ): Promise<string> {
   const endpoint = normalizeHostPort(options);
   const { host, port } = endpoint;
@@ -333,6 +296,7 @@ export async function openChatGptTarget(
       const connection = await connectToRemoteChromeTarget(host, port, noopLogger, {
         ...endpoint,
         targetUrl: url,
+        background: options.background,
       });
       try {
         if (!connection.targetId) throw new Error("Chrome did not return a target ID.");
@@ -341,6 +305,7 @@ export async function openChatGptTarget(
         await connection.close();
       }
     }
+    if (options.background) return await openBackgroundChromeWindow(host, port, url);
     const target = await CDP.New({ host, port, url });
     return target.id;
   } catch (error) {
@@ -375,6 +340,21 @@ async function connectToTarget(options: LiveChromeEndpoint, targetId: string) {
   }
 }
 
+function snapshotField(value: unknown): string | undefined {
+  return typeof value === "string" ? value : undefined;
+}
+
+function matchingSnapshot(
+  snapshot: Awaited<ReturnType<typeof readAssistantSnapshot>>,
+  turnIndex: number | undefined,
+  text: string | undefined,
+) {
+  if (snapshot?.turnIndex != null) return snapshot.turnIndex === turnIndex ? snapshot : null;
+  if (turnIndex !== undefined) return null;
+  const candidate = normalizeTitle(snapshot?.text).toLowerCase();
+  return candidate && candidate === normalizeTitle(text).toLowerCase() ? snapshot : null;
+}
+
 export async function inspectChatGptTab(
   options: InspectChatGptTabOptions,
 ): Promise<ChatGptTabSummary> {
@@ -393,47 +373,15 @@ export async function inspectChatGptTab(
       returnByValue: true,
       awaitPromise: true,
     });
-    const info = (evaluation.result?.value ?? {}) as {
-      title?: string;
-      url?: string;
-      currentModelLabel?: string;
-      stopExists?: boolean;
-      sendExists?: boolean;
-      promptReady?: boolean;
-      loginButtonExists?: boolean;
-      authenticated?: boolean;
-      assistantCount?: number;
-      lastAssistantText?: string;
-      assistantFollowsLatestUser?: boolean;
-      lastAssistantTurnIndex?: number;
-      lastUserTurnIndex?: number;
-      lastUserText?: string;
-      lastUserTextRaw?: string;
-      lastUserContentText?: string;
-      lastUserMessageId?: string;
-      visibilityState?: string;
-      focused?: boolean;
-    };
+    const info = (evaluation.result?.value ?? {}) as Partial<ChatGptTabSummary>;
     const snapshot = await readAssistantSnapshot(Runtime).catch(() => null);
     const inspectedAssistantTurnIndex =
       typeof info.lastAssistantTurnIndex === "number" && info.lastAssistantTurnIndex >= 0
         ? info.lastAssistantTurnIndex
         : undefined;
-    const normalizedSnapshotText = normalizeTitle(snapshot?.text ?? "").toLowerCase();
-    const normalizedInspectedText = normalizeTitle(info.lastAssistantText ?? "").toLowerCase();
-    const snapshotMatchesInspectedTurn =
-      (typeof snapshot?.turnIndex === "number" &&
-        snapshot.turnIndex === inspectedAssistantTurnIndex) ||
-      (snapshot?.turnIndex == null &&
-        inspectedAssistantTurnIndex === undefined &&
-        normalizedSnapshotText.length > 0 &&
-        normalizedSnapshotText === normalizedInspectedText);
+    const matched = matchingSnapshot(snapshot, inspectedAssistantTurnIndex, info.lastAssistantText);
     const lastAssistantText =
-      snapshotMatchesInspectedTurn &&
-      typeof snapshot?.text === "string" &&
-      snapshot.text.trim().length > 0
-        ? snapshot.text.trim()
-        : String(info.lastAssistantText ?? "").trim();
+      snapshotField(matched?.text)?.trim() || String(info.lastAssistantText ?? "").trim();
     const lastUserText = String(info.lastUserText ?? "").trim();
     const summary: ChatGptTabSummary = {
       host,
@@ -467,14 +415,8 @@ export async function inspectChatGptTab(
       fingerprint: "",
       state: "detached",
       lastAssistantMarkdown: null,
-      lastAssistantMessageId:
-        snapshotMatchesInspectedTurn && typeof snapshot?.messageId === "string"
-          ? snapshot.messageId
-          : undefined,
-      lastAssistantTurnId:
-        snapshotMatchesInspectedTurn && typeof snapshot?.turnId === "string"
-          ? snapshot.turnId
-          : undefined,
+      lastAssistantMessageId: snapshotField(matched?.messageId),
+      lastAssistantTurnId: snapshotField(matched?.turnId),
     };
     summary.state = classifyTabState(summary);
     summary.fingerprint = buildTargetFingerprint(summary);
@@ -629,67 +571,36 @@ export async function harvestChatGptTab(
   try {
     const { Runtime } = client;
     const snapshot = await readAssistantSnapshot(Runtime).catch(() => null);
-    const nowSummary = await inspectChatGptTab({
-      ...options,
-      target: {
-        targetId: resolved.targetId,
-        title: resolved.title,
-        url: resolved.url,
-        type: "page",
-      },
-    });
-    const normalizedSnapshotText = normalizeTitle(snapshot?.text ?? "").toLowerCase();
-    const normalizedInspectedText = normalizeTitle(nowSummary.lastAssistantText).toLowerCase();
-    const snapshotMatchesLatestTurn =
-      (typeof snapshot?.turnIndex === "number" &&
-        snapshot.turnIndex === nowSummary.lastAssistantTurnIndex) ||
-      (snapshot?.turnIndex == null &&
-        nowSummary.lastAssistantTurnIndex === undefined &&
-        normalizedSnapshotText.length > 0 &&
-        normalizedSnapshotText === normalizedInspectedText);
-    let assistantMarkdown: string | null = null;
-    if (snapshotMatchesLatestTurn && (snapshot?.messageId || snapshot?.turnId)) {
-      assistantMarkdown = await captureAssistantMarkdown(
-        Runtime,
-        {
-          messageId: snapshot.messageId,
-          turnId: snapshot.turnId,
-        },
-        noopLogger,
-      ).catch(() => null);
-    }
-    const lastAssistantText =
-      snapshotMatchesLatestTurn &&
-      typeof snapshot?.text === "string" &&
-      snapshot.text.trim().length > 0
-        ? snapshot.text.trim()
-        : nowSummary.lastAssistantText;
+    const inspectAgain = ({ targetId, title, url }: ChatGptTabSummary) =>
+      inspectChatGptTab({ ...options, target: { targetId, title, url, type: "page" } });
+    const nowSummary = await inspectAgain(resolved);
+    const matched = matchingSnapshot(
+      snapshot,
+      nowSummary.lastAssistantTurnIndex,
+      nowSummary.lastAssistantText,
+    );
+    const assistantMarkdown =
+      matched?.messageId || matched?.turnId
+        ? await captureAssistantMarkdown(
+            Runtime,
+            { messageId: matched.messageId, turnId: matched.turnId },
+            noopLogger,
+          ).catch(() => null)
+        : null;
+    const lastAssistantText = snapshotField(matched?.text)?.trim() || nowSummary.lastAssistantText;
     const harvested: ChatGptTabSummary = {
       ...nowSummary,
       lastAssistantText,
       lastAssistantSnippet: trimToSnippet(lastAssistantText),
       lastAssistantMarkdown: assistantMarkdown ?? (lastAssistantText || null),
       lastAssistantMessageId:
-        snapshotMatchesLatestTurn && typeof snapshot?.messageId === "string"
-          ? snapshot.messageId
-          : nowSummary.lastAssistantMessageId,
-      lastAssistantTurnId:
-        snapshotMatchesLatestTurn && typeof snapshot?.turnId === "string"
-          ? snapshot.turnId
-          : nowSummary.lastAssistantTurnId,
+        snapshotField(matched?.messageId) ?? nowSummary.lastAssistantMessageId,
+      lastAssistantTurnId: snapshotField(matched?.turnId) ?? nowSummary.lastAssistantTurnId,
     };
     if (harvested.stopExists && options.stallWindowMs && options.stallWindowMs > 0) {
       const firstFingerprint = harvested.fingerprint;
       await delay(options.stallWindowMs);
-      const followup = await inspectChatGptTab({
-        ...options,
-        target: {
-          targetId: harvested.targetId,
-          title: harvested.title,
-          url: harvested.url,
-          type: "page",
-        },
-      });
+      const followup = await inspectAgain(harvested);
       harvested.stopExists = followup.stopExists;
       harvested.sendExists = followup.sendExists;
       harvested.promptReady = followup.promptReady;
@@ -738,20 +649,13 @@ export function sessionMatchesTab(meta: SessionMetadata, tab: Partial<ChatGptTab
   const runtime = meta?.browser?.runtime ?? {};
   const harvest = meta?.browser?.harvest ?? {};
   const conversationId = tab.conversationId ?? extractConversationIdFromUrl(tab.url ?? "");
-  const portMatches = [runtime.chromePort, meta?.browser?.config?.remoteChrome?.port]
-    .filter(Boolean)
-    .some(
-      (port) =>
-        Number(port) === Number(DEFAULT_REMOTE_CHROME_PORT) ||
-        Number(port) === Number(tab.port ?? port),
-    );
   const hostMatches = [runtime.chromeHost, meta?.browser?.config?.remoteChrome?.host]
     .filter(Boolean)
     .every((host) => !host || host === (tab.host ?? host));
   if (!hostMatches) {
     return false;
   }
-  const matches = [
+  return [
     runtime.chromeTargetId && runtime.chromeTargetId === tab.targetId,
     harvest.targetId && harvest.targetId === tab.targetId,
     runtime.tabUrl && runtime.tabUrl === tab.url,
@@ -759,10 +663,4 @@ export function sessionMatchesTab(meta: SessionMetadata, tab: Partial<ChatGptTab
     conversationId && runtime.conversationId && runtime.conversationId === conversationId,
     conversationId && harvest.conversationId && harvest.conversationId === conversationId,
   ].some(Boolean);
-  return Boolean(
-    matches ||
-    (portMatches &&
-      conversationId &&
-      (runtime.conversationId === conversationId || harvest.conversationId === conversationId)),
-  );
 }

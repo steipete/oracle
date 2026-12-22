@@ -4,161 +4,48 @@ import { getCliVersion } from "../../version.js";
 import { ensureBrowserAvailable, mapConsultToRunOptions } from "../utils.js";
 import type { RunOracleOptions } from "../../oracle.js";
 import type { EngineMode } from "../../cli/engine.js";
-import type { BrowserSessionConfig, SessionArtifact, SessionModelRun } from "../../sessionStore.js";
+import type {
+  BrowserSessionConfig,
+  SessionArtifact,
+  SessionModelRun,
+  SessionMetadata,
+} from "../../sessionStore.js";
 import { sessionStore } from "../../sessionStore.js";
 import { resolveRemoteServiceConfig } from "../../remote/remoteServiceConfig.js";
 import { createRemoteBrowserExecutor } from "../../remote/client.js";
 import type { BrowserSessionRunnerDeps } from "../../browser/sessionRunner.js";
-
-export async function readSessionLogTail(
-  sessionId: string,
-  maxBytes: number,
-): Promise<string | null> {
-  try {
-    const log = await sessionStore.readLog(sessionId);
-    if (log.length <= maxBytes) {
-      return log;
-    }
-    return log.slice(-maxBytes);
-  } catch {
-    return null;
-  }
-}
 import { performSessionRun } from "../../cli/sessionRunner.js";
 import { runDryRunSummary } from "../../cli/dryRun.js";
 import { CHATGPT_URL } from "../../browser/constants.js";
-import { CONSULT_PRESETS, browserThinkingTimeRawSchema, consultInputSchema } from "../types.js";
-import { applyConsultPreset } from "../consultPresets.js";
+import { resolveBrowserNoFocus } from "../../browser/config.js";
+import {
+  applyConsultPreset,
+  consultInputSchema,
+  consultInputShape,
+  textContent,
+  toolError,
+  type ConsultInput,
+} from "../types.js";
 import { loadUserConfig, type UserConfig } from "../../config.js";
 import { resolveNotificationSettings } from "../../cli/notifier.js";
 import {
+  assertBrowserThinkingTarget,
+  isGpt6ProAlias,
   mapModelToBrowserLabel,
   resolveBrowserModelLabel,
   resolveDefaultBrowserThinkingTime,
 } from "../../cli/browserConfig.js";
-import type { BrowserModelStrategy } from "../../browser/types.js";
 import { normalizeThinkingTimeLevel } from "../../oracle/thinkingTime.js";
-import type { ThinkingTimeLevel } from "../../oracle/types.js";
 import { launchDetachedSession } from "../../cli/detachedSession.js";
 import { buildSessionLifecycle } from "../../cli/sessionLifecycle.js";
 
-// Shared fields are composed into explicit schemas when registering tools.
-const consultInputShape = {
-  preset: z
-    .enum(CONSULT_PRESETS)
-    .optional()
-    .describe(
-      'Optional MCP convenience preset. "chatgpt-pro-heavy" selects ChatGPT browser mode, the current Pro model alias, and Pro Extended thinking unless overridden.',
-    ),
-  prompt: z.string().min(1, "Prompt is required.").describe("User prompt to run."),
-  files: z
-    .array(z.string())
-    .default([])
-    .describe(
-      "Optional file paths or glob patterns (like the CLI `--file`). Resolved relative to the MCP server working directory.",
-    ),
-  model: z
-    .string()
-    .optional()
-    .describe(
-      "Single model name/label. If `engine` is omitted, Oracle follows CLI defaults: config/ORACLE_ENGINE first, then `api` when OPENAI_API_KEY is set, otherwise `browser`. Prefer setting `engine` explicitly to avoid default surprises.",
-    ),
-  models: z
-    .array(z.string())
-    .optional()
-    .describe("Multi-model fan-out (API engine only). Cannot be combined with browser automation."),
-  engine: z
-    .enum(["api", "browser"])
-    .optional()
-    .describe(
-      "Execution engine. `api` uses provider APIs. `browser` uses ChatGPT automation or the local Gemini web client according to the model. Picker labels apply to ChatGPT only. When omitted, Oracle follows CLI defaults: config/ORACLE_ENGINE first, then `api` when OPENAI_API_KEY is set, otherwise `browser`.",
-    ),
-  browserModelLabel: z
-    .string()
-    .optional()
-    .describe(
-      "Browser-only: ChatGPT UI label for custom model IDs. Recognized GPT models use their verified model mapping.",
-    ),
-  browserAttachments: z
-    .enum(["auto", "never", "always"])
-    .optional()
-    .describe(
-      'Browser-only: how to deliver `files`. Use "always" for real ChatGPT file uploads (including images/PDFs). Use "never" to paste file contents inline. "auto" chooses based on prompt size.',
-    ),
-  browserBundleFiles: z
-    .boolean()
-    .optional()
-    .describe(
-      "Browser-only: force one upload bundle; auto/zip includes all resolved files. Multiple text/source uploads already bundle by default (flattened text unless ZIP is selected).",
-    ),
-  browserBundleFormat: z
-    .enum(["auto", "text", "zip"])
-    .optional()
-    .describe(
-      'Browser-only: bundle upload format. Defaults to "auto", which keeps flattened text for text-only uploads and uses ZIP when raw files are present; "zip" forces a byte-preserving archive.',
-    ),
-  browserThinkingTime: browserThinkingTimeRawSchema
-    .optional()
-    .describe("Browser-only: set ChatGPT thinking time when supported by the chosen model."),
-  browserModelStrategy: z
-    .enum(["select", "current", "ignore"])
-    .optional()
-    .describe(
-      "Browser-only: model picker strategy. Mirrors the CLI --browser-model-strategy flag.",
-    ),
-  browserResearchMode: z
-    .enum(["search", "deep"])
-    .optional()
-    .describe("Browser-only: explicitly select ChatGPT Web Search or Deep Research."),
-  browserArchive: z
-    .enum(["auto", "always", "never"])
-    .optional()
-    .describe(
-      'Browser-only: archive completed ChatGPT conversations after local artifacts are saved. "auto" archives successful non-project one-shots only.',
-    ),
-  browserFollowUps: z
-    .array(z.string())
-    .optional()
-    .describe(
-      "Browser-only: additional prompts to submit sequentially in the same ChatGPT conversation after the initial answer.",
-    ),
-  browserKeepBrowser: z
-    .boolean()
-    .optional()
-    .describe("Browser-only: keep Chrome running after completion (useful for debugging)."),
-  generateImage: z
-    .string()
-    .optional()
-    .describe(
-      "Browser-only: save generated image(s) to this file path. For ChatGPT browser mode this enables the image-aware wait/download path used by CLI --generate-image.",
-    ),
-  outputPath: z
-    .string()
-    .optional()
-    .describe(
-      "Browser-only image output fallback path, mirroring the CLI --output option for image operations.",
-    ),
-  waitForCompletion: z
-    .boolean()
-    .optional()
-    .describe(
-      "When false, start the Oracle run in a detached worker and return its sessionId immediately. Use the wait tool to block for completion without agent-side polling. Defaults to true for compatibility.",
-    ),
-  dryRun: z
-    .boolean()
-    .optional()
-    .describe(
-      "Preview the resolved Oracle run without creating a session or touching the browser.",
-    ),
-  search: z
-    .boolean()
-    .optional()
-    .describe("API-only: enable/disable the provider search tool (browser engine ignores this)."),
-  slug: z
-    .string()
-    .optional()
-    .describe("Optional human-friendly session id (used for later `oracle sessions` lookups)."),
-} satisfies z.ZodRawShape;
+export async function readSessionLogTail(sessionId: string): Promise<string> {
+  try {
+    return (await sessionStore.readLog(sessionId)).slice(-4_000);
+  } catch {
+    return "";
+  }
+}
 
 export const consultModelSummaryShape = z.object({
   model: z.string(),
@@ -255,27 +142,21 @@ export function summarizeModelRunsForConsult(
     return undefined;
   }
   return runs.map((run) => {
-    const response = run.response
-      ? {
-          id: run.response.id ?? undefined,
-          requestId: run.response.requestId ?? undefined,
-          status: run.response.status ?? undefined,
-        }
-      : undefined;
-    const error = run.error
-      ? {
-          category: run.error.category,
-          message: run.error.message,
-        }
-      : undefined;
+    const { response, error } = run;
     return {
       model: run.model,
       status: run.status ?? "unknown",
       startedAt: run.startedAt,
       completedAt: run.completedAt,
       usage: run.usage,
-      response,
-      error,
+      response: response
+        ? {
+            id: response.id ?? undefined,
+            requestId: response.requestId ?? undefined,
+            status: response.status ?? undefined,
+          }
+        : undefined,
+      error: error ? { category: error.category, message: error.message } : undefined,
       logPath: run.log?.path,
     };
   });
@@ -295,13 +176,17 @@ export function summarizeArtifactsForConsult(
   if (!artifacts || artifacts.length === 0) {
     return undefined;
   }
-  return artifacts.map((artifact) => ({
+  return artifacts.map(summarizeArtifact);
+}
+
+function summarizeArtifact(artifact: SessionArtifact): ConsultArtifactSummary {
+  return {
     kind: artifact.kind,
     path: artifact.path,
     label: artifact.label,
     mimeType: artifact.mimeType,
     sizeBytes: artifact.sizeBytes,
-  }));
+  };
 }
 
 export function summarizeImageArtifactsForConsult(
@@ -312,11 +197,8 @@ export function summarizeImageArtifactsForConsult(
     .map((artifact) => {
       const image = artifact as SessionArtifact & Record<string, unknown>;
       return {
+        ...summarizeArtifact(artifact),
         kind: "image" as const,
-        path: artifact.path,
-        label: artifact.label,
-        mimeType: artifact.mimeType,
-        sizeBytes: artifact.sizeBytes,
         alt: optionalString(image.alt),
         width: optionalNumber(image.width),
         height: optionalNumber(image.height),
@@ -324,6 +206,14 @@ export function summarizeImageArtifactsForConsult(
       };
     });
   return images.length > 0 ? images : undefined;
+}
+
+export function summarizeSession(metadata: SessionMetadata) {
+  return {
+    models: summarizeModelRunsForConsult(metadata.models),
+    artifacts: summarizeArtifactsForConsult(metadata.artifacts),
+    images: summarizeImageArtifactsForConsult(metadata.artifacts),
+  };
 }
 
 export function buildConsultBrowserConfig({
@@ -342,19 +232,21 @@ export function buildConsultBrowserConfig({
   env: Record<string, string | undefined>;
   runModel: string;
   inputModel?: string;
-  browserModelLabel?: string;
-  browserThinkingTime?: ThinkingTimeLevel;
-  browserModelStrategy?: BrowserModelStrategy;
-  browserResearchMode?: "search" | "deep";
-  browserArchive?: "auto" | "always" | "never";
-  browserKeepBrowser?: boolean;
-}): BrowserSessionConfig {
+} & Pick<
+  ConsultInput,
+  | "browserModelLabel"
+  | "browserThinkingTime"
+  | "browserModelStrategy"
+  | "browserResearchMode"
+  | "browserArchive"
+  | "browserKeepBrowser"
+>): BrowserSessionConfig {
   const configuredBrowser = userConfig.browser ?? {};
   const envProfileDir = (env.ORACLE_BROWSER_PROFILE_DIR ?? "").trim();
   const hasProfileDir = envProfileDir.length > 0;
   const preferredLabel = (browserModelLabel ?? inputModel)?.trim();
   const isChatGptModel = runModel.startsWith("gpt-") && !runModel.includes("codex");
-  const desiredModelLabel = isChatGptModel
+  const desiredModel = isChatGptModel
     ? mapModelToBrowserLabel(runModel)
     : resolveBrowserModelLabel(preferredLabel, runModel);
   const configuredUrl = configuredBrowser.chatgptUrl ?? configuredBrowser.url ?? CHATGPT_URL;
@@ -363,6 +255,17 @@ export function buildConsultBrowserConfig({
     : (configuredBrowser.manualLogin ?? process.platform === "win32");
   const configuredThinkingTime = normalizeThinkingTimeLevel(configuredBrowser.thinkingTime);
   const modelStrategy = browserModelStrategy ?? configuredBrowser.modelStrategy;
+  const defaultThinkingTime = resolveDefaultBrowserThinkingTime({
+    model: runModel,
+    requestedModel: inputModel,
+    modelStrategy,
+  });
+  const thinkingTime =
+    browserThinkingTime ??
+    (isGpt6ProAlias(inputModel) ? defaultThinkingTime : undefined) ??
+    configuredThinkingTime ??
+    defaultThinkingTime;
+  assertBrowserThinkingTarget(desiredModel, thinkingTime, modelStrategy);
 
   return {
     ...configuredBrowser,
@@ -373,23 +276,18 @@ export function buildConsultBrowserConfig({
       : configuredBrowser.cookieSync === true,
     headless: configuredBrowser.headless ?? false,
     hideWindow: configuredBrowser.hideWindow ?? false,
+    // Record the setting the run uses, as the CLI does, so recovery follows this run.
+    noFocus: resolveBrowserNoFocus(configuredBrowser),
     keepBrowser: browserKeepBrowser ?? configuredBrowser.keepBrowser ?? false,
     manualLogin,
     manualLoginProfileDir: manualLogin
       ? ((envProfileDir || configuredBrowser.manualLoginProfileDir) ?? null)
       : null,
-    thinkingTime:
-      browserThinkingTime ??
-      configuredThinkingTime ??
-      resolveDefaultBrowserThinkingTime({
-        model: runModel,
-        requestedModel: inputModel,
-        modelStrategy,
-      }),
+    thinkingTime,
     modelStrategy,
     researchMode: browserResearchMode ?? configuredBrowser.researchMode,
     archiveConversations: browserArchive ?? configuredBrowser.archiveConversations,
-    desiredModel: desiredModelLabel || mapModelToBrowserLabel(runModel),
+    desiredModel,
     modelIsImplicitDefault: !inputModel && !userConfig.model && !browserModelLabel,
   };
 }
@@ -400,7 +298,7 @@ export function buildConsultDryRunResolved({
   browserConfig,
 }: {
   resolvedEngine: "api" | "browser";
-  runOptions: ReturnType<typeof mapConsultToRunOptions>["runOptions"];
+  runOptions: RunOracleOptions;
   browserConfig?: BrowserSessionConfig;
 }): ConsultDryRunResolved {
   const guidance: string[] = [];
@@ -525,83 +423,35 @@ export async function runConsultTool(
     launchDetached?: typeof launchDetachedSession;
   },
 ): Promise<CallToolResult> {
-  const textContent = (text: string) => [{ type: "text" as const, text }];
   let parsedInput;
   try {
     parsedInput = applyConsultPreset(consultInputSchema.parse(input));
   } catch (error) {
-    return {
-      isError: true,
-      content: textContent(error instanceof Error ? error.message : String(error)),
-    };
+    return toolError(error);
   }
-  const {
-    prompt,
-    files,
-    model,
-    models,
-    engine,
-    search,
-    browserModelLabel,
-    browserAttachments,
-    browserBundleFiles,
-    browserBundleFormat,
-    browserThinkingTime,
-    browserModelStrategy,
-    browserResearchMode,
-    browserArchive,
-    browserFollowUps,
-    browserKeepBrowser,
-    generateImage,
-    outputPath,
-    waitForCompletion = true,
-    dryRun,
-    slug,
-  } = parsedInput;
+  const { model, waitForCompletion = true, dryRun, slug } = parsedInput;
   const { config: userConfig } = await loadUserConfig();
   let runOptions: RunOracleOptions;
   let resolvedEngine: EngineMode;
   try {
-    ({ runOptions, resolvedEngine } = mapConsultToRunOptions({
-      prompt,
-      files: files ?? [],
-      model,
-      models,
-      engine,
-      search,
-      browserAttachments,
-      browserBundleFiles,
-      browserBundleFormat,
-      browserFollowUps,
-      generateImage,
-      outputPath,
-      userConfig,
-      env: process.env,
-    }));
+    ({ runOptions, resolvedEngine } = mapConsultToRunOptions({ ...parsedInput, userConfig }));
   } catch (error) {
-    return {
-      isError: true,
-      content: textContent(error instanceof Error ? error.message : String(error)),
-    };
+    return toolError(error);
   }
   const cwd = process.cwd();
+  // A disconnected log subscriber must not interrupt the durable worker.
   const sendLog = (text: string, level: "info" | "debug" = "info") =>
-    requestLog(level, { text, bytes: Buffer.byteLength(text, "utf8") }).catch(() => {});
+    requestLog(level, { text, bytes: Buffer.byteLength(text, "utf8") }).catch(() => undefined);
 
   const resolvedRemote = resolveRemoteServiceConfig({ userConfig, env: process.env });
   let browserConfig: BrowserSessionConfig | undefined;
   if (resolvedEngine === "browser") {
     browserConfig = buildConsultBrowserConfig({
+      ...parsedInput,
       userConfig,
       env: process.env,
       runModel: runOptions.model,
       inputModel: model,
-      browserModelLabel,
-      browserThinkingTime,
-      browserModelStrategy,
-      browserResearchMode,
-      browserArchive,
-      browserKeepBrowser,
     });
   }
 
@@ -640,41 +490,29 @@ export async function runConsultTool(
   }
 
   if (!waitForCompletion && resolvedEngine === "browser" && resolvedRemote.host) {
-    return {
-      isError: true,
-      content: textContent(
-        "Detached MCP consults are not supported with a remote browser service yet. Keep waitForCompletion:true for this run.",
-      ),
-    };
+    return toolError(
+      "Detached MCP consults are not supported with a remote browser service yet. Keep waitForCompletion:true for this run.",
+    );
   }
   if (!waitForCompletion && process.env.ORACLE_NO_DETACH === "1") {
-    return {
-      isError: true,
-      content: textContent(
-        "Detached MCP consults are disabled by ORACLE_NO_DETACH=1. Remove it or keep waitForCompletion:true.",
-      ),
-    };
+    return toolError(
+      "Detached MCP consults are disabled by ORACLE_NO_DETACH=1. Remove it or keep waitForCompletion:true.",
+    );
   }
 
   const browserGuard = ensureBrowserAvailable(resolvedEngine, {
     remoteHost: resolvedRemote.host,
   });
-  if (resolvedEngine === "browser" && browserGuard) {
-    return {
-      isError: true,
-      content: textContent(browserGuard),
-    };
+  if (browserGuard) {
+    return toolError(browserGuard);
   }
 
   let browserDeps: BrowserSessionRunnerDeps | undefined;
   if (resolvedEngine === "browser" && resolvedRemote.host) {
     if (!resolvedRemote.token) {
-      return {
-        isError: true,
-        content: textContent(
-          `Remote host configured (${resolvedRemote.host}) but remote token is missing. Run \`oracle bridge client --connect <...>\` or set ORACLE_REMOTE_TOKEN.`,
-        ),
-      };
+      return toolError(
+        `Remote host configured (${resolvedRemote.host}) but remote token is missing. Run \`oracle bridge client --connect <...>\` or set ORACLE_REMOTE_TOKEN.`,
+      );
     }
     browserDeps = {
       executeBrowser: createRemoteBrowserExecutor({
@@ -685,8 +523,6 @@ export async function runConsultTool(
   }
 
   const notifications = resolveNotificationSettings({
-    cliNotify: undefined,
-    cliNotifySound: undefined,
     env: process.env,
     config: userConfig.notify,
   });
@@ -731,9 +567,7 @@ export async function runConsultTool(
           sessionId: sessionMeta.id,
           status: started.status,
           output: "",
-          models: summarizeModelRunsForConsult(started.models),
-          artifacts: summarizeArtifactsForConsult(started.artifacts),
-          images: summarizeImageArtifactsForConsult(started.artifacts),
+          ...summarizeSession(started),
           detached: true,
         },
       };
@@ -748,10 +582,7 @@ export async function runConsultTool(
           error: { category: "internal", message },
         })
         .catch(() => undefined);
-      return {
-        isError: true,
-        content: textContent(`Unable to start detached session ${sessionMeta.id}: ${message}`),
-      };
+      return toolError(`Unable to start detached session ${sessionMeta.id}: ${message}`);
     }
   }
 
@@ -784,13 +615,9 @@ export async function runConsultTool(
       browserDeps,
     });
   } catch (error) {
-    log(`Run failed: ${error instanceof Error ? error.message : String(error)}`);
-    return {
-      isError: true,
-      content: textContent(
-        `Session ${sessionMeta.id} failed: ${error instanceof Error ? error.message : String(error)}`,
-      ),
-    };
+    const message = error instanceof Error ? error.message : String(error);
+    log(`Run failed: ${message}`);
+    return toolError(`Session ${sessionMeta.id} failed: ${message}`);
   } finally {
     logWriter.stream.end();
   }
@@ -798,28 +625,20 @@ export async function runConsultTool(
   try {
     const finalMeta = (await sessionStore.readSession(sessionMeta.id)) ?? sessionMeta;
     const summary = `Session ${sessionMeta.id} (${finalMeta.status})`;
-    const logTail = await readSessionLogTail(sessionMeta.id, 4000);
-    const modelsSummary = summarizeModelRunsForConsult(finalMeta.models);
-    const artifacts = summarizeArtifactsForConsult(finalMeta.artifacts);
-    const images = summarizeImageArtifactsForConsult(finalMeta.artifacts);
+    const logTail = await readSessionLogTail(sessionMeta.id);
     return {
       content: textContent([summary, logTail || "(log empty)"].join("\n").trim()),
       structuredContent: {
         sessionId: sessionMeta.id,
         status: finalMeta.status,
-        output: logTail ?? "",
-        models: modelsSummary,
-        artifacts,
-        images,
+        output: logTail,
+        ...summarizeSession(finalMeta),
       },
     };
   } catch (error) {
-    return {
-      isError: true,
-      content: textContent(
-        `Session completed but metadata fetch failed: ${error instanceof Error ? error.message : String(error)}`,
-      ),
-    };
+    return toolError(
+      `Session completed but metadata fetch failed: ${error instanceof Error ? error.message : String(error)}`,
+    );
   }
 }
 

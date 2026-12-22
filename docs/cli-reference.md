@@ -1,9 +1,9 @@
 ---
 title: CLI Reference
-description: "Every flag you'll actually use, grouped by what it does. Run `oracle --help --verbose` for the full hidden list."
+description: "Oracle commands and options for prompts, files, sessions, providers, and browser automation."
 ---
 
-This is the curated cheatsheet. The authoritative source is always `oracle --help` (and `oracle --help --verbose` for advanced flags).
+Run `oracle --help` for common options and `oracle --debug-help` for advanced options.
 
 ## Commands
 
@@ -26,7 +26,7 @@ This is the curated cheatsheet. The authoritative source is always `oracle --hel
 | `-p, --prompt <text>`             | Required prompt.                                                                                                                    |
 | `-f, --file <paths...>`           | Files / dirs / globs. Repeatable. `!` prefix = exclude.                                                                             |
 | `-e, --engine <api\|browser>`     | Force engine. Default: auto-pick.                                                                                                   |
-| `-m, --model <name>`              | Single model. See [Mythical Pro Agents](mythical-pro-agents.md).                                                                    |
+| `-m, --model <name>`              | Single model. See the [model catalog](models.md).                                                                                   |
 | `--models <list>`                 | Comma-separated multi-model run (API only).                                                                                         |
 | `--slug <name>`                   | Stable session slug.                                                                                                                |
 | `--render`                        | Print the assembled bundle to stdout.                                                                                               |
@@ -100,6 +100,7 @@ See [OpenAI / Azure / OpenRouter](openai-endpoints.md) and [OpenRouter](openrout
 | `--browser-max-concurrent-tabs`                                                | Soft limit for shared-profile parallel runs (default 3).                                                                     |
 | `--browser-keep-browser`                                                       | Keep the browser open after the run.                                                                                         |
 | `--browser-headless`, `--browser-hide-window`                                  | Visibility controls.                                                                                                         |
+| `--browser-no-focus`, `--no-browser-no-focus`                                  | Keep Chrome in the background during launch, new tabs, and send; a reattach that relaunches Chrome can still activate it.    |
 | `--browser-attachments <auto\|never\|always>`                                  | Attach files inline vs upload.                                                                                               |
 | `--browser-bundle-files`, `--browser-bundle-format <auto\|text\|zip>`          | Multi-file source uploads bundle by default; `auto` keeps flattened text unless ZIP is selected or raw files are present.    |
 | `--browser-chrome-path`, `--browser-cookie-path`                               | Override Chrome / cookie store discovery (Linux / Windows).                                                                  |
@@ -155,3 +156,5 @@ See [Browser Mode](browser-mode.md) for usage.
 - [Configuration](configuration.md) — `~/.oracle/config.json` and project `.oracle/config.json` defaults.
 
 Provider-native evidence: `--browser-capture-provider-native` saves the full ChatGPT conversation record and independent text digests with session artifacts. It is opt-in; `--no-browser-capture-provider-native` overrides a saved preference. See [provider-native evidence](browser-mode.md#provider-native-conversation-evidence) for retained data, fidelity, and fallback behavior.
+
+- `--gemini-browser-mode auto|http|dom`: choose the local Gemini browser transport. `dom` is an experimental, text-only opt-in for Extended Thinking or Deep Think; unsupported operations and selection failures abort without HTTP fallback. See [Gemini](gemini.md#opt-in-thinking-dom-transport).

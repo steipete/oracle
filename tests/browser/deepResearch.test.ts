@@ -1,4 +1,5 @@
 import { describe, expect, it, vi, beforeEach } from "vitest";
+import { createHash } from "node:crypto";
 import vm from "node:vm";
 
 // Mock delay to resolve instantly in tests
@@ -15,7 +16,6 @@ import {
   buildActivateDeepResearchExpressionForTest,
   buildDeepResearchCompletionPollExpressionForTest,
   buildDeepResearchFrameStatusExpressionForTest,
-  buildDeepResearchStatusExpressionForTest,
   captureDeepResearchTargetKeys,
   filterIncompleteDeepResearchReadForTest,
   findDeepResearchFrameIdForTest,
@@ -24,9 +24,10 @@ import {
   pickPreferredDeepResearchReadForTest,
   waitForResearchPlanAutoConfirm,
   waitForDeepResearchCompletion,
-  checkDeepResearchStatus,
 } from "../../src/browser/actions/deepResearch.js";
+import { DEEP_RESEARCH_SANDBOX_HOST } from "../../src/browser/constants.js";
 import type { BrowserLogger } from "../../src/browser/types.js";
+import { FakeDocument, FakeElement } from "./domFixture.js";
 
 function createMockRuntime() {
   return {
@@ -186,11 +187,37 @@ describe("Deep Research activation expression", () => {
     expect(expression).toContain("already-active");
   });
 
+  it("treats the Deep research app mention chip in the editor as active", async () => {
+    const expression = buildActivateDeepResearchExpressionForTest();
+    const chip = { getBoundingClientRect: () => ({ width: 90, height: 20 }) };
+    const result = (await new vm.Script(expression).runInNewContext({
+      document: {
+        querySelector: (selector: string) =>
+          selector === '[contenteditable="true"] [app-mention-name="deep-research"]' ? chip : null,
+        querySelectorAll: () => [],
+      },
+      window: { getComputedStyle: () => ({ visibility: "visible", display: "block" }) },
+      setTimeout: (callback: () => void) => {
+        callback();
+        return 0;
+      },
+    })) as { status?: string };
+
+    expect(result.status).toBe("already-active");
+  });
+
   it.each([
-    ["深度研究 获取详细报告", "深度研究", "添加文件等"],
-    ["DeepResearch", "Deep research", "Add files and more"],
-    ["Deep Research Get a detailed report", "Deep research", "Add files and more"],
-  ])("activates %s without clicking the GitHub connector", async (row, pill, plusLabel) => {
+    ["深度研究 获取详细报告", "深度研究", "添加文件等", "popover"],
+    ["DeepResearch", "Deep research", "Add files and more", "popover"],
+    ["Deep Research Get a detailed report", "Deep research", "Add files and more", "popover"],
+    // Current ChatGPT renders the + menu in a composer overlay, with label and description in separate spans.
+    [
+      "Deep researchGet a detailed report",
+      "Deep research",
+      "Add files and more",
+      "data-composer-overlay-floating-ui",
+    ],
+  ])("activates %s without clicking the GitHub connector", async (row, pill, plusLabel, menu) => {
     const expression = buildActivateDeepResearchExpressionForTest();
     let menuOpen = false;
     let activated = false;
@@ -226,7 +253,9 @@ describe("Deep Research activation expression", () => {
       }
 
       closest(selector: string) {
-        if (selector.includes("popover")) return this.inPopover ? popover : null;
+        if (selector.includes("popover")) {
+          return this.inPopover && selector.includes(menu) ? popover : null;
+        }
         return this;
       }
 
@@ -365,6 +394,32 @@ describe("Deep Research iframe helpers", () => {
         frame: { id: "other", name: "root", url: "https://example.com/" },
       }),
     ).toBeNull();
+  });
+
+  it("recognizes the Deep research app's connector-id sandbox host", () => {
+    expect(DEEP_RESEARCH_SANDBOX_HOST).toBe(
+      `connector-id-${createHash("sha256").update("connector_openai_deep_research").digest("hex").slice(0, 32)}`,
+    );
+    const host = `https://${DEEP_RESEARCH_SANDBOX_HOST}.web-sandbox.oaiusercontent.com/?app=skybridge`;
+    expect(
+      findDeepResearchFrameIdForTest({
+        frame: { id: "page", url: "https://chatgpt.com/" },
+        childFrames: [{ frame: { id: "deep", url: host } }],
+      }),
+    ).toBe("deep");
+    expect(
+      isConfirmedDeepResearchTargetForTest(host, {
+        frame: { id: "outer", url: host },
+        childFrames: [{ frame: { id: "inner", name: "root", url: host } }],
+      }),
+    ).toBe(true);
+    const otherApp =
+      "https://connector-id-00000000000000000000000000000000.web-sandbox.oaiusercontent.com/";
+    expect(
+      isConfirmedDeepResearchTargetForTest(otherApp, {
+        frame: { id: "other", name: "root", url: otherApp },
+      }),
+    ).toBe(false);
   });
 
   it("confirms target sessions from target metadata or frame-tree evidence", () => {
@@ -1643,6 +1698,89 @@ describe("waitForDeepResearchCompletion", () => {
     );
   });
 
+  it("does not accept a completed Deep Research iframe when the owner turn is unknown", async () => {
+    mockRuntime.evaluate.mockResolvedValue({
+      result: {
+        value: {
+          finished: false,
+          stopVisible: false,
+          textLength: 0,
+          hasIframe: true,
+          hasActiveScopedResearch: false,
+        },
+      },
+    });
+
+    const listeners = new Map<string, (params: unknown, sessionId?: string) => void>();
+    const deepResearchUrl =
+      "https://connector_openai_deep_research.web-sandbox.oaiusercontent.com/";
+    const foreignReport = "FOREIGN_REPORT https://example.com/other";
+    const mockClient = {
+      oraclePageSessionId: "page-session",
+      on: vi.fn((event: string, listener: (params: unknown, sessionId?: string) => void) => {
+        listeners.set(event, listener);
+      }),
+      removeListener: vi.fn(),
+      send: vi.fn(async (method: string, params?: unknown, sessionId?: string) => {
+        if (method === "Target.setAutoAttach" && (params as { autoAttach?: boolean })?.autoAttach) {
+          listeners.get("Target.attachedToTarget")?.(
+            {
+              sessionId: "foreign-session",
+              targetInfo: {
+                targetId: "foreign-target",
+                type: "iframe",
+                url: deepResearchUrl,
+              },
+            },
+            "page-session",
+          );
+          return {};
+        }
+        if (method === "Page.getFrameTree") {
+          return {
+            frameTree: {
+              frame: { id: `${sessionId}-frame`, name: "root", url: deepResearchUrl },
+            },
+          };
+        }
+        if (method === "Runtime.evaluate" && sessionId === "foreign-session") {
+          return {
+            result: {
+              value: {
+                completed: true,
+                inProgress: false,
+                textLength: foreignReport.length,
+                text: foreignReport,
+              },
+            },
+          };
+        }
+        return {};
+      }),
+    };
+
+    let nowCalls = 0;
+    const dateNowSpy = vi.spyOn(Date, "now").mockImplementation(() => {
+      nowCalls += 1;
+      return nowCalls < 12 ? 1_000 : 2_000;
+    });
+    try {
+      await expect(
+        waitForDeepResearchCompletion(
+          mockRuntime as never,
+          mockLogger,
+          100,
+          null,
+          undefined,
+          mockClient as never,
+          { requireScopedTargetOwner: true },
+        ),
+      ).rejects.toThrow(/did not complete/);
+    } finally {
+      dateNowSpy.mockRestore();
+    }
+  });
+
   it("prefers a completed page target over an earlier in-progress one", async () => {
     // A page can expose more than one Deep Research iframe target (e.g. a stale
     // in-progress one attached before the completed report). Scanning must not
@@ -2178,6 +2316,44 @@ describe("waitForDeepResearchCompletion", () => {
     expect(result.isToolStub).toBe(false);
   });
 
+  it("does not treat a copy bar as finished while Stop is showing", () => {
+    const expression = buildDeepResearchCompletionPollExpressionForTest();
+    const report =
+      "Partial Deep Research report that already has a copy control while Stop is still showing.";
+    const assistantTurn = {
+      textContent: report,
+      innerText: report,
+      dataset: {},
+      getAttribute: (name: string) => (name === "data-message-author-role" ? "assistant" : null),
+      querySelector: () => ({}),
+      querySelectorAll: () => [],
+    };
+    const run = (stopPresent: boolean) =>
+      new vm.Script(expression).runInNewContext({
+        document: {
+          body: { innerText: report },
+          querySelector: (selector: string) =>
+            stopPresent && selector.includes("stop-button") ? {} : null,
+          querySelectorAll: (selector: string) => {
+            if (selector === "iframe") return [];
+            if (selector.includes("data-message-author-role") || selector.includes("data-turn")) {
+              return [assistantTurn];
+            }
+            return [];
+          },
+        },
+      }) as { finished?: boolean; stopVisible?: boolean; textLength?: number };
+
+    const whileStopping = run(true);
+    expect(whileStopping.stopVisible).toBe(true);
+    expect(whileStopping.textLength).toBeGreaterThanOrEqual(40);
+    expect(whileStopping.finished).toBe(false);
+
+    const afterStop = run(false);
+    expect(afterStop.stopVisible).toBe(false);
+    expect(afterStop.finished).toBe(true);
+  });
+
   it("throws on timeout with metadata", async () => {
     // All polls: never completed
     mockRuntime.evaluate.mockResolvedValue({
@@ -2193,59 +2369,58 @@ describe("waitForDeepResearchCompletion", () => {
   });
 });
 
-describe("checkDeepResearchStatus", () => {
-  let mockRuntime: ReturnType<typeof createMockRuntime>;
-  let mockLogger: BrowserLogger;
+describe("localized Deep Research completion controls", () => {
+  function evaluateControl(control: FakeElement) {
+    const document = new FakeDocument([
+      new FakeElement("div", { "data-talvt-turn-state": "streaming" }, [
+        new FakeElement("div", { "data-content-search-unit-key": "synthetic:assistant" }, [
+          new FakeElement(
+            "p",
+            {},
+            [],
+            "A synthetic research response long enough to pass the minimum text-length gate.",
+          ),
+          control,
+        ]),
+      ]),
+    ]);
+    return new vm.Script(buildDeepResearchCompletionPollExpressionForTest()).runInNewContext({
+      document,
+    }) as Record<string, boolean | number>;
+  }
 
-  beforeEach(() => {
-    mockRuntime = createMockRuntime();
-    mockLogger = createMockLogger();
-  });
+  describe.each(["Copy", "コピーする", "复制"])("%s", (label) => {
+    it.each([
+      ["pre", {}],
+      ["code", {}],
+      ["div", { "data-user-message-bubble": "" }],
+      ["div", { "data-message-author-role": "user" }],
+      ["div", { "data-content-search-unit-key": "synthetic:user" }],
+      ["div", { "data-chatgpt-search-unit-key": "synthetic:user" }],
+    ] as const)("ignores a copy control inside %s %j without Stop", (tag, attributes) => {
+      const result = evaluateControl(
+        new FakeElement(tag, attributes, [
+          new FakeElement("span", {}, [new FakeElement("button", { "aria-label": label })]),
+        ]),
+      );
 
-  it("reports completed when finished actions visible", async () => {
-    mockRuntime.evaluate.mockResolvedValueOnce({
-      result: {
-        value: {
-          completed: true,
-          inProgress: false,
-          hasIframe: false,
-          textLength: 5000,
-          placeholderOnly: false,
-        },
-      },
+      expect(result.textLength).toBeGreaterThanOrEqual(40);
+      expect(result.finished).toBe(false);
     });
-    const status = await checkDeepResearchStatus(mockRuntime as never, mockLogger);
-    expect(status.completed).toBe(true);
-    expect(status.inProgress).toBe(false);
-    expect(status.textLength).toBe(5000);
-    expect(status.placeholderOnly).toBe(false);
-  });
 
-  it("reports in-progress when iframe present", async () => {
-    mockRuntime.evaluate.mockResolvedValueOnce({
-      result: {
-        value: { completed: false, inProgress: true, hasIframe: true, textLength: 0 },
-      },
+    it("recognizes a turn-level copy control without the legacy action-bar class", () => {
+      const result = evaluateControl(
+        new FakeElement("div", {}, [new FakeElement("button", { "aria-label": label })]),
+      );
+
+      expect(result.finished).toBe(true);
     });
-    const status = await checkDeepResearchStatus(mockRuntime as never, mockLogger);
-    expect(status.completed).toBe(false);
-    expect(status.inProgress).toBe(true);
-    expect(status.hasIframe).toBe(true);
   });
+});
 
-  it("handles undefined result gracefully", async () => {
-    mockRuntime.evaluate.mockResolvedValueOnce({
-      result: { value: undefined },
-    });
-    const status = await checkDeepResearchStatus(mockRuntime as never, mockLogger);
-    expect(status.completed).toBe(false);
-    expect(status.inProgress).toBe(false);
-    expect(status.textLength).toBe(0);
-    expect(status.placeholderOnly).toBe(false);
-  });
-
+describe("Deep Research completion", () => {
   it("does not report completed for a tool-only Deep Research placeholder", () => {
-    const expression = buildDeepResearchStatusExpressionForTest();
+    const expression = buildDeepResearchCompletionPollExpressionForTest();
     const assistantTurn = {
       textContent: "Called tool",
       querySelector: () => ({}),
@@ -2259,10 +2434,10 @@ describe("checkDeepResearchStatus", () => {
           return [];
         },
       },
-    }) as { completed?: boolean; placeholderOnly?: boolean; textLength?: number };
+    }) as { finished?: boolean; isToolStub?: boolean; textLength?: number };
 
-    expect(result.completed).toBe(false);
-    expect(result.placeholderOnly).toBe(true);
+    expect(result.finished).toBe(false);
+    expect(result.isToolStub).toBe(true);
     expect(result.textLength).toBe("Called tool".length);
   });
 
@@ -2287,6 +2462,44 @@ describe("checkDeepResearchStatus", () => {
 
     expect(result.finished).toBe(false);
     expect(result.incompleteResult).toBe(true);
+  });
+
+  it("does not finish a Deep research app turn while its report iframe is in the turn", () => {
+    const expression = buildDeepResearchCompletionPollExpressionForTest(0);
+    const iframe = {
+      getBoundingClientRect: () => ({ width: 800, height: 600 }),
+      getAttribute: (name: string) =>
+        name === "src"
+          ? `https://${DEEP_RESEARCH_SANDBOX_HOST}.web-sandbox.oaiusercontent.com/?app=skybridge`
+          : null,
+    };
+    // The exchange holds the prompt and a copy/share action bar while the app is still researching.
+    const text = "You said: Research the release cadence of a package. ChatGPT said:";
+    const run = (iframes: unknown[]) => {
+      const exchange = {
+        textContent: text,
+        innerText: text,
+        dataset: {},
+        getAttribute: (name: string) => (name === "data-message-author-role" ? "assistant" : null),
+        querySelector: () => ({}),
+        querySelectorAll: (selector: string) => (selector === "iframe" ? iframes : []),
+      };
+      return new vm.Script(expression).runInNewContext({
+        document: {
+          body: { innerText: text },
+          querySelector: () => null,
+          querySelectorAll: (selector: string) => {
+            if (selector === "iframe") return iframes;
+            if (selector.includes("conversation-turn")) return [exchange];
+            if (selector.includes("data-message-author-role")) return [exchange];
+            return [];
+          },
+        },
+      }) as { finished?: boolean };
+    };
+
+    expect(run([iframe]).finished).toBe(false);
+    expect(run([]).finished).toBe(true);
   });
 
   it("keeps short scoped iframe turns active", () => {
@@ -2413,7 +2626,7 @@ describe("checkDeepResearchStatus", () => {
   });
 
   it("scopes completion actions to the latest assistant turn", () => {
-    const expression = buildDeepResearchStatusExpressionForTest();
+    const expression = buildDeepResearchCompletionPollExpressionForTest();
     const priorFinishedTurn = {
       textContent: "Earlier complete answer with enough text to look finished.",
       querySelector: () => ({}),
@@ -2434,10 +2647,10 @@ describe("checkDeepResearchStatus", () => {
           return [];
         },
       },
-    }) as { completed?: boolean; placeholderOnly?: boolean; textLength?: number };
+    }) as { finished?: boolean; isToolStub?: boolean; textLength?: number };
 
-    expect(result.completed).toBe(false);
-    expect(result.placeholderOnly).toBe(false);
+    expect(result.finished).toBe(false);
+    expect(result.isToolStub).toBe(false);
     expect(result.textLength).toBe(currentResearchTurn.textContent.length);
   });
 });

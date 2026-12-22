@@ -3,12 +3,8 @@ import os from "node:os";
 import path from "node:path";
 import JSON5 from "json5";
 import { getOracleHomeDir } from "./oracleHome.js";
-import type {
-  BrowserArchiveMode,
-  BrowserModelStrategy,
-  BrowserResearchMode,
-} from "./browser/types.js";
-import type { ThinkingTimeLevel, ModelOverridesConfig } from "./oracle/types.js";
+import type { BrowserPreferences } from "./browser/types.js";
+import type { AzureOptions, ModelOverridesConfig } from "./oracle/types.js";
 
 export type EnginePreference = "api" | "browser";
 
@@ -18,76 +14,16 @@ export interface NotifyConfig {
   muteIn?: Array<"CI" | "SSH">;
 }
 
-export interface BrowserConfigDefaults {
-  remoteChrome?: { host: string; port: number } | null;
-  chromeProfile?: string | null;
-  chromePath?: string | null;
-  chromeCookiePath?: string | null;
-  attachRunning?: boolean;
-  chatgptUrl?: string | null;
-  url?: string;
+export interface BrowserConfigDefaults extends BrowserPreferences {
   /** Delegate browser automation to a remote `oracle serve` instance (host:port). */
   remoteHost?: string | null;
   /** Access token clients must provide to the remote `oracle serve` instance. */
   remoteToken?: string | null;
   /** Optional metadata for the SSH reverse-tunnel that makes remoteHost reachable. */
   remoteViaSshReverseTunnel?: RemoteViaSshReverseTunnelConfig | null;
-  timeoutMs?: number;
-  debugPort?: number | null;
-  inputTimeoutMs?: number;
-  /** Time budget for each Chrome remote-debugging approval prompt. */
-  approvalWaitMs?: number;
-  /** Time budget for attachment upload/readiness before clicking send. */
-  attachmentTimeoutMs?: number;
-  /** Delay before rechecking the conversation after an assistant timeout. */
-  assistantRecheckDelayMs?: number;
-  /** Time budget for the delayed recheck attempt. */
-  assistantRecheckTimeoutMs?: number;
-  /** Wait for an existing shared Chrome to appear before launching a new one. */
-  reuseChromeWaitMs?: number;
-  /** Max time to wait for a shared manual-login profile lock (serializes parallel runs). */
-  profileLockTimeoutMs?: number;
-  /** Soft limit for concurrent ChatGPT tabs sharing one manual-login profile. */
-  maxConcurrentTabs?: number;
-  /** Delay before starting periodic auto-reattach attempts after a timeout. */
-  autoReattachDelayMs?: number;
-  /** Interval between auto-reattach attempts (0 disables). */
-  autoReattachIntervalMs?: number;
-  /** Time budget for each auto-reattach attempt. */
-  autoReattachTimeoutMs?: number;
-  /** Copy cookies from a live Chrome profile into temporary automation profiles. */
-  cookieSync?: boolean;
-  cookieSyncWaitMs?: number;
-  headless?: boolean;
-  hideWindow?: boolean;
-  keepBrowser?: boolean;
-  modelStrategy?: BrowserModelStrategy;
-  /** Thinking time intensity (ChatGPT Thinking/Pro models): 'light', 'standard', 'extended', 'heavy' */
-  thinkingTime?: ThinkingTimeLevel;
-  /** Browser-only research mode. "deep" activates ChatGPT Deep Research. */
-  researchMode?: BrowserResearchMode;
-  /** Archive completed ChatGPT conversations after local artifacts are saved. */
-  archiveConversations?: BrowserArchiveMode;
-  /** Skip cookie sync and reuse a persistent automation profile (waits for manual ChatGPT login). */
-  manualLogin?: boolean;
-  /** Manual-login profile directory override (also available via ORACLE_BROWSER_PROFILE_DIR). */
-  manualLoginProfileDir?: string | null;
-  /** Seed a manual-login profile from configured Chrome/inline cookies. */
-  manualLoginCookieSync?: boolean;
-  /**
-   * Also fetch ChatGPT's own conversation document and an independent set of
-   * per-turn digests, saved beside the run's other artifacts. Off by default:
-   * it costs two extra authenticated requests and only matters when the
-   * transcript is meant to be evidence rather than an answer.
-   */
-  captureProviderNative?: boolean;
 }
 
-export interface AzureConfig {
-  endpoint?: string;
-  deployment?: string;
-  apiVersion?: string;
-}
+export type AzureConfig = AzureOptions;
 
 export interface RemoteViaSshReverseTunnelConfig {
   ssh?: string;
@@ -122,7 +58,7 @@ export interface UserConfig {
 
 export const PROJECT_CONFIG_RELATIVE_PATH = path.join(".oracle", "config.json");
 
-function resolveUserConfigPath(): string {
+export function configPath(): string {
   return path.join(getOracleHomeDir(), "config.json");
 }
 
@@ -140,16 +76,10 @@ export interface LoadUserConfigOptions {
   includeProject?: boolean;
 }
 
-interface ReadConfigResult {
-  config: UserConfig;
-  path: string;
-  loaded: boolean;
-}
-
 export async function loadUserConfig(
   options: LoadUserConfigOptions = {},
 ): Promise<LoadConfigResult> {
-  const userConfigPath = resolveUserConfigPath();
+  const userConfigPath = configPath();
   const userConfig = await readConfigFile(userConfigPath);
   const projectConfigPaths =
     options.includeProject === false
@@ -159,47 +89,35 @@ export async function loadUserConfig(
           userConfigPath,
         });
 
-  const loadedConfigs: ReadConfigResult[] = [];
-  if (userConfig.loaded) {
-    loadedConfigs.push(userConfig);
-  }
-
-  let merged = userConfig.loaded ? userConfig.config : {};
+  const paths = userConfig === undefined ? [] : [userConfigPath];
+  let merged = userConfig ?? {};
   for (const projectConfigPath of projectConfigPaths) {
     const projectConfig = await readConfigFile(projectConfigPath);
-    if (!projectConfig.loaded) continue;
-    loadedConfigs.push(projectConfig);
-    merged = mergeUserConfig(merged, sanitizeProjectConfig(projectConfig.config));
+    if (projectConfig === undefined) continue;
+    paths.push(projectConfigPath);
+    merged = deepMerge(merged, sanitizeProjectConfig(projectConfig)) as UserConfig;
   }
 
-  const loadedPaths = loadedConfigs.map((entry) => entry.path);
   return {
     config: merged,
     path: userConfigPath,
-    paths: loadedPaths,
-    loaded: userConfig.loaded,
+    paths,
+    loaded: userConfig !== undefined,
   };
 }
 
-async function readConfigFile(configPath: string): Promise<ReadConfigResult> {
+async function readConfigFile(filename: string): Promise<UserConfig | undefined> {
   try {
-    const raw = await fs.readFile(configPath, "utf8");
-    const parsed = JSON5.parse(raw) as UserConfig;
-    return { config: parsed ?? {}, path: configPath, loaded: true };
+    const raw = await fs.readFile(filename, "utf8");
+    return (JSON5.parse(raw) as UserConfig | null) ?? {};
   } catch (error) {
-    const code = (error as { code?: string }).code;
-    if (code === "ENOENT") {
-      return { config: {}, path: configPath, loaded: false };
+    if (!(error && typeof error === "object" && "code" in error && error.code === "ENOENT")) {
+      console.warn(
+        `Failed to read ${filename}: ${error instanceof Error ? error.message : String(error)}`,
+      );
     }
-    console.warn(
-      `Failed to read ${configPath}: ${error instanceof Error ? error.message : String(error)}`,
-    );
-    return { config: {}, path: configPath, loaded: false };
+    return undefined;
   }
-}
-
-export function configPath(): string {
-  return resolveUserConfigPath();
 }
 
 async function discoverProjectConfigPaths({
@@ -250,10 +168,6 @@ async function discoverProjectConfigPaths({
   return candidates;
 }
 
-function mergeUserConfig(base: UserConfig, override: UserConfig): UserConfig {
-  return deepMerge(base, override) as UserConfig;
-}
-
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -265,33 +179,36 @@ function deepMerge(base: unknown, override: unknown): unknown {
 
   const result: Record<string, unknown> = { ...base };
   for (const [key, value] of Object.entries(override)) {
-    const existing = result[key];
-    result[key] = isRecord(existing) && isRecord(value) ? deepMerge(existing, value) : value;
+    result[key] = deepMerge(result[key], value);
+  }
+  return result;
+}
+
+function pickDefined<T extends object>(source: T, keys: (keyof T)[]): Partial<T> {
+  const result: Partial<T> = {};
+  for (const key of keys) {
+    if (source[key] !== undefined) result[key] = source[key];
   }
   return result;
 }
 
 function sanitizeProjectConfig(config: UserConfig): UserConfig {
-  const sanitized: UserConfig = {};
+  // Repository files cannot redirect API calls, select profiles or opt in to full conversation capture.
+  const sanitized = pickDefined(config, [
+    "engine",
+    "model",
+    "search",
+    "maxFileSizeBytes",
+    "notify",
+    "heartbeatSeconds",
+    "filesReport",
+    "background",
+    "promptSuffix",
+  ]);
 
-  if (config.engine !== undefined) sanitized.engine = config.engine;
-  if (config.model !== undefined) sanitized.model = config.model;
-  if (config.search !== undefined) sanitized.search = config.search;
-  if (config.maxFileSizeBytes !== undefined) sanitized.maxFileSizeBytes = config.maxFileSizeBytes;
-  if (config.notify !== undefined) sanitized.notify = config.notify;
-  if (config.heartbeatSeconds !== undefined) sanitized.heartbeatSeconds = config.heartbeatSeconds;
-  if (config.filesReport !== undefined) sanitized.filesReport = config.filesReport;
-  if (config.background !== undefined) sanitized.background = config.background;
-  if (config.promptSuffix !== undefined) sanitized.promptSuffix = config.promptSuffix;
-  // NOTE: `modelOverrides` is intentionally NOT copied here. Model routing
-  // overrides are user-config only; allowing them from project configs would let
-  // an untrusted repository silently redirect API calls (apiModel) or reasoning.
-
-  if (config.browser) {
-    sanitized.browser = {};
-    const browser = config.browser;
-    // Full-conversation retention is user-owned; never allow captureProviderNative here.
-    const allowedBrowserKeys: Array<keyof BrowserConfigDefaults> = [
+  const browser = config.browser;
+  if (browser) {
+    sanitized.browser = pickDefined(browser, [
       "attachRunning",
       "timeoutMs",
       "inputTimeoutMs",
@@ -307,19 +224,14 @@ function sanitizeProjectConfig(config: UserConfig): UserConfig {
       "autoReattachTimeoutMs",
       "cookieSyncWaitMs",
       "hideWindow",
+      "noFocus",
       "keepBrowser",
       "modelStrategy",
       "thinkingTime",
       "researchMode",
       "archiveConversations",
       "manualLogin",
-    ];
-
-    for (const key of allowedBrowserKeys) {
-      if (browser[key] !== undefined) {
-        sanitized.browser[key] = browser[key] as never;
-      }
-    }
+    ]);
 
     const chatgptUrl = browser.chatgptUrl ?? browser.url;
     if (

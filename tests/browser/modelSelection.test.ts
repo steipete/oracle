@@ -540,7 +540,7 @@ const evaluateAdvancedModelPickerExpression = async ({
   listedModels = "GPT-5.5\nGPT-5.6 Sol",
 }: {
   targetModel?: string;
-  initialModel?: "GPT-5.5" | "GPT-5.6 Sol";
+  initialModel?: "GPT-5.5" | "GPT-5.6 Sol" | "最新" | "최신";
   modelWord?: string;
   advancedWord?: string;
   effortWord?: string;
@@ -563,7 +563,7 @@ const evaluateAdvancedModelPickerExpression = async ({
   let topMenuOpen = false;
   let advancedVisible = false;
   let modelSubmenuOpen = false;
-  let selectedModel: "GPT-5.5" | "GPT-5.6 Sol" = initialModel;
+  let selectedModel = initialModel;
   const clicks = { advanced: 0, model: 0, effort: 0, gpt55: 0 };
 
   class FakeElement extends FakeEventTarget {
@@ -682,11 +682,11 @@ const evaluateAdvancedModelPickerExpression = async ({
     },
   );
   const gpt56Row = new FakeElement(
-    "GPT-5.6 Sol",
+    initialModel === "GPT-5.5" ? "GPT-5.6 Sol" : initialModel,
     {
       role: "menuitemradio",
-      "aria-checked": initialModel === "GPT-5.6 Sol" ? "true" : "false",
-      "data-state": initialModel === "GPT-5.6 Sol" ? "checked" : "unchecked",
+      "aria-checked": initialModel !== "GPT-5.5" ? "true" : "false",
+      "data-state": initialModel !== "GPT-5.5" ? "checked" : "unchecked",
     },
     [],
     () => modelSubmenuOpen,
@@ -1916,6 +1916,119 @@ describe("browser model selection matchers", () => {
     expect(logger).toHaveBeenCalledWith("Model picker: current model (label unavailable)");
   });
 
+  it.each(["already-selected", "switched"])(
+    "refuses an unlabeled %s result in strict mode",
+    async (status) => {
+      const runtime = { evaluate: vi.fn().mockResolvedValue({ result: { value: { status } } }) };
+      await expect(
+        ensureModelSelection(runtime as never, "GPT-6", (_message: string) => {}, "strict"),
+      ).rejects.toThrow(/label is unavailable; refusing to submit/);
+    },
+  );
+
+  it("verifies a strict selection and records its policy", async () => {
+    const runtime = {
+      evaluate: vi.fn().mockResolvedValue({
+        result: { value: { status: "switched", label: "GPT-6" } },
+      }),
+    };
+    await expect(
+      ensureModelSelection(runtime as never, "GPT-6", (_message: string) => {}, "strict"),
+    ).resolves.toMatchObject({ strategy: "strict", verified: true, resolvedLabel: "GPT-6" });
+  });
+
+  it("only observes the current model when resuming with strict mode", async () => {
+    const runtime = {
+      evaluate: vi.fn().mockResolvedValue({
+        result: { value: { status: "already-selected", label: "GPT-5.6 Sol" } },
+      }),
+    };
+    await expect(
+      ensureModelSelection(runtime as never, "GPT-6", (_message: string) => {}, "strict", {
+        observeOnly: true,
+      }),
+    ).rejects.toThrow(/requires GPT-6/);
+    expect(runtime.evaluate.mock.calls[0]?.[0]?.expression).toContain(
+      'const MODEL_STRATEGY = "current"',
+    );
+  });
+
+  it("does not probe or switch an implicit default on a strict resume", async () => {
+    const runtime = {
+      evaluate: vi.fn().mockResolvedValue({
+        result: { value: { status: "already-selected", label: "GPT-6" } },
+      }),
+    };
+    await expect(
+      ensureModelSelection(runtime as never, "GPT-6", (_message: string) => {}, "strict", {
+        observeOnly: true,
+        implicitDefault: true,
+      }),
+    ).resolves.toMatchObject({ verified: true });
+    expect(runtime.evaluate).toHaveBeenCalledOnce();
+    expect(runtime.evaluate.mock.calls[0]?.[0]?.expression).toContain(
+      'const MODEL_STRATEGY = "current"',
+    );
+  });
+
+  it("rejects a different model family when strictly resuming a Thinking conversation", async () => {
+    const runtime = {
+      evaluate: vi.fn().mockResolvedValue({
+        result: { value: { status: "already-selected", label: "6 High" } },
+      }),
+    };
+    await expect(
+      ensureModelSelection(runtime as never, "Thinking 5.5", (_message: string) => {}, "strict", {
+        observeOnly: true,
+      }),
+    ).rejects.toThrow(/does not match/);
+  });
+
+  it("accepts reordered model and variant labels on a strict resume", async () => {
+    const runtime = {
+      evaluate: vi.fn().mockResolvedValue({
+        result: { value: { status: "already-selected", label: "GPT-5.5 Thinking" } },
+      }),
+    };
+    await expect(
+      ensureModelSelection(runtime as never, "Thinking 5.5", (_message: string) => {}, "strict", {
+        observeOnly: true,
+      }),
+    ).resolves.toMatchObject({ verified: true });
+  });
+
+  it.each(["Light", "Standard", "Medium", "Extended", "High", "Extra-high", "Heavy"])(
+    "keeps the model identity separate from %s effort on a strict resume",
+    async (effort) => {
+      const runtime = {
+        evaluate: vi.fn().mockResolvedValue({
+          result: { value: { status: "already-selected", label: `Thinking 5.5 ${effort}` } },
+        }),
+      };
+      await expect(
+        ensureModelSelection(runtime as never, "Thinking 5.5", (_message: string) => {}, "strict", {
+          observeOnly: true,
+        }),
+      ).resolves.toMatchObject({ verified: true });
+    },
+  );
+
+  it.each(["Thinking 5.4 Heavy", "Instant 5.5 Heavy", "Pro 5.5 Extended"])(
+    "still rejects a different model with an effort suffix: %s",
+    async (label) => {
+      const runtime = {
+        evaluate: vi.fn().mockResolvedValue({
+          result: { value: { status: "already-selected", label } },
+        }),
+      };
+      await expect(
+        ensureModelSelection(runtime as never, "Thinking 5.5", (_message: string) => {}, "strict", {
+          observeOnly: true,
+        }),
+      ).rejects.toThrow(/does not match/);
+    },
+  );
+
   it("does not reject GPT-5.6 Sol when the picker reports success without a label", async () => {
     const runtime = {
       evaluate: vi.fn().mockResolvedValue({
@@ -1985,6 +2098,9 @@ describe("browser model selection matchers", () => {
     expect(expression).toContain('data-testid="model-switcher-dropdown-button"');
     expect(expression).toContain("button.__composer-pill[aria-haspopup=");
     expect(expression).toContain('button[data-codex-intelligence-trigger="true"]');
+    expect(expression).toContain(
+      'form[data-chatgpt-composer] button[data-composer-navigation-target="reasoning"]',
+    );
     expect(expression).toContain("const findModelButton = () =>");
     expect(expression).toContain("button.__composer-pill')).find(looksLikeModelPill)");
   });
@@ -2018,6 +2134,19 @@ describe("browser model selection matchers", () => {
     expect(harness.clicks.gpt55).toBeGreaterThan(0);
     expect(harness.clicks.effort).toBe(0);
   });
+
+  it.each(["最新", "최신"] as const)(
+    "switches away from a checked %s when the opener lists the target",
+    async (initialModel) => {
+      const harness = await evaluateAdvancedModelPickerExpression({
+        initialModel,
+        openerListsEveryRadio: true,
+        listedModels: "GPT-5.5\n" + initialModel,
+      });
+      expect(harness.result).toEqual({ status: "switched", label: "GPT-5.5" });
+      expect(harness.selectedModel).toBe("GPT-5.5");
+    },
+  );
 
   it("reports the checked radio when the Model opener also lists the other models", async () => {
     const harness = await evaluateAdvancedModelPickerExpression({
@@ -2223,5 +2352,65 @@ describe("ensureModelSelection composer-pill wait", () => {
         buttonPollMs: 1,
       }),
     ).rejects.toThrow(/Unable to locate the ChatGPT model selector button/);
+  });
+});
+
+describe("current public Work model fixtures", () => {
+  it.each(["Max", "Pro"])("verifies named models with a %s effort suffix", async (effort) => {
+    const label = `6.2 Astra ${effort}`;
+    const result = evaluateImmediateModelSelectionExpression("GPT-6.2 Astra", label);
+    expect(result).toMatchObject({ status: "already-selected", label });
+    for (const strategy of ["select", "strict"] as const) {
+      const runtime = {
+        evaluate: vi.fn(async () => ({ result: { value: result } })),
+      } as unknown as Parameters<typeof ensureModelSelection>[0];
+      await expect(
+        ensureModelSelection(runtime, "GPT-6.2 Astra", () => {}, strategy),
+      ).resolves.toMatchObject({ verified: true, resolvedLabel: label });
+    }
+    expect(() => assertResolvedModelSelectionForTest("GPT-6.2 Sol", label)).toThrow();
+    expect(() => assertResolvedModelSelectionForTest("GPT-6.1 Astra", label)).toThrow();
+  });
+
+  it("keeps Pro as a distinct legacy model when verifying a read-only resume", async () => {
+    const runtime = {
+      evaluate: vi.fn(async () => ({
+        result: { value: { status: "already-selected", label: "GPT-5.5 Pro" } },
+      })),
+    } as unknown as Parameters<typeof ensureModelSelection>[0];
+    await expect(
+      ensureModelSelection(runtime, "GPT-5.5", () => {}, "strict", { observeOnly: true }),
+    ).rejects.toThrow("does not match");
+  });
+
+  it.each([
+    "GPT-6.3 Astra",
+    "GPT-6.2 Astra",
+    "GPT-6.2 Sol",
+    "GPT-6.1 Sol",
+    "GPT-6.1 Terra",
+    "GPT-6 Luna",
+  ])("selects and verifies %s without substituting another family", async (target) => {
+    const result = await evaluateMenuModelSelectionExpression(target, [
+      { label: "GPT-6.3 Astra", selectedButtonLabel: "6.3 Astra High" },
+      { label: "GPT-6.2 Astra", selectedButtonLabel: "6.2 Astra High" },
+      { label: "GPT-6.2 Sol", selectedButtonLabel: "6.2 Sol High" },
+      { label: "GPT-6.1 Sol", selectedButtonLabel: "6.1 Sol High" },
+      { label: "GPT-6.1 Terra", selectedButtonLabel: "6.1 Terra High" },
+      { label: "GPT-6 Luna", selectedButtonLabel: "6 Luna High" },
+    ]);
+    expect(result).toMatchObject({ status: "switched", label: target });
+    expect(() => assertResolvedModelSelectionForTest(target, target)).not.toThrow();
+    expect(() => assertResolvedModelSelectionForTest(target, "GPT-6.2 Wrong")).toThrow(
+      "exact model and version",
+    );
+  });
+  it("does not treat a generic effort label or other checked model as the requested model", () => {
+    expect(
+      evaluateImmediateModelSelectionExpression("GPT-6.2 Astra", "High", "", "", "GPT-6.2 Sol"),
+    ).not.toMatchObject({ status: "already-selected" });
+    expect(() => assertResolvedModelSelectionForTest("GPT-6.3 Astra", "6.2 Astra High")).toThrow();
+    expect(() => assertResolvedModelSelectionForTest("GPT-6.2 Astra", "GPT-6 Astra")).toThrow();
+    expect(() => assertResolvedModelSelectionForTest("GPT-6.2 Sol", "GPT-6.2 Astra")).toThrow();
   });
 });

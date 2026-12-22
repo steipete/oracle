@@ -1,7 +1,9 @@
 import type { BrowserLogger, ChromeClient } from "./types.js";
 import { CONVERSATION_TURN_SELECTOR } from "./constants.js";
 import { buildConversationTurnCountExpression } from "./conversationTurns.js";
-import { extractStableConversationIdFromUrl } from "./conversationUrl.js";
+import { extractStableConversationIdFromUrl as extractConversationIdFromUrl } from "./conversationUrl.js";
+import type { AssistantAnswerSnapshot } from "./assistantResponseRuntime.js";
+export { extractConversationIdFromUrl };
 import { delay } from "./utils.js";
 import { readAssistantSnapshot } from "./pageActions.js";
 
@@ -11,12 +13,6 @@ export type TargetInfoLite = {
   type?: string;
   url?: string;
   [key: string]: unknown;
-};
-
-export type AssistantPayload = {
-  text: string;
-  html?: string;
-  meta: { turnId?: string | null; messageId?: string | null };
 };
 
 type PromptEchoMatcher = { isEcho: (text: string) => boolean };
@@ -52,20 +48,11 @@ export function pickTarget(
   return targets.find((t) => t.type === "page") ?? targets[0];
 }
 
-export function extractConversationIdFromUrl(url: string): string | undefined {
-  return extractStableConversationIdFromUrl(url);
-}
-
 export function buildConversationUrl(
   runtime: { tabUrl?: string; conversationId?: string },
   baseUrl: string,
 ): string | null {
-  if (runtime.tabUrl) {
-    if (extractConversationIdFromUrl(runtime.tabUrl)) {
-      return runtime.tabUrl;
-    }
-    return null;
-  }
+  if (runtime.tabUrl) return extractConversationIdFromUrl(runtime.tabUrl) ? runtime.tabUrl : null;
   const conversationId = runtime.conversationId;
   if (!conversationId) {
     return null;
@@ -372,12 +359,12 @@ export function buildPromptEchoMatcher(promptPreview?: string | null): PromptEch
 
 export async function recoverPromptEcho(
   Runtime: ChromeClient["Runtime"],
-  answer: AssistantPayload,
+  answer: AssistantAnswerSnapshot,
   matcher: PromptEchoMatcher | null,
   logger: BrowserLogger,
   minTurnIndex: number | null,
   timeoutMs: number,
-): Promise<AssistantPayload> {
+): Promise<AssistantAnswerSnapshot> {
   if (!matcher || !matcher.isEcho(answer.text)) {
     return answer;
   }

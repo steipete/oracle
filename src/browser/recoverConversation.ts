@@ -155,24 +155,26 @@ export async function recoverConversationTab(
   const readyTimeoutMs = options.readyTimeoutMs ?? DEFAULT_READY_TIMEOUT_MS;
   const waitForReady = options.waitForReady !== false;
   const config = resolveBrowserConfig(meta.browser?.config);
-  let lease: BrowserTabLease | undefined;
-  let profileDir: string | undefined;
+  let reservation: { profileDir: string; lease: BrowserTabLease } | undefined;
   let chrome: Awaited<ReturnType<typeof acquireManualLoginChromeForRun>>["chrome"] | undefined;
-  let reused = false;
   const acquireLease = async () => {
-    profileDir ??= resolveRecoveryProfileDir(meta);
-    lease ??= await acquireBrowserTabLease(profileDir, {
+    if (reservation) return reservation;
+    const profileDir = resolveRecoveryProfileDir(meta);
+    const lease = await acquireBrowserTabLease(profileDir, {
       maxConcurrentTabs: config.maxConcurrentTabs,
       timeoutMs: config.timeoutMs,
       logger,
       sessionId: meta.id,
     });
+    reservation = { profileDir, lease };
+    return reservation;
   };
   const release = async (closeAfterRecover = !config.keepBrowser) => {
     try {
-      await lease?.release({
+      if (!reservation) return;
+      const { lease, profileDir } = reservation;
+      await lease.release({
         onRelease: async ({ isLastLease }) => {
-          if (!profileDir) return;
           if (!closeAfterRecover) {
             await preserveRecoveryChrome(profileDir);
           } else if (isLastLease) {
@@ -189,14 +191,21 @@ export async function recoverConversationTab(
       const localEndpoint = ["127.0.0.1", "localhost", "::1", "[::1]"].includes(
         options.existingEndpoint.host,
       );
-      if (config.manualLogin && localEndpoint && !config.remoteChrome) await acquireLease();
+      const existingReservation =
+        config.manualLogin && localEndpoint && !config.remoteChrome
+          ? await acquireLease()
+          : undefined;
       try {
         logger(
           `[browser] Recovery: opening saved conversation in existing Chrome at ` +
             `${options.existingEndpoint.host}:${options.existingEndpoint.port}`,
         );
-        const targetId = await openChatGptTarget({ ...options.existingEndpoint, url });
-        await lease?.update({
+        const targetId = await openChatGptTarget({
+          ...options.existingEndpoint,
+          url,
+          ...(config.noFocus ? { background: true } : {}),
+        });
+        await existingReservation?.lease.update({
           chromeHost: options.existingEndpoint.host,
           chromePort: options.existingEndpoint.port,
           chromeTargetId: targetId,
@@ -217,25 +226,28 @@ export async function recoverConversationTab(
         );
       }
     }
-    await acquireLease();
-    const userDataDir = profileDir!;
+    const { profileDir: userDataDir, lease } = await acquireLease();
     logger(
       `[browser] Recovery: relaunching Chrome with profile ${userDataDir} and navigating to ${url}`,
     );
     const launchStartedAt = Date.now();
     const acquired = await acquireManualLoginChromeForRun(userDataDir, config, logger, meta.id, {});
     chrome = acquired.chrome;
-    reused = Boolean(acquired.reusedChrome);
-    if (!reused && chrome.pid)
+    if (!acquired.reusedChrome && chrome.pid)
       await recordRecoveryChromeOwnership(userDataDir, chrome.pid, launchStartedAt);
     const host = chrome.host ?? "127.0.0.1";
     const port = chrome.port;
-    const targetId = await openChatGptTarget({ host, port, url });
+    const targetId = await openChatGptTarget({
+      host,
+      port,
+      url,
+      ...(config.noFocus ? { background: true } : {}),
+    });
     if (waitForReady) {
       await waitForRecoveredConversationReady({ host, port }, targetId, readyTimeoutMs);
     }
     logger(`[browser] Recovery: Chrome listening on ${host}:${port}; tab loaded.`);
-    await lease!.update({
+    await lease.update({
       chromeHost: host,
       chromePort: port,
       chromeTargetId: targetId,

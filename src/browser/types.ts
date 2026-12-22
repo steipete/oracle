@@ -6,13 +6,13 @@ import type {
   BrowserThinkingSelectionEvidence,
   BrowserRunWarning,
   BrowserRuntimeMetadata,
+  SessionArtifact,
 } from "../sessionStore.js";
-import type { SessionArtifact } from "../sessionStore.js";
 import type { ThinkingTimeLevel } from "../oracle/types.js";
 
 export type ChromeClient = Awaited<ReturnType<typeof CDP>>;
 export type CookieParam = Protocol.Network.CookieParam;
-export type BrowserModelStrategy = "select" | "current" | "ignore";
+export type BrowserModelStrategy = "select" | "strict" | "current" | "ignore";
 export type BrowserResearchMode = "off" | "search" | "deep";
 export type BrowserArchiveMode = "auto" | "always" | "never";
 
@@ -75,12 +75,12 @@ export interface SavedBrowserFile extends SessionArtifact {
   filename?: string;
 }
 
-export interface BrowserAutomationConfig {
+/** Settings shared by browser runs and the user config file. */
+export interface BrowserPreferences {
   chromeProfile?: string | null;
   chromePath?: string | null;
   chromeCookiePath?: string | null;
   attachRunning?: boolean;
-  browserTabRef?: string | null;
   url?: string;
   chatgptUrl?: string | null;
   timeoutMs?: number;
@@ -107,51 +107,48 @@ export interface BrowserAutomationConfig {
   /** Time budget for each auto-reattach attempt. */
   autoReattachTimeoutMs?: number;
   cookieSync?: boolean;
-  cookieNames?: string[] | null;
   cookieSyncWaitMs?: number;
-  inlineCookies?: CookieParam[] | null;
-  inlineCookiesSource?: string | null;
   headless?: boolean;
   keepBrowser?: boolean;
   hideWindow?: boolean;
-  desiredModel?: string | null;
-  modelIsImplicitDefault?: boolean;
+  /** Avoid activating Chrome during ordinary runs. A recovery that relaunches Chrome can still activate it. */
+  noFocus?: boolean;
   modelStrategy?: BrowserModelStrategy;
-  debug?: boolean;
-  allowCookieErrors?: boolean;
   remoteChrome?: { host: string; port: number } | null;
-  remoteChromeBrowserWSEndpoint?: string | null;
-  remoteChromeProfileRoot?: string | null;
   manualLogin?: boolean;
   manualLoginProfileDir?: string | null;
   manualLoginCookieSync?: boolean;
-  /** Copy this signed-in Chrome user-data dir to a throwaway profile and run against it (login-free). */
-  copyProfileSource?: string | null;
-  /** Thinking time intensity level for Thinking/Pro models: light, standard, extended, heavy */
   thinkingTime?: ThinkingTimeLevel;
   /** Browser-only research mode. "deep" activates ChatGPT Deep Research. */
   researchMode?: BrowserResearchMode;
   /** Archive completed ChatGPT conversations after local artifacts are saved. */
   archiveConversations?: BrowserArchiveMode;
-  /** Existing ChatGPT conversation URL to open before submitting the prompt. */
-  resumeConversationUrl?: string | null;
-  /** Capture ChatGPT's own conversation document plus independent per-turn digests. */
+  /** Opt in to saving the provider conversation document and per-turn digests. */
   captureProviderNative?: boolean;
+}
+
+export interface BrowserAutomationConfig extends BrowserPreferences {
+  browserTabRef?: string | null;
+  cookieNames?: string[] | null;
+  inlineCookies?: CookieParam[] | null;
+  inlineCookiesSource?: string | null;
+  desiredModel?: string | null;
+  /** The caller omitted a model and inherited Oracle's browser default. */
+  modelIsImplicitDefault?: boolean;
+  debug?: boolean;
+  allowCookieErrors?: boolean;
+  remoteChromeBrowserWSEndpoint?: string | null;
+  remoteChromeProfileRoot?: string | null;
+  /** Source for a throwaway copy of a signed-in Chrome profile. */
+  copyProfileSource?: string | null;
+  resumeConversationUrl?: string | null;
 }
 
 export interface BrowserRunOptions {
   prompt: string;
   /** Canonical model key, separate from a provider-specific picker label. */
   model?: string;
-  /**
-   * Abort the run when the caller no longer wants it.
-   *
-   * A browser run outlives the request that asked for it: the model keeps
-   * thinking, the tab stays open, and the shared-profile slot stays taken. A
-   * caller that has disconnected has no way to say so without this, so the run
-   * continues to completion and its capacity is only returned by accident of
-   * finishing.
-   */
+  /** Cancel after a disconnect so the run releases its tab and profile slot. */
   signal?: AbortSignal;
   attachments?: BrowserAttachment[];
   /**
@@ -203,7 +200,12 @@ export interface BrowserArchiveResult {
   error?: string;
 }
 
-export interface BrowserRunResult {
+export interface BrowserRunResult extends BrowserRuntimeMetadata {
+  /**
+   * The no-focus setting a remote host actually ran with. Informational only: the caller records
+   * it in the session, and a host never accepts it back as a client setting.
+   */
+  noFocus?: boolean;
   answerText: string;
   answerMarkdown: string;
   answerHtml?: string;
@@ -220,60 +222,20 @@ export interface BrowserRunResult {
   tookMs: number;
   answerTokens: number;
   answerChars: number;
-  browserTransport?: "cdp";
-  chromePid?: number;
-  chromePort?: number;
-  chromeHost?: string;
-  chromeBrowserWSEndpoint?: string;
-  chromeProfileRoot?: string;
-  userDataDir?: string;
-  chromeTargetId?: string;
-  ownedRecoveryTarget?: BrowserRuntimeMetadata["ownedRecoveryTarget"];
-  tabUrl?: string;
-  conversationId?: string;
-  promptSubmitted?: boolean;
-  submittedPromptHash?: string | null;
-  researchPlan?: BrowserResearchPlanMetadata;
-  controllerPid?: number;
 }
 
-export type ResolvedBrowserConfig = Required<
-  Omit<
-    BrowserAutomationConfig,
-    | "chromeProfile"
-    | "chromePath"
-    | "chromeCookiePath"
-    | "desiredModel"
-    | "modelIsImplicitDefault"
-    | "remoteChrome"
-    | "remoteChromeBrowserWSEndpoint"
-    | "remoteChromeProfileRoot"
-    | "thinkingTime"
-    | "modelStrategy"
-    | "maxConcurrentTabs"
-    | "researchMode"
-    | "copyProfileSource"
-  >
-> & {
-  chromeProfile?: string | null;
-  chromePath?: string | null;
-  chromeCookiePath?: string | null;
-  attachRunning?: boolean;
-  browserTabRef?: string | null;
-  desiredModel?: string | null;
-  modelIsImplicitDefault?: boolean;
-  modelStrategy?: BrowserModelStrategy;
-  thinkingTime?: ThinkingTimeLevel;
-  debugPort?: number | null;
-  inlineCookiesSource?: string | null;
-  remoteChrome?: { host: string; port: number } | null;
-  remoteChromeBrowserWSEndpoint?: string | null;
-  remoteChromeProfileRoot?: string | null;
-  manualLogin?: boolean;
-  manualLoginProfileDir?: string | null;
-  manualLoginCookieSync?: boolean;
-  copyProfileSource?: string | null;
-  maxConcurrentTabs: number;
-  researchMode: BrowserResearchMode;
-  archiveConversations: BrowserArchiveMode;
-};
+type OptionalBrowserKey =
+  | "chromeProfile"
+  | "chromePath"
+  | "chromeCookiePath"
+  | "desiredModel"
+  | "modelIsImplicitDefault"
+  | "remoteChrome"
+  | "remoteChromeBrowserWSEndpoint"
+  | "remoteChromeProfileRoot"
+  | "thinkingTime"
+  | "modelStrategy"
+  | "copyProfileSource";
+
+export type ResolvedBrowserConfig = Required<Omit<BrowserAutomationConfig, OptionalBrowserKey>> &
+  Pick<BrowserAutomationConfig, OptionalBrowserKey>;

@@ -4,8 +4,7 @@ import { Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import path from "node:path";
 import { mkdir, readFile, rename, rm, stat } from "node:fs/promises";
-import type { BrowserRunOptions } from "../browserMode.js";
-import type { BrowserRunResult } from "../browserMode.js";
+import type { BrowserRunOptions, BrowserRunResult } from "../browserMode.js";
 import type { BrowserAttachment, SavedBrowserFile, SavedBrowserImage } from "../browser/types.js";
 import {
   appendArtifacts,
@@ -41,7 +40,6 @@ interface RemoteExecutorOptions {
 type TransferredBrowserArtifact = SavedBrowserFile | SavedBrowserImage;
 
 export function createRemoteBrowserExecutor({ host, token, runOptions }: RemoteExecutorOptions) {
-  // Return a drop-in replacement for runBrowserMode so the browser session runner can stay unchanged.
   return async function remoteBrowserExecutor(
     options: BrowserRunOptions,
   ): Promise<BrowserRunResult> {
@@ -127,7 +125,6 @@ export function createRemoteBrowserExecutor({ host, token, runOptions }: RemoteE
       }
       const transferredArtifacts: TransferredBrowserArtifact[] = [];
       const transferFailures: string[] = [];
-      const transferPromises: Promise<void>[] = [];
       let artifactTransferQueue = Promise.resolve();
       const preferredImagePath = options.generateImagePath ?? options.outputPath;
       let preferredImageIndex = 0;
@@ -139,6 +136,90 @@ export function createRemoteBrowserExecutor({ host, token, runOptions }: RemoteE
         settled = true;
         callerSignal?.removeEventListener("abort", onCallerAbort);
         reject(error);
+      };
+
+      const enqueueArtifact = (descriptor: RemoteArtifactDescriptor) => {
+        const displayFilename = sanitizeArtifactFilename(
+          String(descriptor?.filename ?? ""),
+          "artifact.bin",
+        );
+        const preferredPath =
+          descriptor.kind === "image" && preferredImagePath
+            ? resolveSiblingImagePath(
+                path.resolve(preferredImagePath),
+                preferredImageIndex++,
+                path.extname(descriptor.filename).slice(1) || "png",
+              )
+            : undefined;
+
+        // Allocate sibling paths in stream order and finish each write before starting the next.
+        artifactTransferQueue = artifactTransferQueue.then(async () => {
+          try {
+            const artifact = await transferRemoteArtifact({
+              hostname,
+              port,
+              token,
+              descriptor,
+              sessionId: options.sessionId,
+              preferredPath,
+              signal: callerSignal,
+              log: options.log,
+            });
+            transferredArtifacts.push(artifact);
+          } catch (error) {
+            if (callerSignal?.aborted) {
+              fail(new BrowserRunCancelledError());
+              return;
+            }
+            const message = error instanceof Error ? error.message : String(error);
+            const fallback = `Oracle captured the browser text response, but bridge artifact transfer failed for ${displayFilename}. Open the ChatGPT browser on the bridge host, download the ZIP/file shown in the current response, and copy it to a cloud-readable path. Reason: ${message}`;
+            try {
+              options.log?.(`[browser] ${fallback}`);
+            } catch {
+              // A failing diagnostic sink must not strand later transfers.
+              return;
+            }
+            transferFailures.push(fallback);
+          }
+        });
+      };
+
+      const handleLine = (line: string) => {
+        let event: RemoteRunEvent;
+        try {
+          event = JSON.parse(line) as RemoteRunEvent;
+        } catch (error) {
+          fail(
+            new Error(
+              `Failed to parse remote event: ${error instanceof Error ? error.message : String(error)}`,
+            ),
+          );
+          return;
+        }
+        switch (event.type) {
+          case "log":
+            options.log?.(event.message);
+            break;
+          case "error":
+            fail(new Error(event.message));
+            break;
+          case "artifact-progress":
+            if (options.verbose) {
+              const { artifactId, phase, receivedBytes, totalBytes } = event;
+              const progress =
+                receivedBytes !== undefined && totalBytes !== undefined
+                  ? ` ${receivedBytes}/${totalBytes} bytes`
+                  : "";
+              options.log?.(`[browser] Artifact ${artifactId} ${phase}${progress}`);
+            }
+            break;
+          case "artifact-ready":
+            enqueueArtifact(event.artifact);
+            break;
+          case "result":
+            resolved = event.result;
+            break;
+        }
       };
 
       const req = http.request(
@@ -168,48 +249,13 @@ export function createRemoteBrowserExecutor({ host, token, runOptions }: RemoteE
             while (newlineIndex !== -1) {
               const line = buffer.slice(0, newlineIndex).trim();
               buffer = buffer.slice(newlineIndex + 1);
-              if (line.length > 0) {
-                const transferPromise = handleEvent({
-                  line,
-                  options,
-                  hostname,
-                  port,
-                  token,
-                  onResult: (result) => {
-                    resolved = result;
-                  },
-                  onArtifact: (artifact) => {
-                    transferredArtifacts.push(artifact);
-                  },
-                  onArtifactFailure: (message) => {
-                    transferFailures.push(message);
-                  },
-                  enqueueArtifactTransfer: (transfer) => {
-                    const queued = artifactTransferQueue.then(transfer);
-                    artifactTransferQueue = queued.catch(() => undefined);
-                    return queued;
-                  },
-                  resolvePreferredImagePath: (descriptor) => {
-                    if (!preferredImagePath) return undefined;
-                    const extension = path.extname(descriptor.filename).slice(1) || "png";
-                    return resolveSiblingImagePath(
-                      path.resolve(preferredImagePath),
-                      preferredImageIndex++,
-                      extension,
-                    );
-                  },
-                  onError: fail,
-                });
-                if (transferPromise) {
-                  transferPromises.push(transferPromise);
-                }
-              }
+              if (line) handleLine(line);
               newlineIndex = buffer.indexOf("\n");
             }
           });
           res.on("end", () => {
             void (async () => {
-              await Promise.allSettled(transferPromises);
+              await artifactTransferQueue;
               if (settled) return;
               if (!resolved) {
                 fail(new Error("Remote browser run completed without a result."));
@@ -242,9 +288,7 @@ export function createRemoteBrowserExecutor({ host, token, runOptions }: RemoteE
       );
       req.on("error", fail);
 
-      // Destroying the request closes the socket, which is how the service learns
-      // to abort: its own disconnect handler fires and releases the slot and the
-      // browser tab.
+      // The host releases the run slot and owned tab on socket disconnect.
       const onCallerAbort = () => {
         req.destroy();
         fail(new BrowserRunCancelledError("Browser run cancelled: the caller aborted."));
@@ -313,92 +357,6 @@ function parseHost(input: string): { hostname: string; port: number } {
       `Invalid remote host: ${input} (${error instanceof Error ? error.message : String(error)})`,
     );
   }
-}
-
-function handleEvent(params: {
-  line: string;
-  options: BrowserRunOptions;
-  hostname: string;
-  port: number;
-  token?: string;
-  onResult: (result: BrowserRunResult) => void;
-  onArtifact: (artifact: TransferredBrowserArtifact) => void;
-  onArtifactFailure: (message: string) => void;
-  enqueueArtifactTransfer: (transfer: () => Promise<void>) => Promise<void>;
-  resolvePreferredImagePath: (descriptor: RemoteArtifactDescriptor) => string | undefined;
-  onError: (error: Error) => void;
-}): Promise<void> | null {
-  let event: RemoteRunEvent;
-  try {
-    event = JSON.parse(params.line) as RemoteRunEvent;
-  } catch (error) {
-    params.onError(
-      new Error(
-        `Failed to parse remote event: ${error instanceof Error ? error.message : String(error)}`,
-      ),
-    );
-    return null;
-  }
-  if (event.type === "log") {
-    params.options.log?.(event.message);
-    return null;
-  }
-  if (event.type === "error") {
-    params.onError(new Error(event.message));
-    return null;
-  }
-  if (event.type === "artifact-progress") {
-    if (params.options.verbose) {
-      params.options.log?.(
-        `[browser] Artifact ${event.artifactId} ${event.phase}${
-          event.receivedBytes !== undefined && event.totalBytes !== undefined
-            ? ` ${event.receivedBytes}/${event.totalBytes} bytes`
-            : ""
-        }`,
-      );
-    }
-    return null;
-  }
-  if (event.type === "artifact-ready") {
-    const displayFilename = sanitizeArtifactFilename(
-      String(event.artifact?.filename ?? ""),
-      "artifact.bin",
-    );
-    const preferredPath =
-      event.artifact.kind === "image"
-        ? params.resolvePreferredImagePath(event.artifact)
-        : undefined;
-    const transfer = params.enqueueArtifactTransfer(() =>
-      transferRemoteArtifact({
-        hostname: params.hostname,
-        port: params.port,
-        token: params.token,
-        descriptor: event.artifact,
-        sessionId: params.options.sessionId,
-        preferredPath,
-        signal: params.options.signal,
-        log: params.options.log,
-      })
-        .then((artifact) => {
-          params.onArtifact(artifact);
-        })
-        .catch((error) => {
-          if (params.options.signal?.aborted) {
-            params.onError(new BrowserRunCancelledError());
-            return;
-          }
-          const message = error instanceof Error ? error.message : String(error);
-          const fallback = `Oracle captured the browser text response, but bridge artifact transfer failed for ${displayFilename}. Open the ChatGPT browser on the bridge host, download the ZIP/file shown in the current response, and copy it to a cloud-readable path. Reason: ${message}`;
-          params.options.log?.(`[browser] ${fallback}`);
-          params.onArtifactFailure(fallback);
-        }),
-    );
-    return transfer;
-  }
-  if (event.type === "result") {
-    params.onResult(event.result);
-  }
-  return null;
 }
 
 async function transferRemoteArtifact(params: {
@@ -597,8 +555,8 @@ function mergeTransferredArtifacts(
     (artifact): artifact is SavedBrowserImage => artifact.kind === "image",
   );
   const artifacts = appendArtifacts(result.artifacts, transferredArtifacts);
-  const savedFiles = appendSavedFiles(result.savedFiles, transferredFiles);
-  const savedImages = appendSavedImages(result.savedImages, transferredImages);
+  const savedFiles = mergeByPath(result.savedFiles, transferredFiles);
+  const savedImages = mergeByPath(result.savedImages, transferredImages);
   const warnings = [
     ...(result.warnings ?? []),
     ...transferFailures.map((message) => ({
@@ -616,34 +574,14 @@ function mergeTransferredArtifacts(
   };
 }
 
-function appendSavedImages(
-  existing: SavedBrowserImage[] | undefined,
-  additions: SavedBrowserImage[],
-): SavedBrowserImage[] | undefined {
-  const merged = new Map<string, SavedBrowserImage>();
-  for (const artifact of existing ?? []) {
-    merged.set(artifact.path, artifact);
-  }
-  for (const artifact of additions) {
-    merged.set(artifact.path, artifact);
-  }
-  const values = Array.from(merged.values());
-  return values.length > 0 ? values : undefined;
-}
-
-function appendSavedFiles(
-  existing: SavedBrowserFile[] | undefined,
-  additions: SavedBrowserFile[],
-): SavedBrowserFile[] | undefined {
-  const merged = new Map<string, SavedBrowserFile>();
-  for (const artifact of existing ?? []) {
-    merged.set(artifact.path, artifact);
-  }
-  for (const artifact of additions) {
-    merged.set(artifact.path, artifact);
-  }
-  const values = Array.from(merged.values());
-  return values.length > 0 ? values : undefined;
+function mergeByPath<T extends TransferredBrowserArtifact>(
+  existing: T[] | undefined,
+  additions: T[],
+): T[] | undefined {
+  const merged = new Map<string, T>();
+  for (const item of existing ?? []) merged.set(item.path, item);
+  for (const item of additions) merged.set(item.path, item);
+  return merged.size ? [...merged.values()] : undefined;
 }
 
 function collectError(res: http.IncomingMessage): Promise<string> {

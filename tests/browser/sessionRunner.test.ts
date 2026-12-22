@@ -5,10 +5,16 @@ import { describe, expect, test, vi } from "vitest";
 import type { RunOracleOptions } from "../../src/oracle.js";
 import type { BrowserSessionConfig } from "../../src/sessionStore.js";
 import {
-  buildBrowserRunWarningsForTest,
+  buildBrowserRunWarnings,
   runBrowserSessionExecution,
 } from "../../src/browser/sessionRunner.js";
 import { BrowserRunCancelledError } from "../../src/oracle/errors.js";
+import { ensureLoggedIn } from "../../src/browser/actions/navigation.js";
+import type { ChromeClient } from "../../src/browser/types.js";
+import {
+  enableFocusEmulation,
+  shouldActivateBeforeTrustedInput,
+} from "../../src/browser/focusEmulation.js";
 import type { BrowserPromptArtifacts } from "../../src/browser/prompt.js";
 
 const baseRunOptions: RunOracleOptions = {
@@ -480,7 +486,7 @@ describe("runBrowserSessionExecution", () => {
   });
 
   test("warns when a large browser Pro run finishes suspiciously quickly", () => {
-    const warnings = buildBrowserRunWarningsForTest({
+    const warnings = buildBrowserRunWarnings({
       runOptions: { ...baseRunOptions, model: "gpt-5.5-pro" },
       browserConfig: { desiredModel: "GPT-5.5 Pro" },
       inputTokens: 42_641,
@@ -704,6 +710,34 @@ describe("runBrowserSessionExecution", () => {
     expect(noisyLogger).toHaveBeenCalled(); // ensure executeBrowser ran
   });
 
+  test("passes a remote host's no-focus setting up to the session", async () => {
+    const result = await runBrowserSessionExecution(
+      { runOptions: baseRunOptions, browserConfig: { noFocus: true }, cwd: "/repo", log: vi.fn() },
+      {
+        assemblePrompt: async () => ({
+          markdown: "prompt",
+          composerText: "prompt",
+          estimatedInputTokens: 5,
+          attachments: [],
+          inlineFileCount: 0,
+          tokenEstimateIncludesInlineFiles: false,
+          attachmentsPolicy: "auto",
+          attachmentMode: "inline",
+          fallback: null,
+        }),
+        executeBrowser: async () => ({
+          answerText: "text",
+          answerMarkdown: "markdown",
+          tookMs: 1,
+          answerTokens: 1,
+          answerChars: 4,
+          noFocus: false,
+        }),
+      },
+    );
+    expect(result.noFocus).toBe(false);
+  });
+
   test("prints fallback retry logs even when not verbose", async () => {
     const log = vi.fn();
     await runBrowserSessionExecution(
@@ -740,6 +774,58 @@ describe("runBrowserSessionExecution", () => {
     expect(
       log.mock.calls.some((call) => String(call[0]).includes("Inline prompt too large; retrying")),
     ).toBe(true);
+  });
+
+  test("prints the no-focus fallback line but not routine focus emulation without verbose", async () => {
+    const log = vi.fn();
+    await runBrowserSessionExecution(
+      {
+        runOptions: { ...baseRunOptions, verbose: false },
+        browserConfig: { noFocus: true },
+        cwd: "/repo",
+        log,
+      },
+      {
+        assemblePrompt: async () => ({
+          markdown: "prompt",
+          composerText: "prompt",
+          estimatedInputTokens: 5,
+          attachments: [],
+          inlineFileCount: 0,
+          tokenEstimateIncludesInlineFiles: false,
+          attachmentsPolicy: "auto",
+          attachmentMode: "inline",
+          fallback: null,
+        }),
+        executeBrowser: async ({ log: automationLog }) => {
+          const browserLog = automationLog ?? (() => {});
+          // The real helpers emit these lines; one target enables emulation, one cannot.
+          const working = { Emulation: { setFocusEmulationEnabled: async () => ({}) } };
+          const broken = {
+            Emulation: {
+              setFocusEmulationEnabled: async () => {
+                throw new Error("not supported");
+              },
+            },
+          };
+          await enableFocusEmulation(working as never, browserLog, "local target");
+          const emulated = await enableFocusEmulation(broken as never, browserLog, "local target");
+          shouldActivateBeforeTrustedInput(true, emulated, browserLog);
+          return {
+            answerText: "text",
+            answerMarkdown: "markdown",
+            tookMs: 1,
+            answerTokens: 1,
+            answerChars: 4,
+          };
+        },
+      },
+    );
+    const printed = log.mock.calls.map((call) => String(call[0]));
+    expect(printed).toContain(
+      "[browser] Focus emulation is unavailable; no-focus fallback: Oracle will bring Chrome to the front before trusted clicks.",
+    );
+    expect(printed.some((line) => line.includes("Focus emulation enabled"))).toBe(false);
   });
 
   test("prints manual login guidance even when not verbose", async () => {
@@ -816,6 +902,107 @@ describe("runBrowserSessionExecution", () => {
       },
     );
     expect(log.mock.calls.some((call) => String(call[0]).includes("ChatGPT thinking"))).toBe(true);
+  });
+
+  test("prints the failed login probe detail without verbose mode", async () => {
+    const log = vi.fn();
+    const runtime = {
+      evaluate: vi.fn().mockResolvedValue({
+        result: {
+          value: {
+            ok: false,
+            status: 0,
+            backendStatus: 0,
+            pageUrl: "about:blank",
+            error: "TypeError: Failed to fetch",
+          },
+        },
+      }),
+    } as unknown as ChromeClient["Runtime"];
+    await expect(
+      runBrowserSessionExecution(
+        {
+          runOptions: { ...baseRunOptions, verbose: false },
+          browserConfig: baseConfig,
+          cwd: "/repo",
+          log,
+        },
+        {
+          assemblePrompt: async () => ({
+            markdown: "prompt",
+            composerText: "prompt",
+            estimatedInputTokens: 5,
+            attachments: [],
+            inlineFileCount: 0,
+            tokenEstimateIncludesInlineFiles: false,
+            attachmentsPolicy: "auto",
+            attachmentMode: "inline",
+            fallback: null,
+          }),
+          executeBrowser: async ({ log: automationLog }) => {
+            await ensureLoggedIn(runtime, automationLog ?? (() => {}), { appliedCookies: 0 });
+            throw new Error("unreachable");
+          },
+        },
+      ),
+    ).rejects.toThrow(/ChatGPT page did not load/);
+    expect(
+      log.mock.calls.some((call) =>
+        /^\[browser\] Login probe failed \(sessionStatus=0, .*url=about:blank/.test(
+          String(call[0]),
+        ),
+      ),
+    ).toBe(true);
+  });
+
+  test("keeps auth URL query and fragment values out of the always-printed probe line", async () => {
+    const log = vi.fn();
+    const runtime = {
+      evaluate: vi
+        .fn()
+        .mockResolvedValueOnce({
+          result: {
+            value: {
+              ok: false,
+              status: 200,
+              sessionResolved: true,
+              pageUrl:
+                "https://auth.openai.com/log-in?state=STATE_SENTINEL&login_hint=person%40example.test#frag=FRAG_SENTINEL",
+            },
+          },
+        })
+        .mockResolvedValue({
+          result: { value: { clicked: false, reason: "multiple-accounts", accountCount: 2 } },
+        }),
+    } as unknown as ChromeClient["Runtime"];
+    const error = await runBrowserSessionExecution(
+      {
+        runOptions: { ...baseRunOptions, verbose: false },
+        browserConfig: baseConfig,
+        cwd: "/repo",
+        log,
+      },
+      {
+        assemblePrompt: async () => ({
+          markdown: "prompt",
+          composerText: "prompt",
+          estimatedInputTokens: 5,
+          attachments: [],
+          inlineFileCount: 0,
+          tokenEstimateIncludesInlineFiles: false,
+          attachmentsPolicy: "auto",
+          attachmentMode: "inline",
+          fallback: null,
+        }),
+        executeBrowser: async ({ log: automationLog }) => {
+          await ensureLoggedIn(runtime, automationLog ?? (() => {}), { appliedCookies: 0 });
+          throw new Error("unreachable");
+        },
+      },
+    ).catch((caught: unknown) => caught);
+    const printed = [...log.mock.calls.map((call) => String(call[0])), String(error)].join("\n");
+    expect(printed).toContain("url=https://auth.openai.com/log-in,");
+    expect(printed).not.toMatch(/SENTINEL|login_hint|person/);
   });
 
   test("prints each approval wait and heartbeat without verbose mode", async () => {

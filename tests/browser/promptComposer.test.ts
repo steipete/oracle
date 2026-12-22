@@ -1,3 +1,5 @@
+import { FakeDocument, FakeElement, FakeInputElement } from "./domFixture.js";
+import vm from "node:vm";
 import { describe, expect, test, vi } from "vitest";
 import {
   __test__ as promptComposer,
@@ -13,64 +15,24 @@ import {
 } from "../../src/browser/constants.js";
 
 const evaluateAttachmentReady = (expectedName: string, visibleName: string): boolean => {
-  class FakeElement {
-    tagName = "DIV";
-    parentElement: FakeElement | null = null;
-
-    constructor(
-      private readonly text = "",
-      private readonly attributes: Record<string, string> = {},
-    ) {}
-
-    get innerText() {
-      return this.text;
-    }
-
-    get textContent() {
-      return this.text;
-    }
-
-    getAttribute(name: string) {
-      return this.attributes[name] ?? null;
-    }
-
-    querySelectorAll(_selector: string): FakeElement[] {
-      return [];
-    }
-
-    closest(_selector: string): FakeElement | null {
-      return null;
-    }
-  }
-
-  class FakeInputElement extends FakeElement {
-    files: File[] = [];
-  }
-
-  const chip = new FakeElement(visibleName, {
-    "aria-label": `Remove file 1: ${visibleName}`,
-    "data-testid": "file-chip",
-  });
-  const root = new FakeElement();
-  root.querySelectorAll = (selector: string) => {
-    if (selector === 'input[type="file"]') return [];
-    if (selector.includes('[data-testid*="chip"]')) return [chip];
-    if (selector.includes('[aria-label*="Remove" i]')) return [chip];
-    return [];
-  };
-  const document = {
-    querySelector: () => null,
-    querySelectorAll: () => [],
-    body: root,
-  };
-  const expression = buildAttachmentReadyExpressionForTest([expectedName]);
-  const evaluate = new Function(
-    "document",
-    "HTMLElement",
-    "HTMLInputElement",
-    `return ${expression};`,
+  const document = new FakeDocument([
+    new FakeElement("form", { "data-testid": "composer" }, [
+      new FakeElement("textarea", { id: "prompt-textarea" }),
+      new FakeElement("div", { "data-testid": "file-chip" }, [
+        new FakeElement("span", {}, [], visibleName),
+        new FakeElement("button", { "aria-label": `Remove file 1: ${visibleName}` }),
+      ]),
+      new FakeElement("button", { "data-testid": "send-button" }),
+    ]),
+  ]);
+  return Boolean(
+    new Function(
+      "document",
+      "HTMLElement",
+      "HTMLInputElement",
+      `return ${buildAttachmentReadyExpressionForTest([expectedName])};`,
+    )(document, FakeElement, FakeInputElement),
   );
-  return Boolean(evaluate(document, FakeElement, FakeInputElement));
 };
 
 describe("promptComposer", () => {
@@ -398,6 +360,64 @@ describe("promptComposer", () => {
     }
   });
 
+  describe("send-click activation", () => {
+    // Page.bringToFront makes Chrome the frontmost macOS app; --browser-no-focus skips it
+    // and relies on focus emulation, which still delivers the trusted click.
+    const send = async (activateBeforeTrustedInput?: boolean) => {
+      const events: string[] = [];
+      const prompt = "Reply with the word ok.";
+      const runtime = {
+        evaluate: vi.fn(async ({ expression }: { expression: string }) => {
+          if (expression.includes("status: 'settling'")) {
+            return { result: { value: { status: "point", x: 30, y: 40 } } };
+          }
+          if (expression.includes("editorText")) {
+            return {
+              result: { value: { editorText: prompt, fallbackValue: "", activeValue: "" } },
+            };
+          }
+          return { result: { value: { focused: true, ready: true, composer: true } } };
+        }),
+      };
+      const input = {
+        insertText: vi.fn(),
+        dispatchKeyEvent: vi.fn(),
+        dispatchMouseEvent: vi.fn(async ({ type }: { type: string }) => events.push(type)),
+      };
+      const page = { bringToFront: vi.fn(async () => events.push("bringToFront")) };
+      vi.useFakeTimers();
+      try {
+        const outcome = submitPrompt(
+          {
+            runtime: runtime as never,
+            input: input as never,
+            page: page as never,
+            activateBeforeTrustedInput,
+            onPromptSubmitted: () => {
+              throw new Error("stop-after-send");
+            },
+          },
+          prompt,
+          Object.assign(vi.fn(), { verbose: false }) as never,
+        );
+        const settled = expect(outcome).rejects.toThrow("stop-after-send");
+        await vi.advanceTimersByTimeAsync(5_000);
+        await settled;
+      } finally {
+        vi.useRealTimers();
+      }
+      return events;
+    };
+
+    test("brings the target to the front before the trusted click by default", async () => {
+      expect(await send()).toEqual(["bringToFront", "mouseMoved", "mousePressed", "mouseReleased"]);
+    });
+
+    test("clicks without activating Chrome when activation is disabled", async () => {
+      expect(await send(false)).toEqual(["mouseMoved", "mousePressed", "mouseReleased"]);
+    });
+  });
+
   describe("prompt delivery into a contenteditable composer", () => {
     // ChatGPT's newer ProseMirror composer treats a typed newline as Enter: a multi-line prompt was
     // submitted after its first line and the rest silently dropped (#517). Multi-line text is pasted.
@@ -480,6 +500,88 @@ describe("promptComposer", () => {
       await expect(outcome).rejects.toMatchObject({ details: { code: "prompt-paste-incomplete" } });
     });
 
+    test.each(["line one\n\nline two", "  line one\nline two", "\nline one\nline two"])(
+      "checks the pasted text after a Deep research app mention chip: %j",
+      async (prompt) => {
+        let pasteExpression = "";
+        const runtime = {
+          evaluate: vi.fn(async ({ expression }: { expression: string }) => {
+            if (expression.includes("ClipboardEvent('paste'")) {
+              pasteExpression = expression;
+              throw new Error("captured");
+            }
+            return { result: { value: { focused: true, ready: true, composer: true } } };
+          }),
+        };
+        await expect(
+          submitPrompt(
+            { runtime: runtime as never, input: { insertText: vi.fn() } as never },
+            prompt,
+            Object.assign(vi.fn(), { verbose: false }) as never,
+          ),
+        ).rejects.toThrow("captured");
+
+        type Node = {
+          nodeType: number;
+          nodeName: string;
+          nodeValue?: string;
+          childNodes?: Node[];
+          classList?: { contains: () => boolean };
+          hasAttribute?: (name: string) => boolean;
+        };
+        const text = (value: string): Node => ({
+          nodeType: 3,
+          nodeName: "#text",
+          nodeValue: value,
+        });
+        const element = (nodeName: string, childNodes: Node[], attrs: string[] = []): Node => ({
+          nodeType: 1,
+          nodeName,
+          childNodes,
+          classList: { contains: () => false },
+          hasAttribute: (name: string) => attrs.includes(name),
+        });
+        const chip = element("SPAN", [text("Deep research")], ["app-mention-name"]);
+        const lines: Node[] = [element("P", [chip, text(" ")])];
+        const editor = {
+          ...element("DIV", lines),
+          isContentEditable: true,
+          getBoundingClientRect: () => ({ width: 600, height: 40 }),
+          focus() {},
+          querySelector: (selector: string) => (selector === "[app-mention-name]" ? chip : null),
+          // ProseMirror puts each pasted line in its own paragraph after the chip.
+          dispatchEvent(event: { clipboardData: Map<string, string> }) {
+            for (const line of String(event.clipboardData.get("text/plain")).split("\n")) {
+              lines.push(element("P", line ? [text(line)] : []));
+            }
+            return true;
+          },
+        };
+        class FakeDataTransfer extends Map<string, string> {
+          setData(type: string, value: string) {
+            this.set(type, value);
+          }
+        }
+        const result = new vm.Script(pasteExpression).runInNewContext({
+          document: {
+            querySelector: () => editor,
+            querySelectorAll: () => [],
+            createElement: () => ({ style: {}, textContent: "", outerHTML: "<p></p>" }),
+          },
+          HTMLTextAreaElement: class {},
+          DataTransfer: FakeDataTransfer,
+          ClipboardEvent: class {
+            readonly clipboardData: FakeDataTransfer;
+            constructor(_type: string, init: { clipboardData: FakeDataTransfer }) {
+              this.clipboardData = init.clipboardData;
+            }
+          },
+        }) as { complete?: boolean };
+
+        expect(result.complete).toBe(true);
+      },
+    );
+
     test("continues when the whole prompt landed", async () => {
       const { outcome, input } = await attempt({
         used: true,
@@ -560,7 +662,7 @@ describe("promptComposer", () => {
           if (expression.includes("return !selectors.some")) {
             return { result: { value: true } };
           }
-          if (expression.includes("send-button") && expression.includes("const selectors")) {
+          if (expression.includes("send-button") && expression.includes("const findButton =")) {
             events.push("focusSendButton");
             return { result: { value: { status: "focused" } } };
           }
@@ -646,7 +748,7 @@ describe("promptComposer", () => {
           if (expression.includes("composer-plus-btn")) {
             return { result: { value: { status: "closed" } } };
           }
-          if (expression.includes("send-button") && expression.includes("const selectors")) {
+          if (expression.includes("send-button") && expression.includes("const findButton =")) {
             return { result: { value: { status: "focused" } } };
           }
           if (expression.includes("currentUrl: location.href")) {
@@ -719,7 +821,7 @@ describe("promptComposer", () => {
           if (expression.includes("composer-plus-btn")) {
             return { result: { value: { status: "closed" } } };
           }
-          if (expression.includes("send-button") && expression.includes("const selectors")) {
+          if (expression.includes("send-button") && expression.includes("const findButton =")) {
             return { result: { value: { status: "focused" } } };
           }
           if (expression.includes("currentUrl: location.href")) {
@@ -782,7 +884,7 @@ describe("promptComposer", () => {
           if (expression.includes("composer-plus-btn")) {
             return { result: { value: { status: "closed" } } };
           }
-          if (expression.includes("send-button") && expression.includes("const selectors")) {
+          if (expression.includes("send-button") && expression.includes("const findButton =")) {
             return { result: { value: { status: "absent" } } };
           }
           if (expression.includes("dispatchClickSequence")) {
@@ -980,6 +1082,26 @@ describe("promptComposer", () => {
     }
   });
 
+  test("clicks the send button when it appears after the first few polls", async () => {
+    vi.useFakeTimers();
+    try {
+      const missing = { result: { value: { status: "missing" } } };
+      const evaluate = vi
+        .fn()
+        .mockResolvedValueOnce(missing)
+        .mockResolvedValueOnce(missing)
+        .mockResolvedValue({ result: { value: { status: "point", x: 10, y: 20 } } });
+      const input = { dispatchMouseEvent: vi.fn() };
+      const result = promptComposer.attemptSendButton({ evaluate } as never, input as never);
+      await vi.runAllTimersAsync();
+
+      await expect(result).resolves.toBe(true);
+      expect(input.dispatchMouseEvent).toHaveBeenCalledTimes(3);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   test("uses one Enter key sequence only when no send-button click was issued", async () => {
     vi.useFakeTimers();
     try {
@@ -1034,7 +1156,8 @@ describe("promptComposer", () => {
         logger as never,
       );
       await vi.advanceTimersByTimeAsync(1_000);
-
+      expect(input.dispatchKeyEvent).not.toHaveBeenCalled();
+      await vi.runAllTimersAsync();
       await expect(result).resolves.toBe(1);
       expect(input.dispatchKeyEvent).toHaveBeenCalledTimes(2);
       expect(input.dispatchKeyEvent).toHaveBeenNthCalledWith(

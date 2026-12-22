@@ -3,7 +3,6 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
-import { compact } from "es-toolkit";
 
 const docsListFile = fileURLToPath(import.meta.url);
 const docsListDir = dirname(docsListFile);
@@ -70,7 +69,7 @@ function extractMetadata(fullPath: string): {
         try {
           const parsed = JSON.parse(inline.replace(/'/g, '"')) as unknown;
           if (Array.isArray(parsed)) {
-            readWhen.push(...compact(parsed.map((item) => String(item).trim())));
+            readWhen.push(...parsed.map((item) => String(item).trim()).filter(Boolean));
           }
         } catch {
           // ignore malformed inline arrays

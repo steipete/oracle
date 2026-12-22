@@ -80,10 +80,21 @@ export function getGeminiWebModelSelection(model: GeminiWebModelId): {
 export function resolveGeminiWebModel(
   desiredModel: string | null | undefined,
   log?: BrowserLogger,
+  options: { allowFallback?: boolean } = {},
 ): GeminiWebModelId {
   const desired = typeof desiredModel === "string" ? desiredModel.trim() : "";
   if (!desired) return DEFAULT_GEMINI_WEB_MODEL;
   const normalized = desired.toLowerCase().replace(/[_\s]+/g, "-");
+
+  // API model IDs do not establish Gemini's private web routing headers.
+  if (
+    normalized.startsWith("gemini-4-") ||
+    ["gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite"].includes(normalized)
+  ) {
+    throw new Error(
+      `Gemini web routing is not verified for "${desired}". Use --engine api with this model.`,
+    );
+  }
 
   switch (normalized) {
     case "gemini-3.1-pro":
@@ -105,6 +116,9 @@ export function resolveGeminiWebModel(
     case "gemini-2.5-flash":
       return "gemini-3.1-flash-lite";
     default:
+      if (options.allowFallback === false) {
+        throw new Error(`Unsupported Gemini model for explicit DOM transport: "${desired}".`);
+      }
       if (normalized.startsWith("gemini-") || normalized.includes("gemini")) {
         log?.(
           `[gemini-web] Unsupported Gemini web model "${desired}". Falling back to ${DEFAULT_GEMINI_WEB_MODEL}.`,

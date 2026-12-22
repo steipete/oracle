@@ -1,9 +1,13 @@
 import type { BrowserSessionConfig } from "../sessionStore.js";
 import type { BrowserRunResult } from "../browserMode.js";
-import type { BrowserAttachment } from "../browser/types.js";
 import type { SessionArtifactValidation } from "../sessionManager.js";
 
 export const MAX_REMOTE_ARTIFACT_BYTES = 512 * 1024 * 1024;
+
+// The run body carries base64 for the primary set and the fallback set.
+// 4/3 is that encoding, and the extra 1 MiB is the JSON envelope.
+export const MAX_REMOTE_REQUEST_BODY_BYTES =
+  2 * Math.ceil((MAX_REMOTE_ARTIFACT_BYTES * 4) / 3) + 1024 * 1024;
 
 export interface RemoteAttachmentPayload {
   fileName: string;
@@ -96,8 +100,3 @@ export type RemoteRunEvent =
     }
   | { type: "result"; result: BrowserRunResult }
   | { type: "error"; message: string };
-
-export interface SerializedAttachment extends BrowserAttachment {
-  fileName: string;
-  contentBase64: string;
-}

@@ -16,7 +16,7 @@ import {
   cleanupGeneratedBrowserBundles,
   type BrowserPromptArtifacts,
 } from "../browser/prompt.js";
-import type { BrowserAttachment } from "../browser/types.js";
+
 import type { BrowserSessionConfig } from "../sessionStore.js";
 import { buildTokenEstimateSuffix, formatAttachmentLabel } from "../browser/promptSummary.js";
 import { buildCookiePlan } from "../browser/policies.js";
@@ -28,45 +28,22 @@ interface DryRunDeps {
   assembleBrowserPromptImpl?: typeof assembleBrowserPrompt;
 }
 
-export async function runDryRunSummary(
-  {
-    engine,
-    runOptions,
-    cwd,
-    version,
-    log,
-    browserConfig,
-  }: {
-    engine: "api" | "browser";
-    runOptions: RunOracleOptions;
-    cwd: string;
-    version: string;
-    log: (message: string) => void;
-    browserConfig?: BrowserSessionConfig;
-  },
-  deps: DryRunDeps = {},
-): Promise<void> {
-  if (engine === "browser") {
-    await runBrowserDryRun({ runOptions, cwd, version, log, browserConfig }, deps);
-    return;
-  }
-  await runApiDryRun({ runOptions, cwd, version, log }, deps);
+interface DryRunOptions {
+  engine: "api" | "browser";
+  runOptions: RunOracleOptions;
+  cwd: string;
+  version: string;
+  log: (message: string) => void;
+  browserConfig?: BrowserSessionConfig;
+  previewMode?: PreviewMode;
 }
 
-async function runApiDryRun(
-  {
-    runOptions,
-    cwd,
-    version,
-    log,
-  }: {
-    runOptions: RunOracleOptions;
-    cwd: string;
-    version: string;
-    log: (message: string) => void;
-  },
-  deps: DryRunDeps,
+export async function runDryRunSummary(
+  options: DryRunOptions,
+  deps: DryRunDeps = {},
 ): Promise<void> {
+  if (options.engine === "browser") return runBrowserDryRun(options, deps);
+  const { runOptions, cwd, version, log } = options;
   const readFilesImpl = deps.readFilesImpl ?? readFiles;
   const files = await readFilesImpl(runOptions.file ?? [], { cwd });
   const systemPrompt = runOptions.system?.trim() || DEFAULT_SYSTEM_PROMPT;
@@ -99,22 +76,16 @@ async function runApiDryRun(
 }
 
 async function runBrowserDryRun(
-  {
-    runOptions,
-    cwd,
-    version,
-    log,
-    browserConfig,
-  }: {
-    runOptions: RunOracleOptions;
-    cwd: string;
-    version: string;
-    log: (message: string) => void;
-    browserConfig?: BrowserSessionConfig;
-  },
+  { runOptions, cwd, version, log, browserConfig, previewMode }: DryRunOptions,
   deps: DryRunDeps,
 ): Promise<void> {
-  validateBrowserFollowUps(runOptions, browserConfig);
+  const followUps = runOptions.browserFollowUps ?? [];
+  const count = followUps.filter((entry) => entry.trim()).length;
+  if (count > 0 && browserConfig?.researchMode === "deep") {
+    throw new Error(
+      "Browser follow-ups are not supported with Deep Research mode. Put the full research plan into the initial prompt or run a normal browser consult for multi-turn review.",
+    );
+  }
   const assemblePromptImpl = deps.assembleBrowserPromptImpl ?? assembleBrowserPrompt;
   const artifacts = await assemblePromptImpl(runOptions, { cwd });
   try {
@@ -124,46 +95,48 @@ async function runBrowserDryRun(
       desiredModel: browserConfig?.desiredModel,
       modelStrategy: browserConfig?.modelStrategy,
     });
-    const headerLine = `[dry-run] Oracle (${version}) would launch browser mode (${displayModel}) with ~${artifacts.estimatedInputTokens.toLocaleString()} tokens${suffix}.`;
+    const label = previewMode ? "preview" : "dry-run";
+    const action = previewMode ? "" : "would launch ";
+    const headerLine = `[${label}] Oracle (${version}) ${action}browser mode (${displayModel}) with ~${artifacts.estimatedInputTokens.toLocaleString()} tokens${suffix}.`;
     log(chalk.cyan(headerLine));
-    logBrowserControlPlan(browserConfig, log, "dry-run");
-    logBrowserFollowUpSummary(runOptions.browserFollowUps, log, "dry-run");
-    logBrowserCookieStrategy(browserConfig, log, "dry-run");
-    logBrowserArchivePolicy(browserConfig, log, "dry-run");
-    logBrowserFileSummary(artifacts, log, "dry-run");
+    for (const line of formatBrowserControlPlan(describeBrowserControlPlan(browserConfig), label)) {
+      log(chalk.dim(line));
+    }
+    logBrowserFollowUpSummary(count, log, label);
+    if (browserConfig) log(chalk.bold(`[${label}] ${buildCookiePlan(browserConfig).description}`));
+    if (!previewMode) {
+      const mode = browserConfig?.archiveConversations ?? "auto";
+      log(chalk.dim(`[dry-run] ChatGPT archive policy: ${mode}.`));
+    }
+    logBrowserFileSummary(artifacts, log, label);
+    if (previewMode === "json" || previewMode === "full") {
+      const attachmentSummary = artifacts.attachments.map((attachment) => ({
+        path: attachment.path,
+        displayPath: attachment.displayPath,
+        sizeBytes: attachment.sizeBytes,
+      }));
+      const previewPayload = {
+        model: runOptions.model,
+        engine: "browser",
+        composerText: artifacts.composerText,
+        attachments: attachmentSummary,
+        inlineFileCount: artifacts.inlineFileCount,
+        bundled: artifacts.bundled,
+        tokenEstimate: artifacts.estimatedInputTokens,
+        browserFollowUps: followUps,
+      };
+      log("");
+      log(chalk.bold("Preview JSON"));
+      log(JSON.stringify(previewPayload, null, 2));
+    }
+    if (previewMode === "full") {
+      log("");
+      log(chalk.bold("Composer Text"));
+      log(artifacts.composerText || chalk.dim("(empty prompt)"));
+    }
   } finally {
     await cleanupGeneratedBrowserBundles(artifacts);
   }
-}
-
-function logBrowserControlPlan(
-  browserConfig: BrowserSessionConfig | undefined,
-  log: (message: string) => void,
-  label: string,
-) {
-  const plan = describeBrowserControlPlan(browserConfig);
-  for (const line of formatBrowserControlPlan(plan, label)) {
-    log(chalk.dim(line));
-  }
-}
-
-function logBrowserCookieStrategy(
-  browserConfig: BrowserSessionConfig | undefined,
-  log: (message: string) => void,
-  label: string,
-) {
-  if (!browserConfig) return;
-  const plan = buildCookiePlan(browserConfig);
-  log(chalk.bold(`[${label}] ${plan.description}`));
-}
-
-function logBrowserArchivePolicy(
-  browserConfig: BrowserSessionConfig | undefined,
-  log: (message: string) => void,
-  label: string,
-) {
-  const mode = browserConfig?.archiveConversations ?? "auto";
-  log(chalk.dim(`[${label}] ChatGPT archive policy: ${mode}.`));
 }
 
 function logBrowserFileSummary(
@@ -176,9 +149,9 @@ function logBrowserFileSummary(
       ? `[${label}] Bundled upload:`
       : `[${label}] Attachments to upload:`;
     log(chalk.bold(prefix));
-    artifacts.attachments.forEach((attachment: BrowserAttachment) => {
+    for (const attachment of artifacts.attachments) {
       log(`  • ${formatAttachmentLabel(attachment)}`);
-    });
+    }
     if (artifacts.bundled) {
       log(
         chalk.dim(
@@ -198,95 +171,17 @@ function logBrowserFileSummary(
   log(chalk.dim(`[${label}] No files attached.`));
 }
 
-export async function runBrowserPreview(
-  {
-    runOptions,
-    cwd,
-    version,
-    previewMode,
-    log,
-    browserConfig,
-  }: {
-    runOptions: RunOracleOptions;
-    cwd: string;
-    version: string;
-    previewMode: PreviewMode;
-    log: (message: string) => void;
-    browserConfig?: BrowserSessionConfig;
-  },
-  deps: DryRunDeps = {},
-): Promise<void> {
-  validateBrowserFollowUps(runOptions, browserConfig);
-  const assemblePromptImpl = deps.assembleBrowserPromptImpl ?? assembleBrowserPrompt;
-  const artifacts = await assemblePromptImpl(runOptions, { cwd });
-  try {
-    const suffix = buildTokenEstimateSuffix(artifacts);
-    const displayModel = formatBrowserModelTarget({
-      model: runOptions.model,
-      desiredModel: browserConfig?.desiredModel,
-      modelStrategy: browserConfig?.modelStrategy,
-    });
-    const headerLine = `[preview] Oracle (${version}) browser mode (${displayModel}) with ~${artifacts.estimatedInputTokens.toLocaleString()} tokens${suffix}.`;
-    log(chalk.cyan(headerLine));
-    logBrowserControlPlan(browserConfig, log, "preview");
-    logBrowserFollowUpSummary(runOptions.browserFollowUps, log, "preview");
-    logBrowserCookieStrategy(browserConfig, log, "preview");
-    logBrowserFileSummary(artifacts, log, "preview");
-    if (previewMode === "json" || previewMode === "full") {
-      const attachmentSummary = artifacts.attachments.map((attachment) => ({
-        path: attachment.path,
-        displayPath: attachment.displayPath,
-        sizeBytes: attachment.sizeBytes,
-      }));
-      const previewPayload = {
-        model: runOptions.model,
-        engine: "browser" as const,
-        composerText: artifacts.composerText,
-        attachments: attachmentSummary,
-        inlineFileCount: artifacts.inlineFileCount,
-        bundled: artifacts.bundled,
-        tokenEstimate: artifacts.estimatedInputTokens,
-        browserFollowUps: runOptions.browserFollowUps ?? [],
-      };
-      log("");
-      log(chalk.bold("Preview JSON"));
-      log(JSON.stringify(previewPayload, null, 2));
-    }
-    if (previewMode === "full") {
-      log("");
-      log(chalk.bold("Composer Text"));
-      log(artifacts.composerText || chalk.dim("(empty prompt)"));
-    }
-  } finally {
-    await cleanupGeneratedBrowserBundles(artifacts);
-  }
-}
-
 function logBrowserFollowUpSummary(
-  followUps: string[] | undefined,
+  count: number,
   log: (message: string) => void,
   label: string,
 ): void {
-  const count = followUps?.filter((entry) => entry.trim().length > 0).length ?? 0;
   if (count > 0) {
     log(chalk.bold(`[${label}] Browser follow-ups: ${count} additional prompt(s).`));
     log(
       chalk.dim(
         `[${label}] Multi-turn is explicit only: Oracle will send these prompts in order, but it never invents follow-ups automatically.`,
       ),
-    );
-  }
-}
-
-function validateBrowserFollowUps(
-  runOptions: RunOracleOptions,
-  browserConfig: BrowserSessionConfig | undefined,
-): void {
-  const followUpCount =
-    runOptions.browserFollowUps?.filter((entry) => entry.trim().length > 0).length ?? 0;
-  if (followUpCount > 0 && browserConfig?.researchMode === "deep") {
-    throw new Error(
-      "Browser follow-ups are not supported with Deep Research mode. Put the full research plan into the initial prompt or run a normal browser consult for multi-turn review.",
     );
   }
 }

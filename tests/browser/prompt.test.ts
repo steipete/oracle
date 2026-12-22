@@ -10,6 +10,7 @@ import {
   materializeBrowserFallback,
 } from "../../src/browser/prompt.js";
 import { findAttachmentBasenameCollisions } from "../../src/browser/attachmentValidation.js";
+import { readStoredZip } from "./readStoredZip.js";
 import { createStoredZip } from "../../src/browser/zipBundle.js";
 import { DEFAULT_SYSTEM_PROMPT, type MODEL_CONFIGS } from "../../src/oracle.js";
 import type { RunOracleOptions } from "../../src/oracle.js";
@@ -36,46 +37,8 @@ function buildOptions(overrides: Partial<RunOracleOptions> = {}): RunOracleOptio
   } as RunOracleOptions;
 }
 
-const CENTRAL_DIRECTORY_HEADER = 0x02014b50;
-const END_OF_CENTRAL_DIRECTORY = 0x06054b50;
-const LOCAL_FILE_HEADER = 0x04034b50;
-
-function findEndOfCentralDirectory(zip: Buffer): number {
-  for (let offset = zip.length - 22; offset >= 0; offset -= 1) {
-    if (zip.readUInt32LE(offset) === END_OF_CENTRAL_DIRECTORY) {
-      return offset;
-    }
-  }
-  throw new Error("End of central directory not found.");
-}
-
 function readStoredZipEntries(zip: Buffer): Map<string, Buffer> {
-  const eocdOffset = findEndOfCentralDirectory(zip);
-  const entryCount = zip.readUInt16LE(eocdOffset + 10);
-  const centralOffset = zip.readUInt32LE(eocdOffset + 16);
-  const entries = new Map<string, Buffer>();
-  let centralCursor = centralOffset;
-
-  for (let index = 0; index < entryCount; index += 1) {
-    expect(zip.readUInt32LE(centralCursor)).toBe(CENTRAL_DIRECTORY_HEADER);
-    const compressedSize = zip.readUInt32LE(centralCursor + 20);
-    const nameLength = zip.readUInt16LE(centralCursor + 28);
-    const extraLength = zip.readUInt16LE(centralCursor + 30);
-    const commentLength = zip.readUInt16LE(centralCursor + 32);
-    const localOffset = zip.readUInt32LE(centralCursor + 42);
-    const nameStart = centralCursor + 46;
-    const name = zip.subarray(nameStart, nameStart + nameLength).toString("utf8");
-
-    expect(zip.readUInt32LE(localOffset)).toBe(LOCAL_FILE_HEADER);
-    const localNameLength = zip.readUInt16LE(localOffset + 26);
-    const localExtraLength = zip.readUInt16LE(localOffset + 28);
-    const contentStart = localOffset + 30 + localNameLength + localExtraLength;
-    entries.set(name, zip.subarray(contentStart, contentStart + compressedSize));
-
-    centralCursor = nameStart + nameLength + extraLength + commentLength;
-  }
-
-  return entries;
+  return new Map(readStoredZip(zip).map(({ name, content }) => [name, content]));
 }
 
 describe("findAttachmentBasenameCollisions", () => {
@@ -108,6 +71,25 @@ describe("findAttachmentBasenameCollisions", () => {
 });
 
 describe("assembleBrowserPrompt", () => {
+  test.each([
+    [false, "upload"],
+    [true, "inline"],
+  ] as const)(
+    "keeps the no-file mode when forced bundle is %s",
+    async (browserBundleFiles, attachmentMode) => {
+      const result = await assembleBrowserPrompt(
+        buildOptions({ file: [], browserAttachments: "always", browserBundleFiles }),
+        { tokenizeImpl: fastTokenizer },
+      );
+      expect(result).toMatchObject({
+        attachmentMode,
+        attachments: [],
+        fallback: null,
+        bundled: null,
+      });
+    },
+  );
+
   test("builds markdown bundle with system/user/file blocks", async () => {
     const options = buildOptions();
     const result = await assembleBrowserPrompt(options, {

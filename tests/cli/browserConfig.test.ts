@@ -10,6 +10,36 @@ import {
 } from "../../src/cli/browserConfig.js";
 
 describe("buildBrowserConfig", () => {
+  test("validates the resolved picker label for custom models", async () => {
+    const options = { model: "custom", browserThinkingTime: "pro" as const };
+    await expect(
+      buildBrowserConfig({ ...options, browserModelLabel: "GPT-6.3 Astra" }),
+    ).rejects.toThrow(/GPT-6\.3 Astra does not support pro/);
+    await expect(
+      buildBrowserConfig({ ...options, browserModelLabel: "GPT-6" }),
+    ).resolves.toMatchObject({ desiredModel: "GPT-6", thinkingTime: "pro" });
+  });
+  test.each(["current", "ignore"] as const)(
+    "keeps explicit effort for the active picker with %s",
+    async (browserModelStrategy) => {
+      await expect(
+        buildBrowserConfig({
+          model: "gpt-6.3-astra",
+          browserRequestedModel: "latest",
+          browserModelStrategy,
+          browserThinkingTime: "pro",
+        }),
+      ).resolves.toMatchObject({ thinkingTime: "pro", modelStrategy: browserModelStrategy });
+    },
+  );
+  test.each(["pro", "heavy"] as const)(
+    "rejects %s for GPT-6.3 Astra",
+    async (browserThinkingTime) => {
+      await expect(
+        buildBrowserConfig({ model: "gpt-6.3-astra", browserThinkingTime }),
+      ).rejects.toThrow(`GPT-6.3 Astra does not support ${browserThinkingTime}`);
+    },
+  );
   test("uses defaults when optional flags omitted", async () => {
     const config = await buildBrowserConfig({ model: "gpt-5.5-pro" });
     expect(config).toMatchObject({
@@ -23,6 +53,8 @@ describe("buildBrowserConfig", () => {
       headless: undefined,
       keepBrowser: undefined,
       hideWindow: undefined,
+      // The session records the setting the run used: the default, off.
+      noFocus: false,
       desiredModel: "GPT-5.5",
       thinkingTime: "pro",
       debug: undefined,
@@ -80,7 +112,7 @@ describe("buildBrowserConfig", () => {
     "maps GPT-6 alias %s to the GPT-6 picker target without a Pro default",
     async (model) => {
       const config = await buildBrowserConfig({ model });
-      expect(config.desiredModel).toBe("GPT-6");
+      expect(config.desiredModel).toBe(model === "latest" ? "GPT-6.3 Astra" : "GPT-6");
       expect(config.thinkingTime).toBeUndefined();
     },
   );
@@ -169,6 +201,19 @@ describe("buildBrowserConfig", () => {
     });
     expect(config.modelStrategy).toBe("current");
     expect(config.thinkingTime).toBeUndefined();
+  });
+
+  test("strict selection keeps Pro defaults and rejects retired model targets", async () => {
+    await expect(
+      buildBrowserConfig({ model: "gpt-6-pro", browserModelStrategy: "strict" }),
+    ).resolves.toMatchObject({
+      modelStrategy: "strict",
+      desiredModel: "GPT-6",
+      thinkingTime: "pro",
+    });
+    await expect(
+      buildBrowserConfig({ model: "gpt-5.2", browserModelStrategy: "strict" }),
+    ).rejects.toThrow(/retired/);
   });
 
   test("maps --copy-profile to copyProfileSource", async () => {
@@ -266,6 +311,7 @@ describe("buildBrowserConfig", () => {
       browserNoCookieSync: true,
       browserHeadless: true,
       browserHideWindow: true,
+      browserNoFocus: true,
       browserKeepBrowser: true,
       browserAllowCookieErrors: true,
       verbose: true,
@@ -284,6 +330,7 @@ describe("buildBrowserConfig", () => {
       cookieSync: false,
       headless: true,
       hideWindow: true,
+      noFocus: true,
       keepBrowser: true,
       desiredModel: "Thinking 5.4",
       debug: true,
@@ -303,46 +350,36 @@ describe("buildBrowserConfig", () => {
     logSpy.mockRestore();
   });
 
-  test("warns and uses the fallback for a malformed explicit browser duration", async () => {
-    const logSpy = vi.spyOn(console, "log").mockImplementation(() => undefined);
-    const config = await buildBrowserConfig({
-      model: "gpt-5.5-pro",
-      browserTimeout: "1h!30m",
-    });
-
-    expect(config.timeoutMs).toBe(1_200_000);
-    expect(logSpy).toHaveBeenCalledWith(
-      'Warning: invalid --browser-timeout duration "1h!30m"; using fallback 1200000ms.',
+  test.each([
+    ["browserTimeout", "timeoutMs", "--browser-timeout", 1_200_000],
+    ["browserInputTimeout", "inputTimeoutMs", "--browser-input-timeout", 60_000],
+    ["browserAttachmentTimeout", "attachmentTimeoutMs", "--browser-attachment-timeout", 45_000],
+    ["browserRecheckDelay", "assistantRecheckDelayMs", "--browser-recheck-delay", 0],
+    ["browserRecheckTimeout", "assistantRecheckTimeoutMs", "--browser-recheck-timeout", 120_000],
+    ["browserReuseWait", "reuseChromeWaitMs", "--browser-reuse-wait", 0],
+    ["browserProfileLockTimeout", "profileLockTimeoutMs", "--browser-profile-lock-timeout", 0],
+    ["browserAutoReattachDelay", "autoReattachDelayMs", "--browser-auto-reattach-delay", 0],
+    [
+      "browserAutoReattachInterval",
+      "autoReattachIntervalMs",
+      "--browser-auto-reattach-interval",
+      0,
+    ],
+    [
+      "browserAutoReattachTimeout",
+      "autoReattachTimeoutMs",
+      "--browser-auto-reattach-timeout",
+      120_000,
+    ],
+    ["browserCookieWait", "cookieSyncWaitMs", "--browser-cookie-wait", 0],
+  ] as const)("warns and falls back for malformed %s", async (key, field, flag, fallback) => {
+    const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
+    const config = await buildBrowserConfig({ model: "custom", [key]: "1h!30m" });
+    expect(config[field]).toBe(fallback);
+    expect(log).toHaveBeenCalledWith(
+      `Warning: invalid ${flag} duration "1h!30m"; using fallback ${fallback}ms.`,
     );
-    logSpy.mockRestore();
-  });
-
-  test("warns and uses the zero fallback for a malformed browser-recheck-delay duration", async () => {
-    const logSpy = vi.spyOn(console, "log").mockImplementation(() => undefined);
-    const config = await buildBrowserConfig({
-      model: "gpt-5.5-pro",
-      browserRecheckDelay: "zzz",
-    });
-
-    expect(config.assistantRecheckDelayMs).toBe(0);
-    expect(logSpy).toHaveBeenCalledWith(
-      'Warning: invalid --browser-recheck-delay duration "zzz"; using fallback 0ms.',
-    );
-    logSpy.mockRestore();
-  });
-
-  test("warns and uses the fallback for a malformed browser-auto-reattach-timeout duration", async () => {
-    const logSpy = vi.spyOn(console, "log").mockImplementation(() => undefined);
-    const config = await buildBrowserConfig({
-      model: "gpt-5.5-pro",
-      browserAutoReattachTimeout: "zzz",
-    });
-
-    expect(config.autoReattachTimeoutMs).toBe(120_000);
-    expect(logSpy).toHaveBeenCalledWith(
-      'Warning: invalid --browser-auto-reattach-timeout duration "zzz"; using fallback 120000ms.',
-    );
-    logSpy.mockRestore();
+    log.mockRestore();
   });
 
   test("warns independently for each malformed duration when several are supplied together", async () => {
@@ -603,6 +640,11 @@ describe("buildBrowserConfig", () => {
 });
 
 describe("resolveBrowserModelLabel", () => {
+  test("resolves latest to the current model's exact public label", () => {
+    expect(resolveBrowserModelLabel("latest", "gpt-6.3-astra")).toBe("GPT-6.3 Astra");
+    expect(resolveBrowserModelLabel(" Latest ", "gpt-6.3-astra")).toBe("GPT-6.3 Astra");
+  });
+
   test("returns canonical ChatGPT label when CLI value matches API model", () => {
     expect(resolveBrowserModelLabel("gpt-5.5-pro", "gpt-5.5-pro")).toBe("GPT-5.5");
     expect(resolveBrowserModelLabel("gpt-5.5-instant", "gpt-5.5-instant")).toBe("GPT-5.5 Instant");
@@ -671,7 +713,7 @@ describe("GPT-6 aliases", () => {
   test("normalizes the aliases for the browser and keeps gpt-6-pro as the browser-only alias", () => {
     expect(normalizeChatGptModelForBrowser("gpt-6")).toBe("gpt-6-astra");
     expect(normalizeChatGptModelForBrowser("gpt-6-astra")).toBe("gpt-6-astra");
-    expect(normalizeChatGptModelForBrowser("latest" as never)).toBe("gpt-6-astra");
+    expect(normalizeChatGptModelForBrowser("latest" as never)).toBe("gpt-6.3-astra");
     expect(normalizeChatGptModelForBrowser("gpt-6-pro" as never)).toBe("gpt-6-pro");
     expect(mapModelToBrowserLabel("gpt-6-astra")).toBe("GPT-6");
     expect(mapModelToBrowserLabel("gpt-6-pro" as never)).toBe("GPT-6");

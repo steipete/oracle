@@ -1,5 +1,12 @@
 import { createRequire } from "node:module";
-import type { ModelConfig, ModelName, KnownModelName, ProModelName, TokenizerFn } from "./types.js";
+import type {
+  ModelConfig,
+  ModelName,
+  KnownModelName,
+  ProModelName,
+  ReasoningEffort,
+  TokenizerFn,
+} from "./types.js";
 import { stringifyTokenizerInput } from "./tokenStringifier.js";
 
 const require = createRequire(import.meta.url);
@@ -7,7 +14,9 @@ let countTokensGpt5Impl: TokenizerFn | undefined;
 let countTokensGpt5ProImpl: TokenizerFn | undefined;
 let countTokensAnthropicImpl: ((input: string) => number) | undefined;
 
-export const DEFAULT_MODEL: ModelName = "gpt-5.5-pro";
+export const DEFAULT_MODEL: ModelName = "gpt-6.3-astra";
+export const DEFAULT_CLAUDE_MODEL: ModelName = "claude-opus-5-5";
+export const DEFAULT_GEMINI_MODEL: ModelName = "gemini-4-carbon";
 export const PRO_MODELS = new Set<ProModelName>([
   "gpt-5.5-pro",
   "gpt-5.4-pro",
@@ -26,7 +35,7 @@ const countTokensGpt5: TokenizerFn = (
   return countTokensGpt5Impl(input, options);
 };
 
-const countTokensGpt5Pro: TokenizerFn = (
+export const countTokensGpt5Pro: TokenizerFn = (
   input: unknown,
   options?: Record<string, unknown>,
 ): number => {
@@ -41,233 +50,181 @@ const countTokensAnthropic: TokenizerFn = (input: unknown): number => {
   return countTokensAnthropicImpl(stringifyTokenizerInput(input));
 };
 
-// GPT-5.6 applies higher rates to requests above 272K input tokens. Keep the
-// supported limit at the base-rate boundary until cost estimation supports tiers.
-const GPT_5_6_BASE_RATE_INPUT_LIMIT = 272_000;
+// Input above this boundary is billed at the long-context rate.
+const BASE_RATE_INPUT_LIMIT = 272_000;
+
+function pricing(input: number, output: number) {
+  return { inputPerToken: input / 1_000_000, outputPerToken: output / 1_000_000 };
+}
+
+function openAiReasoningModel(
+  model: ModelName,
+  input: number,
+  output: number,
+  cache?: { read: number; write: number },
+): ModelConfig {
+  return {
+    model,
+    provider: "openai",
+    tokenizer: countTokensGpt5,
+    inputLimit: BASE_RATE_INPUT_LIMIT,
+    maxOutputTokens: 128_000,
+    pricing: {
+      ...pricing(input, output),
+      ...(cache && {
+        cachedInputPerToken: cache.read / 1_000_000,
+        cacheWritePerToken: cache.write / 1_000_000,
+      }),
+    },
+    reasoning: { effort: "medium" },
+    searchToolType: "web_search",
+  };
+}
+
+function claudeModel(model: ModelName, input: number, output: number): ModelConfig {
+  return {
+    model,
+    provider: "anthropic",
+    tokenizer: countTokensAnthropic,
+    inputLimit: model === "claude-haiku-5-5" ? 100_000 : 1_000_000,
+    maxOutputTokens: 128_000,
+    pricing: pricing(input, output),
+    reasoning: {
+      effort: model === "claude-fable-5-2" || model === "claude-sonnet-5-5" ? "high" : "medium",
+    },
+    supportsBackground: false,
+    supportsSearch: false,
+  };
+}
+
+function geminiModel(model: ModelName, input: number, output: number): ModelConfig {
+  return {
+    model,
+    provider: "google",
+    tokenizer: countTokensGpt5,
+    // Gemini 4 shares its window between input and output; reserve the sync output maximum.
+    inputLimit: model.startsWith("gemini-4-") ? 983_040 : 1_048_576,
+    maxOutputTokens: 65_536,
+    pricing: pricing(input, output),
+    reasoning: null,
+    supportsBackground: false,
+    supportsSearch: true,
+  };
+}
+
+function gpt5Model(
+  model: KnownModelName,
+  input: number,
+  output: number,
+  effort: ReasoningEffort | null,
+  inputLimit = 196_000,
+): ModelConfig {
+  return {
+    model,
+    provider: "openai",
+    tokenizer: model.endsWith("-pro") ? countTokensGpt5Pro : countTokensGpt5,
+    inputLimit,
+    pricing: pricing(input, output),
+    reasoning: effort ? { effort } : null,
+  };
+}
+
+// Older Gemini entries use the Pro tokenizer and have no configured output cap.
+function gemini3Model(
+  model: KnownModelName,
+  input: number,
+  output: number,
+  inputLimit = 1_048_576,
+): ModelConfig {
+  return {
+    model,
+    provider: "google",
+    tokenizer: countTokensGpt5Pro,
+    inputLimit,
+    pricing: pricing(input, output),
+    reasoning: null,
+    supportsBackground: false,
+    supportsSearch: true,
+  };
+}
+
+// Google's published promotional rates end on January 1, 2027.
+const geminiFlashRate = Date.now() < Date.UTC(2027, 0, 1) ? 0.75 : 1.5;
 
 export const MODEL_CONFIGS: Record<KnownModelName, ModelConfig> = {
+  "gpt-6.3-astra": openAiReasoningModel("gpt-6.3-astra", 8, 40, { read: 0.4, write: 10 }),
+  "gpt-6.2-astra": openAiReasoningModel("gpt-6.2-astra", 8, 40),
+  "gpt-6.2-sol": openAiReasoningModel("gpt-6.2-sol", 2, 10),
+  "gpt-6.1-sol": openAiReasoningModel("gpt-6.1-sol", 2, 10),
+  "gpt-6.1-terra": openAiReasoningModel("gpt-6.1-terra", 1, 5),
+  "gpt-6-sol": openAiReasoningModel("gpt-6-sol", 2, 10),
+  "gpt-6-luna": openAiReasoningModel("gpt-6-luna", 0.1, 0.5),
+  "gpt-5.6-terra": openAiReasoningModel("gpt-5.6-terra", 2, 12),
+  "gpt-5.6-luna": openAiReasoningModel("gpt-5.6-luna", 0.2, 1.2),
+  "claude-fable-5-2": claudeModel("claude-fable-5-2", 8, 40),
+  "claude-opus-5-5": claudeModel("claude-opus-5-5", 4, 20),
+  "claude-sonnet-5-5": claudeModel("claude-sonnet-5-5", 2, 10),
+  "claude-haiku-5-5": claudeModel("claude-haiku-5-5", 0.1, 0.5),
+  "gemini-4-carbon": geminiModel("gemini-4-carbon", 4, 20),
+  "gemini-4-neon": geminiModel("gemini-4-neon", 3, 15),
+  "gemini-4-hydrogen": geminiModel("gemini-4-hydrogen", 1.5, 7.5),
+  "gemini-4-argon": {
+    ...geminiModel("gemini-4-argon", 4, 20),
+    lifecycle: "deprecated",
+    retirementDate: "2026-12-15",
+  },
+  "gemini-3.8-flash": geminiModel("gemini-3.8-flash", geminiFlashRate, geminiFlashRate * 5),
+  "gemini-3.6-flash": geminiModel("gemini-3.6-flash", geminiFlashRate, geminiFlashRate * 5),
+  "gemini-3.5-flash-lite": geminiModel("gemini-3.5-flash-lite", 0.3, 2.5),
   "gpt-6-astra": {
-    model: "gpt-6-astra",
-    provider: "openai",
-    tokenizer: countTokensGpt5 as TokenizerFn,
-    // Conservative base-rate budget, not Astra's maximum context window.
-    // https://developers.openai.com/api/docs/models/gpt-6-astra
-    inputLimit: 272_000,
-    pricing: {
-      inputPerToken: 10 / 1_000_000,
-      outputPerToken: 50 / 1_000_000,
-    },
+    ...openAiReasoningModel("gpt-6-astra", 10, 50),
     reasoning: { effort: "xhigh" },
-    searchToolType: "web_search",
   },
   "gpt-5.6": {
-    model: "gpt-5.6",
-    provider: "openai",
-    tokenizer: countTokensGpt5 as TokenizerFn,
-    inputLimit: GPT_5_6_BASE_RATE_INPUT_LIMIT,
-    pricing: {
-      inputPerToken: 5 / 1_000_000,
-      outputPerToken: 30 / 1_000_000,
-    },
-    reasoning: { effort: "xhigh" },
+    ...gpt5Model("gpt-5.6", 5, 30, "xhigh", BASE_RATE_INPUT_LIMIT),
+    apiModel: "gpt-5.6-sol",
   },
-  "gpt-5.6-sol": {
-    model: "gpt-5.6-sol",
-    provider: "openai",
-    tokenizer: countTokensGpt5 as TokenizerFn,
-    inputLimit: GPT_5_6_BASE_RATE_INPUT_LIMIT,
-    pricing: {
-      inputPerToken: 5 / 1_000_000,
-      outputPerToken: 30 / 1_000_000,
-    },
-    reasoning: { effort: "xhigh" },
-  },
-  "gpt-5.5-pro": {
-    model: "gpt-5.5-pro",
-    provider: "openai",
-    tokenizer: countTokensGpt5Pro as TokenizerFn,
-    inputLimit: 1_050_000,
-    pricing: {
-      inputPerToken: 30 / 1_000_000,
-      outputPerToken: 180 / 1_000_000,
-    },
-    reasoning: { effort: "xhigh" },
-  },
-  "gpt-5.5": {
-    model: "gpt-5.5",
-    provider: "openai",
-    tokenizer: countTokensGpt5 as TokenizerFn,
-    inputLimit: 1_050_000,
-    pricing: {
-      inputPerToken: 5 / 1_000_000,
-      outputPerToken: 30 / 1_000_000,
-    },
-    reasoning: { effort: "xhigh" },
-  },
+  "gpt-5.6-sol": gpt5Model("gpt-5.6-sol", 5, 30, "xhigh", BASE_RATE_INPUT_LIMIT),
+  "gpt-5.5-pro": gpt5Model("gpt-5.5-pro", 30, 180, "xhigh", 1_050_000),
+  "gpt-5.5": gpt5Model("gpt-5.5", 5, 30, "xhigh", 1_050_000),
   "gpt-5.1-pro": {
-    model: "gpt-5.1-pro",
+    ...gpt5Model("gpt-5.1-pro", 30, 180, null),
     apiModel: "gpt-5.5-pro",
-    provider: "openai",
-    tokenizer: countTokensGpt5Pro as TokenizerFn,
-    inputLimit: 196000,
-    pricing: {
-      inputPerToken: 30 / 1_000_000,
-      outputPerToken: 180 / 1_000_000,
-    },
-    reasoning: null,
   },
   "gpt-5-pro": {
-    model: "gpt-5-pro",
-    provider: "openai",
-    tokenizer: countTokensGpt5Pro as TokenizerFn,
-    inputLimit: 196000,
-    pricing: {
-      inputPerToken: 15 / 1_000_000,
-      outputPerToken: 120 / 1_000_000,
-    },
-    reasoning: null,
+    ...gpt5Model("gpt-5-pro", 15, 120, null),
+    lifecycle: "deprecated",
+    retirementDate: "2026-12-11",
   },
   "gpt-5.1": {
-    model: "gpt-5.1",
-    provider: "openai",
-    tokenizer: countTokensGpt5 as TokenizerFn,
-    inputLimit: 196000,
-    pricing: {
-      inputPerToken: 1.25 / 1_000_000,
-      outputPerToken: 10 / 1_000_000,
-    },
-    reasoning: { effort: "high" },
+    ...gpt5Model("gpt-5.1", 1.25, 10, "high"),
+    lifecycle: "deprecated",
+    retirementDate: "2027-04-01",
   },
-  "gpt-5.1-codex": {
-    model: "gpt-5.1-codex",
-    provider: "openai",
-    tokenizer: countTokensGpt5 as TokenizerFn,
-    inputLimit: 196000,
-    pricing: {
-      inputPerToken: 1.25 / 1_000_000,
-      outputPerToken: 10 / 1_000_000,
-    },
-    reasoning: { effort: "high" },
-  },
-  "gpt-5.4": {
-    model: "gpt-5.4",
-    provider: "openai",
-    tokenizer: countTokensGpt5 as TokenizerFn,
-    inputLimit: 196000,
-    pricing: {
-      inputPerToken: 2.5 / 1_000_000,
-      outputPerToken: 15 / 1_000_000,
-    },
-    reasoning: { effort: "xhigh" },
-  },
-  "gpt-5.4-pro": {
-    model: "gpt-5.4-pro",
-    provider: "openai",
-    tokenizer: countTokensGpt5Pro as TokenizerFn,
-    inputLimit: 196000,
-    pricing: {
-      inputPerToken: 30 / 1_000_000,
-      outputPerToken: 180 / 1_000_000,
-    },
-    reasoning: { effort: "xhigh" },
-  },
-  "gpt-5.2": {
-    model: "gpt-5.2",
-    provider: "openai",
-    tokenizer: countTokensGpt5 as TokenizerFn,
-    inputLimit: 196000,
-    pricing: {
-      inputPerToken: 1.75 / 1_000_000,
-      outputPerToken: 14 / 1_000_000,
-    },
-    reasoning: { effort: "xhigh" },
-  },
+  "gpt-5.1-codex": gpt5Model("gpt-5.1-codex", 1.25, 10, "high"),
+  "gpt-5.4": gpt5Model("gpt-5.4", 2.5, 15, "xhigh"),
+  "gpt-5.4-pro": gpt5Model("gpt-5.4-pro", 30, 180, "xhigh"),
+  "gpt-5.2": gpt5Model("gpt-5.2", 1.75, 14, "xhigh"),
   "gpt-5.2-instant": {
-    model: "gpt-5.2-instant",
+    ...gpt5Model("gpt-5.2-instant", 1.75, 14, null),
     apiModel: "gpt-5.2-chat-latest",
-    provider: "openai",
-    tokenizer: countTokensGpt5 as TokenizerFn,
-    inputLimit: 196000,
-    pricing: {
-      inputPerToken: 1.75 / 1_000_000,
-      outputPerToken: 14 / 1_000_000,
-    },
-    reasoning: null,
   },
   "gpt-5.2-pro": {
-    model: "gpt-5.2-pro",
+    ...gpt5Model("gpt-5.2-pro", 30, 180, "xhigh"),
     apiModel: "gpt-5.5-pro",
-    provider: "openai",
-    tokenizer: countTokensGpt5Pro as TokenizerFn,
-    inputLimit: 196000,
-    pricing: {
-      inputPerToken: 30 / 1_000_000,
-      outputPerToken: 180 / 1_000_000,
-    },
-    reasoning: { effort: "xhigh" },
   },
-  "gemini-3.1-pro": {
-    model: "gemini-3.1-pro",
-    provider: "google",
-    tokenizer: countTokensGpt5Pro as TokenizerFn,
-    inputLimit: 200000,
-    pricing: {
-      inputPerToken: 2 / 1_000_000,
-      outputPerToken: 12 / 1_000_000,
-    },
-    reasoning: null,
-    supportsBackground: false,
-    supportsSearch: true,
-  },
-  "gemini-3.5-flash": {
-    model: "gemini-3.5-flash",
-    provider: "google",
-    tokenizer: countTokensGpt5Pro as TokenizerFn,
-    inputLimit: 1_048_576,
-    pricing: {
-      inputPerToken: 1.5 / 1_000_000,
-      outputPerToken: 9 / 1_000_000,
-    },
-    reasoning: null,
-    supportsBackground: false,
-    supportsSearch: true,
-  },
-  "gemini-3.1-flash-lite": {
-    model: "gemini-3.1-flash-lite",
-    provider: "google",
-    tokenizer: countTokensGpt5Pro as TokenizerFn,
-    inputLimit: 1_048_576,
-    pricing: {
-      inputPerToken: 0.25 / 1_000_000,
-      outputPerToken: 1.5 / 1_000_000,
-    },
-    reasoning: null,
-    supportsBackground: false,
-    supportsSearch: true,
-  },
-  "gemini-3-pro": {
-    model: "gemini-3-pro",
-    provider: "google",
-    tokenizer: countTokensGpt5Pro as TokenizerFn,
-    inputLimit: 200000,
-    pricing: {
-      inputPerToken: 2 / 1_000_000,
-      outputPerToken: 12 / 1_000_000,
-    },
-    reasoning: null,
-    supportsBackground: false,
-    supportsSearch: true,
-  },
+  "gemini-3.1-pro": gemini3Model("gemini-3.1-pro", 2, 12, 200_000),
+  "gemini-3.5-flash": gemini3Model("gemini-3.5-flash", geminiFlashRate, geminiFlashRate * 5),
+  "gemini-3.1-flash-lite": gemini3Model("gemini-3.1-flash-lite", 0.25, 1.5),
+  "gemini-3-pro": gemini3Model("gemini-3-pro", 2, 12, 200_000),
   "claude-4.6-sonnet": {
     model: "claude-4.6-sonnet",
     apiModel: "claude-sonnet-4-6",
     provider: "anthropic",
     tokenizer: countTokensAnthropic,
-    inputLimit: 200000,
-    pricing: {
-      inputPerToken: 3 / 1_000_000,
-      outputPerToken: 15 / 1_000_000,
-    },
+    inputLimit: 1_000_000,
+    maxOutputTokens: 128_000,
+    pricing: pricing(3, 15),
     reasoning: null,
     supportsBackground: false,
     supportsSearch: false,
@@ -278,24 +235,20 @@ export const MODEL_CONFIGS: Record<KnownModelName, ModelConfig> = {
     provider: "anthropic",
     tokenizer: countTokensAnthropic,
     inputLimit: 200000,
-    pricing: {
-      inputPerToken: 15 / 1_000_000,
-      outputPerToken: 75 / 1_000_000,
-    },
+    pricing: pricing(15, 75),
     reasoning: { effort: "high" },
     supportsBackground: false,
     supportsSearch: false,
+    lifecycle: "retired",
+    retirementDate: "2026-08-05",
   },
   "grok-4.1": {
     model: "grok-4.1",
     apiModel: "grok-4-1-fast-reasoning",
     provider: "xai",
-    tokenizer: countTokensGpt5Pro as TokenizerFn,
+    tokenizer: countTokensGpt5Pro,
     inputLimit: 2_000_000,
-    pricing: {
-      inputPerToken: 0.2 / 1_000_000,
-      outputPerToken: 0.5 / 1_000_000,
-    },
+    pricing: pricing(0.2, 0.5),
     reasoning: null,
     supportsBackground: false,
     supportsSearch: true,

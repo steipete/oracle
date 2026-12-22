@@ -16,7 +16,9 @@ const MAX_CHATGPT_UI_WARNING_CHARS = 300;
 const MAX_CHATGPT_UI_WARNINGS = 3;
 
 export function classifyChatGptUiWarningText(text: string): ChatGptUiWarningType | null {
-  const normalized = text.toLowerCase();
+  // ChatGPT can show error codes such as `cloudflare_challenge`. `\b` treats `_` as a
+  // word character, so compare separator-joined codes as separate words.
+  const normalized = text.toLowerCase().replace(/[_-]+/g, " ");
   if (
     /\btoo many requests\b/.test(normalized) ||
     /\bsending too many requests\b/.test(normalized) ||
@@ -32,6 +34,8 @@ export function classifyChatGptUiWarningText(text: string): ChatGptUiWarningType
     /\btemporarily unavailable\b/.test(normalized) ||
     /\bsomething went wrong\b/.test(normalized) ||
     /\bfailed to generate\b/.test(normalized) ||
+    /\bno response from chatgpt\b/.test(normalized) ||
+    /\bcheck your connection\b/.test(normalized) ||
     /\btry again later\b/.test(normalized)
   ) {
     return "temporary_unavailable";
@@ -39,7 +43,6 @@ export function classifyChatGptUiWarningText(text: string): ChatGptUiWarningType
   if (
     /\bverify you are human\b/.test(normalized) ||
     /\bunusual activity\b/.test(normalized) ||
-    /\bcloudflare\b/.test(normalized) ||
     /\bchallenge\b/.test(normalized) ||
     /\blogin required\b/.test(normalized) ||
     /\bsign in\b/.test(normalized)
@@ -90,7 +93,7 @@ export async function collectChatGptUiWarnings(
       awaitPromise: true,
       returnByValue: true,
       expression: `(() => {
-        const warningPattern = /too many requests|sending too many requests|too quickly|temporarily limited access|please wait a few minutes|rate limit|rate limited|slow down|try again later|temporarily unavailable|something went wrong|failed to generate|verify you are human|unusual activity|cloudflare|challenge|login required|sign in/i;
+        const warningPattern = /too many requests|sending too many requests|too quickly|temporarily limited access|please wait a few minutes|rate limit|rate limited|slow down|try again later|temporarily unavailable|something went wrong|failed to generate|no response from chatgpt|check your connection|verify you are human|unusual activity|cloudflare|challenge|login required|sign in/i;
         const selectors = [
           '[role="alert"]',
           '[role="status"]',
@@ -135,7 +138,7 @@ export async function collectChatGptUiWarnings(
           container !== element && (container.contains(element) || element.contains(container))
         ));
         const add = (element, entry) => {
-          if (!entry.text || !warningPattern.test(entry.text)) return;
+          if (!entry.text || !warningPattern.test(entry.text.replace(/[_-]+/g, ' '))) return;
           const key = entry.text + '|' + (entry.role || '') + '|' + (entry.ariaLive || '');
           if (seen.has(key)) return;
           seen.add(key);

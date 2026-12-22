@@ -4,7 +4,7 @@ import fsPromises from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
-import { beforeAll, afterAll, beforeEach, describe, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
 vi.mock("../../src/oracle.ts", async () => {
   const actual = await vi.importActual<typeof import("../../src/oracle.ts")>("../../src/oracle.ts");
@@ -90,9 +90,9 @@ const baseRunOptions = {
 };
 
 const log = vi.fn();
-const write = vi.fn(() => true);
+const write = vi.fn((_text: string) => true);
 const cliVersion = getCliVersion();
-const originalPlatform = process.platform;
+const originalTty = Object.getOwnPropertyDescriptor(process.stdout, "isTTY");
 
 async function withExactEnv<T>(
   updates: Record<string, string | undefined>,
@@ -121,23 +121,15 @@ async function withExactEnv<T>(
   }
 }
 
-beforeAll(() => {
-  // Force macOS platform so browser-mode paths are reachable in Linux/Windows CI
-  Object.defineProperty(process, "platform", { value: "darwin" });
-});
-
-afterAll(() => {
-  Object.defineProperty(process, "platform", { value: originalPlatform });
+afterEach(() => {
+  vi.restoreAllMocks();
+  if (originalTty) Object.defineProperty(process.stdout, "isTTY", originalTty);
+  else Reflect.deleteProperty(process.stdout, "isTTY");
 });
 
 beforeEach(() => {
-  vi.restoreAllMocks();
   vi.clearAllMocks();
-  Object.values(sessionStoreMock).forEach((fn) => {
-    if (typeof fn === "function" && "mockReset" in fn) {
-      fn.mockReset();
-    }
-  });
+  for (const mock of Object.values(sessionStoreMock)) mock.mockReset();
   vi.mocked(runMultiModelApiSession).mockReset();
   vi.mocked(resumeBrowserSession).mockReset();
   vi.mocked(runBrowserSessionExecution).mockReset();
@@ -246,159 +238,52 @@ describe("performSessionRun", () => {
     expect(logLines).toContain("Saved assistant output");
   });
 
-  test("streams per-model output as each model finishes when TTY", async () => {
-    const sessionMeta = {
-      ...baseSessionMeta,
-      models: [
-        { model: "gpt-5.1", status: "running" } as SessionModelRun,
-        { model: "gemini-3-pro", status: "running" } as SessionModelRun,
-      ],
-    } as SessionMetadata;
+  test.each([true, false])(
+    "replays each model once and keeps OSC only for a TTY (tty=%s)",
+    async (tty) => {
+      process.stdout.isTTY = tty;
+      vi.spyOn(process.stdout, "write").mockReturnValue(true);
+      const progress = "\u001b]9;4;3;;Waiting for API\u001b\\";
+      const models = ["gpt-5.1", "gemini-3-pro"];
+      const fulfilled: ModelExecutionResult[] = models.map((model) => ({
+        model,
+        usage: { inputTokens: 1, outputTokens: 1, reasoningTokens: 0, totalTokens: 2 },
+        answerText: "fallback",
+        logPath: model,
+      }));
+      sessionStoreMock.readModelLog.mockImplementation(
+        async (_id, model) => progress + "from " + model,
+      );
 
-    sessionStoreMock.readSession.mockResolvedValue(sessionMeta);
-    sessionStoreMock.readModelLog.mockImplementation(
-      async (_sessionId: string, model: string) => `Answer:\nfrom ${model}`,
-    );
-
-    const writeSpy = vi
-      .spyOn(process.stdout, "write")
-      .mockImplementation(() => true as unknown as boolean);
-    const logSpy = vi.spyOn(console, "log").mockImplementation(() => undefined);
-    const originalTty = (process.stdout as { isTTY?: boolean }).isTTY;
-    (process.stdout as { isTTY?: boolean }).isTTY = false;
-
-    vi.mocked(runMultiModelApiSession).mockImplementation(async (params) => {
-      const fulfilled: ModelExecutionResult[] = [
-        {
-          model: "gemini-3-pro" as ModelName,
-          usage: { inputTokens: 1, outputTokens: 1, reasoningTokens: 0, totalTokens: 2, cost: 0 },
-          answerText: "gemini answer",
-          logPath: "log-gemini",
-        },
-        {
-          model: "gpt-5.1" as ModelName,
-          usage: { inputTokens: 1, outputTokens: 1, reasoningTokens: 0, totalTokens: 2, cost: 0 },
-          answerText: "gpt answer",
-          logPath: "log-gpt",
-        },
-      ];
-
-      if (params.onModelDone) {
-        for (const entry of fulfilled) {
-          await params.onModelDone(entry);
+      vi.mocked(runMultiModelApiSession).mockImplementation(async ({ onModelDone }) => {
+        if (tty) {
+          expect(onModelDone).toBeDefined();
+          await onModelDone?.(fulfilled[1]);
+          expect(write).toHaveBeenCalledExactlyOnceWith(progress + "from gemini-3-pro");
+          await onModelDone?.(fulfilled[0]);
+        } else {
+          expect(onModelDone).toBeUndefined();
+          expect(write).not.toHaveBeenCalled();
         }
-      }
+        return { fulfilled, rejected: [], elapsedMs: 1000 };
+      });
 
-      return {
-        fulfilled,
-        rejected: [],
-        elapsedMs: 1000,
-      } as MultiModelRunSummary;
-    });
+      await performSessionRun({
+        sessionMeta: baseSessionMeta,
+        runOptions: { ...baseRunOptions, models, renderPlain: true },
+        mode: "api",
+        cwd: "/tmp",
+        log,
+        write,
+        version: cliVersion,
+      });
 
-    await performSessionRun({
-      sessionMeta,
-      runOptions: { ...baseRunOptions, models: ["gpt-5.1", "gemini-3-pro"] },
-      mode: "api",
-      cwd: "/tmp",
-      log: logSpy,
-      write: writeSpy,
-      version: cliVersion,
-    });
-
-    const written = writeSpy.mock.calls.map((c) => c[0]).join("");
-    expect(written).toContain("from gemini-3-pro");
-    expect(written).toContain("from gpt-5.1");
-    const geminiIndex = written.indexOf("from gemini-3-pro");
-    const gptIndex = written.indexOf("from gpt-5.1");
-    expect(geminiIndex).toBeGreaterThan(-1);
-    expect(gptIndex).toBeGreaterThan(-1);
-    expect(geminiIndex).toBeLessThan(gptIndex);
-
-    writeSpy.mockRestore();
-    logSpy.mockRestore();
-    if (originalTty === undefined) {
-      // eslint-disable-next-line @typescript-eslint/no-dynamic-delete
-      delete (process.stdout as { isTTY?: boolean }).isTTY;
-    } else {
-      (process.stdout as { isTTY?: boolean }).isTTY = originalTty;
-    }
-  }, 15_000);
-
-  test("strips OSC progress codes from stored model logs", async () => {
-    const sessionMeta = {
-      ...baseSessionMeta,
-      models: [
-        { model: "gpt-5.1", status: "running" } as SessionModelRun,
-        { model: "gemini-3-pro", status: "running" } as SessionModelRun,
-      ],
-    } as SessionMetadata;
-
-    sessionStoreMock.readSession.mockResolvedValue(sessionMeta);
-    sessionStoreMock.readModelLog.mockResolvedValue(
-      "\u001b]9;4;3;;Waiting for API\u001b\\Please provide design",
-    );
-
-    const writeSpy = vi
-      .spyOn(process.stdout, "write")
-      .mockImplementation(() => true as unknown as boolean);
-    const logSpy = vi.spyOn(console, "log").mockImplementation(() => undefined);
-    const originalTty = (process.stdout as { isTTY?: boolean }).isTTY;
-    (process.stdout as { isTTY?: boolean }).isTTY = true;
-
-    const summary: MultiModelRunSummary = {
-      fulfilled: [
-        {
-          model: "gpt-5.1" as ModelName,
-          usage: { inputTokens: 1, outputTokens: 1, reasoningTokens: 0, totalTokens: 2, cost: 0 },
-          answerText: "other",
-          logPath: "log-gpt",
-        },
-        {
-          model: "gemini-3-pro" as ModelName,
-          usage: { inputTokens: 1, outputTokens: 1, reasoningTokens: 0, totalTokens: 2, cost: 0 },
-          answerText: "fallback text",
-          logPath: "log-gem",
-        },
-      ],
-      rejected: [],
-      elapsedMs: 123,
-    };
-
-    vi.mocked(runMultiModelApiSession).mockImplementation(async (params) => {
-      if (params.onModelDone) {
-        for (const entry of summary.fulfilled) {
-          await params.onModelDone(entry);
-        }
-      }
-      return summary;
-    });
-
-    await performSessionRun({
-      sessionMeta,
-      runOptions: { ...baseRunOptions, models: ["gpt-5.1", "gemini-3-pro"] },
-      mode: "api",
-      cwd: "/tmp",
-      log: logSpy,
-      write: writeSpy,
-      version: cliVersion,
-    });
-
-    const combined =
-      writeSpy.mock.calls.map((c) => c[0]).join("") + logSpy.mock.calls.map((c) => c[0]).join("");
-    expect(combined).toContain("Please provide design");
-    // OSC progress codes should be preserved when replaying logs so terminals can render them.
-    expect(combined).toContain("\u001b]9;4;");
-
-    writeSpy.mockRestore();
-    logSpy.mockRestore();
-    if (originalTty === undefined) {
-      // eslint-disable-next-line @typescript-eslint/no-dynamic-delete
-      delete (process.stdout as { isTTY?: boolean }).isTTY;
-    } else {
-      (process.stdout as { isTTY?: boolean }).isTTY = originalTty;
-    }
-  });
+      const order = tty ? [models[1], models[0]] : models;
+      expect(write.mock.calls).toEqual(
+        order.map((model) => [(tty ? progress : "") + "from " + model]),
+      );
+    },
+  );
 
   test("writes per-model outputs during multi-model runs when writeOutputPath provided", async () => {
     const summary: MultiModelRunSummary = {
@@ -517,8 +402,7 @@ describe("performSessionRun", () => {
     const writeSpy = vi
       .spyOn(process.stdout, "write")
       .mockImplementation(() => true as unknown as boolean);
-    const originalTty = (process.stdout as { isTTY?: boolean }).isTTY;
-    (process.stdout as { isTTY?: boolean }).isTTY = false;
+    process.stdout.isTTY = false;
 
     const summary: MultiModelRunSummary = {
       fulfilled: [
@@ -576,12 +460,6 @@ describe("performSessionRun", () => {
 
     writeSpy.mockRestore();
     logSpy.mockRestore();
-    if (originalTty === undefined) {
-      // eslint-disable-next-line @typescript-eslint/no-dynamic-delete
-      delete (process.stdout as { isTTY?: boolean }).isTTY;
-    } else {
-      (process.stdout as { isTTY?: boolean }).isTTY = originalTty;
-    }
   });
 
   test("uses warning color when some models fail", async () => {
@@ -600,8 +478,7 @@ describe("performSessionRun", () => {
     const writeSpy = vi
       .spyOn(process.stdout, "write")
       .mockImplementation(() => true as unknown as boolean);
-    const originalTty = (process.stdout as { isTTY?: boolean }).isTTY;
-    (process.stdout as { isTTY?: boolean }).isTTY = false;
+    process.stdout.isTTY = false;
 
     const summary: MultiModelRunSummary = {
       fulfilled: [
@@ -638,12 +515,6 @@ describe("performSessionRun", () => {
 
     writeSpy.mockRestore();
     logSpy.mockRestore();
-    if (originalTty === undefined) {
-      // eslint-disable-next-line @typescript-eslint/no-dynamic-delete
-      delete (process.stdout as { isTTY?: boolean }).isTTY;
-    } else {
-      (process.stdout as { isTTY?: boolean }).isTTY = originalTty;
-    }
   });
 
   test("allows partial multi-model success when requested", async () => {
@@ -903,8 +774,7 @@ describe("performSessionRun", () => {
     const writeSpy = vi
       .spyOn(process.stdout, "write")
       .mockImplementation(() => true as unknown as boolean);
-    const originalTty = (process.stdout as { isTTY?: boolean }).isTTY;
-    (process.stdout as { isTTY?: boolean }).isTTY = true;
+    process.stdout.isTTY = true;
 
     const summary: MultiModelRunSummary = {
       fulfilled: [
@@ -950,12 +820,6 @@ describe("performSessionRun", () => {
 
     writeSpy.mockRestore();
     logSpy.mockRestore();
-    if (originalTty === undefined) {
-      // eslint-disable-next-line @typescript-eslint/no-dynamic-delete
-      delete (process.stdout as { isTTY?: boolean }).isTTY;
-    } else {
-      (process.stdout as { isTTY?: boolean }).isTTY = originalTty;
-    }
   });
 
   test("omits tips when files are attached and prompt is long", async () => {
@@ -974,8 +838,7 @@ describe("performSessionRun", () => {
     const writeSpy = vi
       .spyOn(process.stdout, "write")
       .mockImplementation(() => true as unknown as boolean);
-    const originalTty = (process.stdout as { isTTY?: boolean }).isTTY;
-    (process.stdout as { isTTY?: boolean }).isTTY = false;
+    process.stdout.isTTY = false;
 
     const tmpDir = os.tmpdir();
     const tmpFile = path.join(tmpDir, "oracle-tip.txt");
@@ -1023,13 +886,36 @@ describe("performSessionRun", () => {
 
     writeSpy.mockRestore();
     logSpy.mockRestore();
-    if (originalTty === undefined) {
-      // eslint-disable-next-line @typescript-eslint/no-dynamic-delete
-      delete (process.stdout as { isTTY?: boolean }).isTTY;
-    } else {
-      (process.stdout as { isTTY?: boolean }).isTTY = originalTty;
-    }
   }, 10_000);
+
+  test.each([
+    { reported: false, saved: false },
+    { reported: undefined, saved: true },
+  ])(
+    "records the no-focus setting the run used (host reported $reported)",
+    async ({ reported, saved }) => {
+      vi.mocked(runBrowserSessionExecution).mockResolvedValue({
+        usage: { inputTokens: 1, outputTokens: 1, reasoningTokens: 0, totalTokens: 2 },
+        elapsedMs: 1,
+        runtime: {},
+        answerText: "Answer",
+        noFocus: reported,
+      });
+      await performSessionRun({
+        sessionMeta: baseSessionMeta,
+        runOptions: baseRunOptions,
+        mode: "browser",
+        // The client's own resolved setting; a remote host's report replaces it.
+        browserConfig: { chromePath: null, noFocus: true },
+        cwd: "/tmp",
+        log,
+        write,
+        version: cliVersion,
+      });
+      const finalUpdate = sessionStoreMock.updateSession.mock.calls.at(-1)?.[1];
+      expect(finalUpdate?.browser?.config?.noFocus).toBe(saved);
+    },
+  );
 
   test("invokes browser runner when mode is browser", async () => {
     vi.mocked(runBrowserSessionExecution).mockResolvedValue({
@@ -1297,34 +1183,27 @@ describe("performSessionRun", () => {
       },
     };
     vi.mocked(runOracle).mockResolvedValue(liveResult);
-    const eacces = new Error("EACCES");
-    // @ts-expect-error simulate code
-    eacces.code = "EACCES";
-    vi.mocked(fsPromises.writeFile)
-      .mockRejectedValueOnce(eacces as never)
-      .mockResolvedValueOnce(
-        undefined as unknown as Awaited<ReturnType<typeof fsPromises.writeFile>>,
-      );
-
-    await expect(
-      performSessionRun({
-        sessionMeta: baseSessionMeta,
-        runOptions: { ...baseRunOptions, writeOutputPath: "/tmp/out.md" },
-        mode: "api",
-        cwd: "/tmp",
-        log,
-        write,
-        version: cliVersion,
-      }),
-    ).resolves.not.toThrow();
+    vi.mocked(fsPromises.writeFile).mockRejectedValueOnce(
+      Object.assign(new Error("EACCES"), { code: "EACCES" }),
+    );
+    await performSessionRun({
+      sessionMeta: baseSessionMeta,
+      runOptions: { ...baseRunOptions, writeOutputPath: "/tmp/out.md" },
+      mode: "api",
+      cwd: "/tmp",
+      log,
+      write,
+      version: cliVersion,
+    });
 
     const finalUpdate = sessionStoreMock.updateSession.mock.calls.at(-1)?.[1];
     expect(finalUpdate).toMatchObject({ status: "completed" });
     const logLines = log.mock.calls.map((c) => c[0]).join("\n");
     expect(logLines).toContain("write-output fallback");
-    const calls = (fsPromises.writeFile as unknown as { mock: { calls: unknown[][] } }).mock.calls;
-    expect(calls[0][0]).toBe(path.resolve("/tmp/out.md"));
-    expect(calls[1][0]).toMatch(/out\.fallback/);
+    expect(vi.mocked(fsPromises.writeFile).mock.calls).toEqual([
+      [path.resolve("/tmp/out.md"), "content\n", "utf8"],
+      [path.join(process.cwd(), "out.fallback.md"), "content\n", "utf8"],
+    ]);
   });
 
   test("refuses to write inside session storage path", async () => {

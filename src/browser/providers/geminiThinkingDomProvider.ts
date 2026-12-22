@@ -5,11 +5,12 @@ const UI_TIMEOUT_MS = 60_000;
 const RESPONSE_TIMEOUT_MS = 10 * 60_000;
 
 interface GeminiDomProviderState {
+  thinkingMode?: "deep-think" | "extended-thinking";
   inputTimeoutMs?: number;
   timeoutMs?: number;
 }
 
-export const GEMINI_DEEP_THINK_SELECTORS = {
+export const GEMINI_THINKING_SELECTORS = {
   input: [
     "rich-textarea .ql-editor",
     '[role="textbox"][aria-label*="prompt" i]',
@@ -18,10 +19,7 @@ export const GEMINI_DEEP_THINK_SELECTORS = {
   sendButton: ["button.send-button", 'button[aria-label="Send message"]'],
   toolsButton: ["button.toolbox-drawer-button", 'button[aria-label="Tools"]'],
   toolsMenuItem: ['[role="menuitemcheckbox"]', ".toolbox-drawer-item-list-button"],
-  deepThinkActive: [
-    ".toolbox-drawer-item-deselect-button",
-    'button[aria-label*="Deselect Deep Think"]',
-  ],
+  thinkingActive: [".toolbox-drawer-item-deselect-button", 'button[aria-label*="Deselect"]'],
   uploadButton: ['button[aria-label="Open upload file menu"]', ".upload-card-button"],
   uploadMenuItem: ['[role="menuitem"]'],
   uploadTrigger: [".hidden-local-file-upload-button", ".hidden-local-upload-button"],
@@ -61,7 +59,7 @@ function readTimeouts(ctx: ProviderDomFlowContext): {
 
 async function waitForUi(ctx: ProviderDomFlowContext): Promise<void> {
   ctx.log?.("[gemini-web] Waiting for Gemini UI to load...");
-  const inputSelector = asSelectorLiteral(GEMINI_DEEP_THINK_SELECTORS.input);
+  const inputSelector = asSelectorLiteral(GEMINI_THINKING_SELECTORS.input);
   const { uiTimeoutMs } = readTimeouts(ctx);
   const uiDeadline = Date.now() + uiTimeoutMs;
   let uiReady = false;
@@ -97,8 +95,29 @@ async function waitForUi(ctx: ProviderDomFlowContext): Promise<void> {
   }
 }
 
+function modeLabel(ctx: ProviderDomFlowContext): string {
+  return ctx.state?.thinkingMode === "extended-thinking" ? "Extended Thinking" : "Deep Think";
+}
+
+// Keep the same matcher in selection and active-state verification.
+function modeMatcher(ctx: ProviderDomFlowContext): string {
+  const terms =
+    ctx.state?.thinkingMode === "extended-thinking"
+      ? ["extended thinking", "complex problem solving"]
+      : ["deep think", "deep thinking", "max parallel reasoning"];
+  return `const matchesMode = (item) => {
+    const normalize = (value) => (value || '').toLowerCase().replace(/[-_]+/g, ' ').replace(/\\s+/g, ' ').trim();
+    const signals = [item.textContent, item.getAttribute('aria-label'), item.getAttribute('data-test-id')];
+    for (const child of item.querySelectorAll('[aria-label], [data-test-id]')) {
+      signals.push(child.getAttribute('aria-label'), child.getAttribute('data-test-id'));
+    }
+    return signals.some(value => ${JSON.stringify(terms)}.some(term => normalize(value).includes(term)));
+  };`;
+}
+
 async function selectMode(ctx: ProviderDomFlowContext): Promise<void> {
-  const toolsButtonSelectors = asSelectorLiteral(GEMINI_DEEP_THINK_SELECTORS.toolsButton);
+  const label = modeLabel(ctx);
+  const toolsButtonSelectors = asSelectorLiteral(GEMINI_THINKING_SELECTORS.toolsButton);
   const toolsClickResult = await ctx.evaluate<string>(
     `(() => {
       const btn = document.querySelector(${toolsButtonSelectors});
@@ -110,46 +129,44 @@ async function selectMode(ctx: ProviderDomFlowContext): Promise<void> {
     })()`,
   );
   if (toolsClickResult !== "clicked") {
-    throw new Error("Unable to open Gemini tools menu; Deep Think toggle is not accessible.");
+    throw new Error(`Unable to open Gemini tools menu; ${label} toggle is not accessible.`);
   }
   await ctx.delay(1_000);
 
-  const deepThinkItemSelectors = asSelectorLiteral(GEMINI_DEEP_THINK_SELECTORS.toolsMenuItem);
-  const deepThinkClickResult = await ctx.evaluate<string>(
+  const itemSelectors = asSelectorLiteral(GEMINI_THINKING_SELECTORS.toolsMenuItem);
+  const clickResult = await ctx.evaluate<string>(
     `(() => {
-      const items = Array.from(document.querySelectorAll(${deepThinkItemSelectors}));
-      for (const item of items) {
-        const text = item.textContent?.trim().toLowerCase() ?? '';
-        if (!text.includes('deep think')) continue;
-        if (item instanceof HTMLElement) item.click();
-        return 'clicked';
-      }
-      return 'not-found';
+      ${modeMatcher(ctx)}
+      const items = Array.from(document.querySelectorAll(${itemSelectors})).filter(item =>
+        item instanceof HTMLElement && item.getClientRects().length > 0 &&
+        !item.hasAttribute('disabled') && item.getAttribute('aria-disabled') !== 'true' && matchesMode(item));
+      if (items.length !== 1) return 'not-found-or-ambiguous';
+      if (items[0].getAttribute('aria-checked') !== 'true') items[0].click();
+      return 'clicked';
     })()`,
   );
-  if (deepThinkClickResult !== "clicked") {
-    throw new Error('Unable to select "Deep Think" from Gemini tools menu.');
+  if (clickResult !== "clicked") {
+    throw new Error(`Unable to select "${label}" unambiguously from Gemini tools menu.`);
   }
   await ctx.delay(1_500);
 
-  const deepThinkActiveSelectors = asSelectorLiteral(GEMINI_DEEP_THINK_SELECTORS.deepThinkActive);
-  const deepThinkActive = await ctx.evaluate<boolean>(
+  const activeSelectors = asSelectorLiteral(GEMINI_THINKING_SELECTORS.thinkingActive);
+  const active = await ctx.evaluate<boolean>(
     `(() => {
-      const active = document.querySelector(${deepThinkActiveSelectors});
-      if (!(active instanceof HTMLElement)) return false;
-      const label = active.getAttribute('aria-label')?.toLowerCase() ?? '';
-      const text = active.textContent?.toLowerCase() ?? '';
-      return label.includes('deep think') || text.includes('deep think');
+      ${modeMatcher(ctx)}
+      const active = Array.from(document.querySelectorAll(${activeSelectors})).filter(item =>
+        item instanceof HTMLElement && item.getClientRects().length > 0);
+      return active.length === 1 && matchesMode(active[0]);
     })()`,
   );
-  if (!deepThinkActive) {
-    throw new Error("Deep Think did not appear selected after clicking the tools menu item.");
+  if (!active) {
+    throw new Error(`${label} did not appear selected after clicking the tools menu item.`);
   }
 }
 
 async function typePrompt(ctx: ProviderDomFlowContext): Promise<void> {
   ctx.log?.("[gemini-web] Typing prompt...");
-  const inputSelector = asSelectorLiteral(GEMINI_DEEP_THINK_SELECTORS.input);
+  const inputSelector = asSelectorLiteral(GEMINI_THINKING_SELECTORS.input);
   const typeResult = await ctx.evaluate<string>(
     `(() => {
       const editor = document.querySelector(${inputSelector});
@@ -174,8 +191,8 @@ async function typePrompt(ctx: ProviderDomFlowContext): Promise<void> {
 
 async function submitPrompt(ctx: ProviderDomFlowContext): Promise<void> {
   ctx.log?.("[gemini-web] Sending prompt...");
-  const inputSelector = asSelectorLiteral(GEMINI_DEEP_THINK_SELECTORS.input);
-  const sendButtonSelectors = asSelectorLiteral(GEMINI_DEEP_THINK_SELECTORS.sendButton);
+  const inputSelector = asSelectorLiteral(GEMINI_THINKING_SELECTORS.input);
+  const sendButtonSelectors = asSelectorLiteral(GEMINI_THINKING_SELECTORS.sendButton);
   const sendResult = await ctx.evaluate<string>(
     `(() => {
       const btn = document.querySelector(${sendButtonSelectors});
@@ -193,16 +210,16 @@ async function submitPrompt(ctx: ProviderDomFlowContext): Promise<void> {
     })()`,
   );
   if (sendResult !== "clicked" && sendResult !== "enter") {
-    throw new Error("Failed to submit prompt in Gemini Deep Think mode (send control not found).");
+    throw new Error("Failed to submit prompt in Gemini thinking mode (send control not found).");
   }
 }
 
 async function waitForResponse(ctx: ProviderDomFlowContext): Promise<{ text: string }> {
-  ctx.log?.("[gemini-web] Waiting for Deep Think response (this may take a while)...");
-  const responseTurnSel = asSelectorLiteral(GEMINI_DEEP_THINK_SELECTORS.responseTurn);
-  const responseTextSel = asSelectorLiteral(GEMINI_DEEP_THINK_SELECTORS.responseText);
-  const responseCompleteSel = asSelectorLiteral(GEMINI_DEEP_THINK_SELECTORS.responseComplete);
-  const spinnerSel = asSelectorLiteral(GEMINI_DEEP_THINK_SELECTORS.spinner);
+  ctx.log?.(`[gemini-web] Waiting for ${modeLabel(ctx)} response (this may take a while)...`);
+  const responseTurnSel = asSelectorLiteral(GEMINI_THINKING_SELECTORS.responseTurn);
+  const responseTextSel = asSelectorLiteral(GEMINI_THINKING_SELECTORS.responseText);
+  const responseCompleteSel = asSelectorLiteral(GEMINI_THINKING_SELECTORS.responseComplete);
+  const spinnerSel = asSelectorLiteral(GEMINI_THINKING_SELECTORS.spinner);
   const { responseTimeoutMs } = readTimeouts(ctx);
   const responseDeadline = Date.now() + responseTimeoutMs;
   let lastLog = 0;
@@ -241,7 +258,9 @@ async function waitForResponse(ctx: ProviderDomFlowContext): Promise<{ text: str
       }
       const now = Date.now();
       if (now - lastLog > 10_000) {
-        ctx.log?.(`[gemini-web] Deep Think still generating... (${parsed.status ?? "unknown"})`);
+        ctx.log?.(
+          `[gemini-web] ${modeLabel(ctx)} still generating... (${parsed.status ?? "unknown"})`,
+        );
         lastLog = now;
       }
     } catch {
@@ -252,15 +271,15 @@ async function waitForResponse(ctx: ProviderDomFlowContext): Promise<{ text: str
 
   if (!responseText) {
     throw new Error(
-      `Deep Think timed out waiting for response (${Math.ceil(responseTimeoutMs / 1000)} seconds).`,
+      `${modeLabel(ctx)} timed out waiting for response (${Math.ceil(responseTimeoutMs / 1000)} seconds).`,
     );
   }
   return { text: responseText };
 }
 
 async function extractThoughts(ctx: ProviderDomFlowContext): Promise<string | null> {
-  const thoughtsToggleSel = asSelectorLiteral(GEMINI_DEEP_THINK_SELECTORS.thoughtsToggle);
-  const thoughtsContentSel = asSelectorLiteral(GEMINI_DEEP_THINK_SELECTORS.thoughtsContent);
+  const thoughtsToggleSel = asSelectorLiteral(GEMINI_THINKING_SELECTORS.thoughtsToggle);
+  const thoughtsContentSel = asSelectorLiteral(GEMINI_THINKING_SELECTORS.thoughtsContent);
 
   const thinkResult = await ctx.evaluate<string>(
     `(() => {
@@ -293,7 +312,7 @@ async function extractThoughts(ctx: ProviderDomFlowContext): Promise<string | nu
     : null;
 }
 
-export const geminiDeepThinkDomProvider: ProviderDomAdapter = {
+export const geminiThinkingDomProvider: ProviderDomAdapter = {
   providerName: "gemini-web",
   waitForUi,
   selectMode,

@@ -127,7 +127,7 @@ describe("copyChromeProfile", () => {
       // Emits openrsync's vanished-file diagnostic and exits 23 after copying.
       const restorePath = await fakeRsync(
         fakeBin,
-        `const fs=require('fs'),a=process.argv.slice(2),dst=a[a.length-1],src=a[a.length-2];
+        `const fs=process.getBuiltinModule('node:fs'),a=process.argv.slice(2),dst=a[a.length-1],src=a[a.length-2];
         fs.cpSync(src,dst,{recursive:true});
         console.error('rsync(1): error: '+src+'volatile.tmp: open (2) in '+src+': No such file or directory');
         process.exit(23);`,

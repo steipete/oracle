@@ -3,7 +3,7 @@ import { PromptValidationError } from "./errors.js";
 import { isKnownModel } from "./modelResolver.js";
 import type { ApiProviderMode, AzureOptions, ModelConfig, ModelName } from "./types.js";
 
-export const AZURE_DEPLOYMENT_REQUIRED_MESSAGE =
+const AZURE_DEPLOYMENT_REQUIRED_MESSAGE =
   "Azure mode requires --azure-deployment unless your deployment is literally gpt-5.5-pro. Pass --azure-deployment <deployment> (or set AZURE_OPENAI_DEPLOYMENT), or rerun with --provider openai/--no-azure to use api.openai.com.";
 
 export interface ProviderRoutingState {
@@ -29,7 +29,7 @@ export function resolveProviderRoutingState({
   azure,
 }: ProviderRoutingInput): ProviderRoutingState {
   const knownModelConfig = isKnownModel(model) ? MODEL_CONFIGS[model] : undefined;
-  const provider = knownModelConfig?.provider ?? inferNativeProviderFromModelId(model) ?? "other";
+  const provider = knownModelConfig?.provider ?? inferNativeProviderFromModelId(model);
   const azureEndpoint = azure?.endpoint?.trim();
   const azureDeploymentOption = azure?.deployment?.trim();
   const isNonOpenAIModel = provider !== "openai" && provider !== "other";
@@ -66,7 +66,7 @@ export function resolveProviderRoutingState({
   }
 
   const isOpenAIFamilyModel = provider === "openai" || model.startsWith("gpt");
-  const isCustomAzureModelId = provider === "other" && !model.includes("/");
+  const isCustomAzureModelId = provider === "other" && !isProviderQualifiedModelId;
   const isAzureOpenAI = Boolean(
     azureEndpoint &&
     providerMode !== "openai" &&
@@ -94,7 +94,9 @@ export function resolveProviderRoutingState({
   };
 }
 
-function inferNativeProviderFromModelId(model: ModelName): ModelConfig["provider"] | undefined {
+export function inferNativeProviderFromModelId(
+  model: ModelName,
+): NonNullable<ModelConfig["provider"]> {
   const providerPrefix = model.includes("/") ? model.split("/", 1)[0] : undefined;
   if (providerPrefix === "openai") return "openai";
   if (providerPrefix === "anthropic") return "anthropic";
@@ -103,12 +105,12 @@ function inferNativeProviderFromModelId(model: ModelName): ModelConfig["provider
   if (model.startsWith("claude")) return "anthropic";
   if (model.startsWith("gemini")) return "google";
   if (model.startsWith("grok")) return "xai";
-  return undefined;
+  return "other";
 }
 
 export function isAzureOpenAICandidateModel(model: ModelName): boolean {
   const knownModelConfig = isKnownModel(model) ? MODEL_CONFIGS[model] : undefined;
-  const provider = knownModelConfig?.provider ?? inferNativeProviderFromModelId(model) ?? "other";
+  const provider = knownModelConfig?.provider ?? inferNativeProviderFromModelId(model);
   return (
     provider === "openai" ||
     model.startsWith("gpt") ||

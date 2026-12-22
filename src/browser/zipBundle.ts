@@ -1,3 +1,5 @@
+import { crc32 } from "node:zlib";
+
 const ZIP_UTF8_FLAG = 0x0800;
 const ZIP_STORE_METHOD = 0;
 const ZIP_VERSION_NEEDED = 20;
@@ -14,26 +16,6 @@ interface PreparedZipEntry {
   content: Buffer;
   crc32: number;
   localHeaderOffset: number;
-}
-
-const CRC32_TABLE = (() => {
-  const table = new Uint32Array(256);
-  for (let i = 0; i < table.length; i += 1) {
-    let value = i;
-    for (let bit = 0; bit < 8; bit += 1) {
-      value = value & 1 ? 0xedb88320 ^ (value >>> 1) : value >>> 1;
-    }
-    table[i] = value >>> 0;
-  }
-  return table;
-})();
-
-function crc32(buffer: Buffer): number {
-  let crc = 0xffffffff;
-  for (const byte of buffer) {
-    crc = CRC32_TABLE[(crc ^ byte) & 0xff]! ^ (crc >>> 8);
-  }
-  return (crc ^ 0xffffffff) >>> 0;
 }
 
 function normalizeZipPath(inputPath: string, fallback: string): string {
@@ -133,7 +115,6 @@ export function createStoredZip(entries: ZipBundleEntry[]): Buffer {
   if (entries.length > 0xffff) {
     throw new Error("Too many files for a ZIP32 browser bundle.");
   }
-  assertZip16(entries.length, "ZIP entry count");
   const seen = new Set<string>();
   const prepared: PreparedZipEntry[] = [];
   const localParts: Buffer[] = [];
@@ -174,8 +155,3 @@ export function createStoredZip(entries: ZipBundleEntry[]): Buffer {
   const footer = endOfCentralDirectory(prepared.length, centralSize, centralOffset);
   return Buffer.concat([...localParts, ...centralParts, footer]);
 }
-
-export const __test__ = {
-  crc32,
-  normalizeZipPath,
-};

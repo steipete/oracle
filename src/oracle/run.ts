@@ -14,7 +14,7 @@ import type {
   RunOracleResult,
   ModelName,
 } from "./types.js";
-import { DEFAULT_SYSTEM_PROMPT, TOKENIZER_OPTIONS } from "./config.js";
+import { DEFAULT_MODEL, DEFAULT_SYSTEM_PROMPT, TOKENIZER_OPTIONS } from "./config.js";
 import { readFiles } from "./files.js";
 import { buildPrompt, buildRequestBody } from "./request.js";
 import { estimateRequestTokens } from "./tokenEstimate.js";
@@ -39,7 +39,7 @@ import { resolveClaudeModelId } from "./claude.js";
 import { renderMarkdownAnsi } from "../cli/markdownRenderer.js";
 import { createMarkdownStreamer } from "markdansi";
 import { executeBackgroundResponse } from "./background.js";
-import { formatTokenEstimate, formatTokenValue, resolvePreviewMode } from "./runUtils.js";
+import { formatTokenCount, formatTokenSummary, resolvePreviewMode } from "./runUtils.js";
 import { estimateUsdCost } from "tokentally";
 import {
   isOpenRouterBaseUrl,
@@ -73,6 +73,27 @@ type ReasoningCapabilities = {
 // capability separate from GPT_5_6_API_MODELS so adding a model cannot
 // accidentally inherit a family's exact option set.
 const MODEL_REASONING_CAPABILITIES: ReadonlyMap<string, ReasoningCapabilities> = new Map([
+  [
+    "gpt-6.3-astra",
+    { efforts: new Set(["low", "medium", "high", "xhigh", "max"]), modes: new Set(["standard"]) },
+  ],
+  ...[
+    "gpt-6.2-astra",
+    "gpt-6.2-sol",
+    "gpt-6.1-sol",
+    "gpt-6.1-terra",
+    "gpt-6-sol",
+    "gpt-6-luna",
+  ].map((model): [string, ReasoningCapabilities] => [
+    model,
+    { efforts: new Set(["low", "medium", "high", "xhigh", "max"]), modes: REASONING_MODES },
+  ]),
+  ...["claude-fable-5-2", "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"].map(
+    (model): [string, ReasoningCapabilities] => [
+      model,
+      { efforts: new Set(["low", "medium", "high", "xhigh", "max"]), modes: new Set() },
+    ],
+  ),
   [
     "gpt-6-astra",
     { efforts: new Set(["low", "medium", "high", "xhigh", "max"]), modes: REASONING_MODES },
@@ -126,6 +147,24 @@ function runtimeKeySource({
   return optionsApiKey ? "apiKey option" : route.keySource;
 }
 
+export function assertSupportedReasoningMode(
+  model: ModelName,
+  reasoningMode: NonNullable<RunOracleOptions["reasoningMode"]>,
+  reasoningEffort?: RunOracleOptions["reasoningEffort"],
+): void {
+  const capabilities = MODEL_REASONING_CAPABILITIES.get(model);
+  if (capabilities && !capabilities.modes.has(reasoningMode)) {
+    const guidance =
+      model === "gpt-6.3-astra" && reasoningMode === "pro"
+        ? " Use --model gpt-6.2-astra --reasoning-mode pro to keep Pro."
+        : "";
+    throw new PromptValidationError(
+      `Reasoning mode "${reasoningMode}" is not supported for ${model}.${guidance}`,
+      { model, reasoningEffort, reasoningMode },
+    );
+  }
+}
+
 function validateReasoningOptions(
   options: RunOracleOptions,
   route: ResolvedProviderRoute,
@@ -154,12 +193,13 @@ function validateReasoningOptions(
       ? `Reasoning mode "${reasoningMode}"`
       : `Reasoning effort "${reasoningEffort}"`;
     const guidance = reasoningMode
-      ? `Use --model gpt-5.6-sol --reasoning-mode ${reasoningMode}.`
-      : `Use --model gpt-5.6-sol --reasoning-effort ${reasoningEffort}.`;
-    throw new PromptValidationError(
-      `${option} is available only for GPT-5.6 or GPT-6 Astra API models. ${guidance}`,
-      { model: options.model, reasoningEffort, reasoningMode },
-    );
+      ? `Use --model gpt-6.2-astra --reasoning-mode ${reasoningMode}.`
+      : `Use --model ${DEFAULT_MODEL} --reasoning-effort ${reasoningEffort}.`;
+    throw new PromptValidationError(`${option} is unavailable for ${options.model}. ${guidance}`, {
+      model: options.model,
+      reasoningEffort,
+      reasoningMode,
+    });
   }
   if (effectiveEffort && capabilities && !capabilities.efforts.has(effectiveEffort)) {
     throw new PromptValidationError(
@@ -167,12 +207,7 @@ function validateReasoningOptions(
       { model: options.model, reasoningEffort: effectiveEffort, reasoningMode },
     );
   }
-  if (reasoningMode && capabilities && !capabilities.modes.has(reasoningMode)) {
-    throw new PromptValidationError(
-      `Reasoning mode "${reasoningMode}" is not supported for ${options.model}. Expected standard or pro.`,
-      { model: options.model, reasoningEffort, reasoningMode },
-    );
-  }
+  if (reasoningMode) assertSupportedReasoningMode(options.model, reasoningMode, reasoningEffort);
   if (
     reasoningMode &&
     !route.isAzureOpenAI &&
@@ -291,6 +326,22 @@ export async function runOracle(
     openRouterApiKey: resolverOpenRouterApiKey,
     modelOverrides: options.modelOverrides,
   });
+  if (modelConfig.lifecycle === "retired") {
+    throw new PromptValidationError(
+      `${options.model} retired on ${modelConfig.retirementDate}. Select a current model explicitly.`,
+      { model: options.model },
+    );
+  }
+  if (
+    options.maxOutput &&
+    modelConfig.maxOutputTokens &&
+    options.maxOutput > modelConfig.maxOutputTokens
+  ) {
+    throw new PromptValidationError(
+      `${options.model} supports at most ${modelConfig.maxOutputTokens} output tokens.`,
+      { model: options.model, maxOutput: options.maxOutput },
+    );
+  }
   // Validate the resolved default as well as explicit flags. This catches a
   // model override such as Astra + reasoning.effort=none, while allowing an
   // explicit supported effort to replace an invalid bundled/overridden default.
@@ -382,9 +433,8 @@ export async function runOracle(
   });
   requestBody.model = effectiveModelId;
   const estimatedInputTokens = estimateRequestTokens(requestBody, modelConfig);
-  const tokenLabel = formatTokenEstimate(estimatedInputTokens, (text) =>
-    richTty ? chalk.green(text) : text,
-  );
+  const estimate = formatTokenCount(estimatedInputTokens);
+  const tokenLabel = richTty ? chalk.green(estimate) : estimate;
   const fileLabel = richTty ? chalk.magenta(fileCount.toString()) : fileCount.toString();
   const filesPhrase = fileCount === 0 ? "no files" : `${fileLabel} files`;
   const headerModelLabelBase = richTty ? chalk.cyan(modelConfig.model) : modelConfig.model;
@@ -759,11 +809,29 @@ export async function runOracle(
   const outputTokens = (usage.output_tokens ?? 0) + (reasoningOutsideOutput ? reasoningTokens : 0);
   const totalTokens = usage.total_tokens ?? inputTokens + outputTokens;
   const pricing = modelConfig.pricing ?? undefined;
+  const cachedInputTokens = Math.min(
+    inputTokens,
+    Math.max(0, usage.input_tokens_details?.cached_tokens ?? 0),
+  );
+  const cacheCreationInputTokens = Math.min(
+    inputTokens - cachedInputTokens,
+    Math.max(0, usage.input_tokens_details?.cache_write_tokens ?? 0),
+  );
   const cost = pricing
     ? estimateUsdCost({
-        usage: { inputTokens, outputTokens, reasoningTokens, totalTokens },
+        usage: {
+          inputTokens,
+          uncachedInputTokens: inputTokens - cachedInputTokens - cacheCreationInputTokens,
+          cachedInputTokens,
+          cacheCreationInputTokens,
+          outputTokens,
+          reasoningTokens,
+          totalTokens,
+        },
         pricing: {
           inputUsdPerToken: pricing.inputPerToken,
+          cachedInputUsdPerToken: pricing.cachedInputPerToken,
+          cacheCreationInputUsdPerToken: pricing.cacheWritePerToken,
           outputUsdPerToken: pricing.outputPerToken,
         },
       })?.totalUsd
@@ -775,15 +843,7 @@ export async function runOracle(
   const sessionIdContainsModel =
     typeof options.sessionId === "string" &&
     options.sessionId.toLowerCase().includes(modelConfig.model.toLowerCase());
-  const tokensDisplay = [inputTokens, outputTokens, reasoningTokens, totalTokens]
-    .map((value, index) => formatTokenValue(value, usage, index))
-    .join("/");
-  const tokensPart = (() => {
-    const parts = tokensDisplay.split("/");
-    if (parts.length !== 4) return tokensDisplay;
-    return `↑${parts[0]} ↓${parts[1]} ↻${parts[2]} Δ${parts[3]}`;
-  })();
-
+  const totals = { inputTokens, outputTokens, reasoningTokens, totalTokens };
   const modelPart = sessionIdContainsModel ? null : modelLabel;
   const actualInput = usage.input_tokens;
   const estActualPart = (() => {
@@ -803,7 +863,7 @@ export async function runOracle(
     elapsedMs,
     model: modelPart,
     costUsd: cost ?? null,
-    tokensPart,
+    tokensPart: formatTokenSummary(totals, usage),
     summaryExtraParts: options.sessionId ? [`sid=${options.sessionId}`] : null,
     detailParts: [
       estActualPart,
@@ -824,10 +884,7 @@ export async function runOracle(
     mode: "live",
     response,
     usage: {
-      inputTokens,
-      outputTokens,
-      reasoningTokens,
-      totalTokens,
+      ...totals,
       ...(cost != null ? { cost } : {}),
     },
     elapsedMs,

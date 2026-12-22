@@ -153,7 +153,13 @@ are essential to the question.
   to force every resolved attachment into one bundle.
 - Reuse an existing Chrome session with `--browser-tab <ref>`,
   `--browser-attach-running`, or `--remote-chrome <host:port>`.
-- Use `--browser-model-strategy select|current|ignore` to control picker
+- Add `--browser-no-focus` (config `browser.noFocus`) to keep Chrome in the
+  background during launch, new tabs, and send. When
+  focus emulation is available, an ordinary run does not steal keyboard focus
+  or switch macOS Spaces; if it cannot be enabled, Oracle tries to bring
+  Chrome forward before clicking. A reattach that falls back to relaunching
+  Chrome can still activate it.
+- Use `--browser-model-strategy select|strict|current|ignore` to control picker
   behavior.
 - Use `--browser-follow-up "<prompt>"` for another turn in the same browser
   conversation, or `--followup <sessionId|responseId>` for a stored run.

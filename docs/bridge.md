@@ -15,7 +15,7 @@ The host sanitizes incoming attachment filenames for staging. If names collide a
 
 ## Generated artifact transfer
 
-Bridge runs now keep the Windows browser host and Linux client separated while still returning ChatGPT-generated files and images, such as PNG, ZIP, CSV, PDF, wheels, and source distributions, to a cloud-readable path. The host advertises artifact-transfer support from the token-protected `GET /health` response. The Linux client uses that capability signal in `oracle bridge client --test` and `oracle bridge doctor`; older hosts remain usable for text responses. Explicit image-output requests require the host to advertise `generatedImages: true` with artifact protocol v1; otherwise the client refuses before sending the prompt or attachments and asks for a host upgrade. Other generated artifacts still require manual copying when the host lacks artifact transfer.
+The Linux client can retrieve ChatGPT-generated files and images from the Windows host. The host advertises artifact-transfer support from the token-protected `GET /health` response. The Linux client uses that capability signal when connecting with `oracle bridge client` and running `oracle bridge doctor`; older hosts remain usable for text responses. Explicit image-output requests require the host to advertise `generatedImages: true` with artifact protocol v1; otherwise the client refuses before sending the prompt or attachments and asks for a host upgrade. Other generated artifacts still require manual copying when the host lacks artifact transfer.
 
 The transfer protocol is pull-based and keeps secrets local to the host:
 
@@ -29,6 +29,7 @@ Operational notes:
 - Run the same patched Oracle version on both Windows host and Linux client before relying on automatic file transfer. Mixed versions remain backward compatible for text-only runs.
 - `oracle bridge doctor` reports `Artifact transfer: bridge v1` when the host supports the protocol, including the advertised maximum artifact size.
 - The default bridge transfer size limit is 512 MiB. Larger files stay on the browser host and require manual copy.
+- Incoming `POST /runs` bodies are capped at 1,432,704,342 bytes (two base64 attachment sets at the 512 MiB artifact cap, plus a 1 MiB JSON envelope). Oversized bodies receive HTTP 413 with `payload_too_large` before a browser run starts, including chunked uploads without a declared length.
 - Session inspection prints artifact path, size, SHA-256 prefix, validation status, and transfer status so agents can verify whether the returned path is local to the Linux client.
 
 ## 1) Windows: start the host service (recommended)
@@ -66,12 +67,10 @@ scp "$env:USERPROFILE\.oracle\bridge-connection.json" user@your-linux-host:~/bri
 Then on the Linux host:
 
 ```bash
-oracle bridge client --connect ~/bridge-connection.json --write-config --test
+oracle bridge client --connect ~/bridge-connection.json
 ```
 
-This writes:
-
-- `~/.oracle/config.json` → `browser.remoteHost` and `browser.remoteToken`
+The client checks the host's health before saving `browser.remoteHost`, `browser.remoteToken` and any tunnel settings in `~/.oracle/config.json`. Add `--no-write-config` to check the connection without saving it.
 
 Now browser runs automatically route through the host:
 
@@ -125,7 +124,7 @@ Notes:
 - The snippet includes `ORACLE_ENGINE="browser"` so MCP consult calls use browser mode even if `OPENAI_API_KEY` is set.
 - By default the snippets leave `ORACLE_REMOTE_TOKEN` as `<YOUR_TOKEN>` to avoid printing secrets; rerun with `--print-token` if you explicitly want it included.
 
-### macOS local browser: Let Them Fight
+### Local Chrome on macOS
 
 If Claude Code and the signed-in Chrome profile are on the same Mac, skip the remote bridge and generate a local config:
 
@@ -133,9 +132,9 @@ If Claude Code and the signed-in Chrome profile are on the same Mac, skip the re
 oracle bridge claude-config --local-browser > .mcp.json
 ```
 
-This points Claude Code at `oracle-mcp`, sets `ORACLE_ENGINE="browser"`, and reuses the shared manual-login profile at `~/.oracle/browser-profile`. From Claude Code, call `consult` with `preset:"chatgpt-pro-heavy"` for the “Let Them Fight” workflow: Claude asks Oracle, Oracle asks ChatGPT Pro Extended in browser mode, and the answer comes back through MCP. Use `dryRun:true` first when you only want to validate the resolved request.
+The generated config runs `oracle-mcp` with `ORACLE_ENGINE="browser"` and the shared manual-login profile at `~/.oracle/browser-profile`. Call `consult` with `preset:"chatgpt-pro-heavy"` and `dryRun:true` to check the selected model, effort and browser control plan before submitting.
 
-For long Pro runs, keep the Oracle session id visible in the agent transcript and inspect `oracle status` / `oracle session <id>` before retrying. Browser consults may wait on ChatGPT for several minutes; the dry-run/browser control plan is the operator-facing signal for whether Oracle will attach to an existing browser, use remote Chrome, or launch a visible window.
+Pro runs can take several minutes. Save the session ID and check `oracle status` or `oracle session <id>` before retrying.
 
 Override local paths when needed:
 

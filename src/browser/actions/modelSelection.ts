@@ -37,7 +37,12 @@ export async function ensureModelSelection(
   desiredModel: string,
   logger: BrowserLogger,
   strategy: BrowserModelStrategy = "select",
-  options: { buttonWaitMs?: number; buttonPollMs?: number; implicitDefault?: boolean } = {},
+  options: {
+    buttonWaitMs?: number;
+    buttonPollMs?: number;
+    implicitDefault?: boolean;
+    observeOnly?: boolean;
+  } = {},
 ): Promise<BrowserModelSelectionEvidence> {
   const buttonWaitMs = options.buttonWaitMs ?? MODEL_BUTTON_WAIT_MS;
   const buttonPollMs = options.buttonPollMs ?? MODEL_BUTTON_POLL_MS;
@@ -47,7 +52,11 @@ export async function ensureModelSelection(
   let result: ModelSelectionResult;
   let announcedWait = false;
   for (;;) {
-    if (options.implicitDefault && strategy === "select") {
+    if (
+      options.implicitDefault &&
+      !options.observeOnly &&
+      (strategy === "select" || strategy === "strict")
+    ) {
       // Wait for observable selection before a default-driven switch, just as selection waits for the picker.
       const observed = await Runtime.evaluate({
         expression: buildModelSelectionExpression(desiredModel, "current"),
@@ -67,7 +76,10 @@ export async function ensureModelSelection(
     }
     deadline ??= Date.now() + Math.max(0, buttonWaitMs);
     const outcome = await Runtime.evaluate({
-      expression: buildModelSelectionExpression(desiredModel, strategy),
+      expression: buildModelSelectionExpression(
+        desiredModel,
+        options.observeOnly ? "current" : strategy,
+      ),
       awaitPromise: true,
       returnByValue: true,
     });
@@ -88,8 +100,24 @@ export async function ensureModelSelection(
     case "already-selected":
     case "switched": {
       const observedLabel = result.label?.trim() || null;
+      if (strategy === "strict" && observedLabel === null) {
+        throw new Error(
+          `Model picker could not confirm "${desiredModel}" because its label is unavailable; refusing to submit with --browser-model-strategy strict.`,
+        );
+      }
       if (strategy !== "current" && observedLabel !== null) {
         assertResolvedModelSelection(desiredModel, observedLabel);
+        if (strategy === "strict" && options.observeOnly) {
+          const requestedIdentity = strictModelIdentity(desiredModel);
+          if (
+            requestedIdentity === null ||
+            requestedIdentity !== strictModelIdentity(observedLabel)
+          ) {
+            throw new Error(
+              `Current model "${observedLabel}" does not match "${desiredModel}"; refusing to submit with --browser-model-strategy strict.`,
+            );
+          }
+        }
       }
       logger(`Model picker: ${observedLabel ?? "current model (label unavailable)"}`);
       return {
@@ -132,6 +160,23 @@ export async function ensureModelSelection(
   }
 }
 
+// A read-only resume has no matching picker action to establish identity. Keep
+// the version and variant, while allowing brand prefixes and reordered labels.
+// Effort suffixes are verified separately from the selected model.
+function strictModelIdentity(label: string): string | null {
+  const normalized = /^(?:latest|最新|최신)$/i.test(label.trim())
+    ? "6"
+    : normalizeResolvedModelLabel(label.toLowerCase())
+        .replace(/(\b6(?: \d+)? (?:astra|sol|terra|luna)) pro$/, "$1")
+        .replace(/\s+(?:extra high|light|standard|medium|extended|high|heavy|max)$/, "")
+        .replace(/\b(?:chatgpt|gpt)\b/g, "")
+        .trim();
+  if (!normalized) return null;
+  const version = normalized.match(/\b\d+(?: \d+)*\b/)?.[0] ?? "";
+  const variants = normalized.replace(version, "").trim().split(/\s+/).filter(Boolean).sort();
+  return `${version}|${variants.join(" ")}`;
+}
+
 function isNewerModelLabel(current: string, target: string): boolean {
   const latest = /^(?:Latest|最新|최신)$/i;
   if (latest.test(current.trim())) {
@@ -151,6 +196,14 @@ function assertResolvedModelSelection(desiredModel: string, resolvedLabel: strin
   const resolved = resolvedLabel.toLowerCase();
   const normalizedDesired = normalizeResolvedModelLabel(desired);
   const normalizedResolved = normalizeResolvedModelLabel(resolved);
+  if (/^gpt[ -]6(?:[. -]\d+)?[ -](?:astra|sol|terra|luna)$/i.test(desiredModel)) {
+    if (strictModelIdentity(desiredModel) !== strictModelIdentity(resolvedLabel)) {
+      throw new Error(
+        `Model picker selected "${resolvedLabel}" while "${desiredModel}" requires the exact model and version.`,
+      );
+    }
+    return;
+  }
   if (desired === "gpt-6" || desired === "latest") {
     // The advanced radio is localized or named GPT-6. Only the documented exact
     // labels are evidence of GPT-6 Astra; a generic picker result cannot verify the model.
@@ -281,6 +334,11 @@ function buildModelSelectionExpression(
     const hasToken = (value, token) => normalizeText(value).split(' ').includes(token);
     // Normalize every candidate token to keep fuzzy matching deterministic.
     const normalizedTarget = normalizeText(PRIMARY_LABEL);
+    const targetIsNamedGpt6 = /^gpt 6(?: [123])? (?:astra|sol|terra|luna)$/.test(normalizedTarget);
+    const namedGpt6Identity = (value) => normalizeText(value)
+      .replace(/^(?:chatgpt |gpt )/, '')
+      .replace(/ (?:extra high|light|standard|medium|extended|high|heavy|max|pro)$/, '');
+    const namedGpt6Matches = (value) => namedGpt6Identity(value) === namedGpt6Identity(PRIMARY_LABEL);
     // GPT-6 (formerly "Latest") is a radio whose composer pill reads "6 Pro" / "6 High"…,
     // while GPT-5.6 Sol's reads "5.6 Pro". Declared up front: getResolvedLabel
     // runs on the picker-less path before the selection helpers below are initialized.
@@ -619,7 +677,8 @@ function buildModelSelectionExpression(
       // earlier version selected while another radio is checked.
       const checkedText = checkedAdvancedModelRadioText(parentMenu);
       const checkedLabel = normalizeText(checkedText);
-      const label = checkedLabel || openerLabel;
+      // Localized labels can normalize to an empty ASCII string.
+      const label = checkedText ? checkedLabel : openerLabel;
       const version = versionFromLabel(label);
       if (desiredVersion && version !== desiredVersion) return false;
       if (desiredModelVariant && !label.split(' ').includes(desiredModelVariant)) return false;
@@ -676,6 +735,12 @@ function buildModelSelectionExpression(
       );
     };
     const getResolvedLabel = (observedOptionLabel = '') => {
+      if (targetIsNamedGpt6) {
+        const checked = findCheckedAdvancedModelRadio();
+        if (checked) return (checked.textContent ?? '').trim();
+        if (namedGpt6Matches(getButtonLabel())) return getButtonLabel();
+        return observedOptionLabel || getComposerModelLabel() || getButtonLabel();
+      }
       if (targetIsGpt6) {
         const checkedAdvancedRadio = findCheckedAdvancedModelRadio();
         if (checkedAdvancedRadio) return (checkedAdvancedRadio.textContent ?? '').trim();
@@ -828,6 +893,11 @@ function buildModelSelectionExpression(
       return COMPOSER_SIGNAL_INCLUDES.some((token) => token && signal.includes(token));
     };
     const activeSelectionMatchesTarget = () => {
+      if (targetIsNamedGpt6) {
+        const checked = findCheckedAdvancedModelRadio();
+        if (checked) return namedGpt6Matches(checked.textContent ?? '');
+        return namedGpt6Matches(getButtonLabel());
+      }
       if (targetIsGpt6) {
         const checkedAdvancedRadio = findCheckedAdvancedModelRadio();
         if (checkedAdvancedRadio) {
@@ -908,6 +978,7 @@ function buildModelSelectionExpression(
     };
 
     const scoreOption = (normalizedText, testid, node) => {
+      if (targetIsNamedGpt6) return namedGpt6Matches(node?.textContent ?? '') ? 2000 : 0;
       // Assign a score to every node so we can pick the most likely match without brittle equality checks.
       // GPT-6 also has legacy localized labels. Match the documented labels
       // exactly instead of falling through to generic scoring, which could select Sol.

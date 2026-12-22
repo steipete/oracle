@@ -4,7 +4,12 @@ import { parseDuration } from "../duration.js";
 import path from "node:path";
 import fg from "fast-glob";
 import type { ModelName, PreviewMode } from "../oracle.js";
-import { DEFAULT_MODEL, MODEL_CONFIGS } from "../oracle/config.js";
+import {
+  DEFAULT_CLAUDE_MODEL,
+  DEFAULT_GEMINI_MODEL,
+  DEFAULT_MODEL,
+  MODEL_CONFIGS,
+} from "../oracle/config.js";
 import { normalizeThinkingTimeLevel } from "../oracle/thinkingTime.js";
 import type { ThinkingTimeLevel } from "../oracle/types.js";
 
@@ -165,7 +170,7 @@ export function parseThinkingTimeOption(value: string): ThinkingTimeLevel {
     return normalized;
   }
   throw new InvalidArgumentError(
-    'Thinking time must be one of "light", "standard", "extended", "extra-high", "pro", "heavy", or a ChatGPT UI alias like "instant", "medium", "high", or "xhigh".',
+    'Thinking time must be one of "light", "standard", "extended", "extra-high", "pro", "heavy", "max", or a ChatGPT UI alias like "instant", "medium", "high", or "xhigh".',
   );
 }
 
@@ -213,12 +218,48 @@ export function parseDurationOption(value: string | undefined, label: string): n
 }
 
 function isGeminiDeepThinkAlias(normalized: string): boolean {
-  return (
-    (normalized.includes("gemini") && normalized.includes("deep")) ||
-    normalized.includes("deep-think") ||
-    normalized.includes("deep_think") ||
-    normalized.includes("deepthink")
+  return /^(?:gemini(?:-3(?:\.1)?(?:-pro)?)?-)?deep-?think$/.test(
+    normalized.replace(/[_\s]+/g, "-"),
   );
+}
+
+function resolveCurrentModelAlias(normalized: string): ModelName | undefined {
+  if (normalized === "latest") return DEFAULT_MODEL;
+  if (normalized === "claude") return DEFAULT_CLAUDE_MODEL;
+  if (normalized === "gemini") return DEFAULT_GEMINI_MODEL;
+  const aliases: Record<string, ModelName> = {
+    sonnet: "claude-sonnet-5-5",
+    opus: "claude-opus-5-5",
+    haiku: "claude-haiku-5-5",
+    fable: "claude-fable-5-2",
+    "claude-sonnet-4-6": "claude-4.6-sonnet",
+    "claude-opus-4-1": "claude-4.1-opus",
+  };
+  if (aliases[normalized]) return aliases[normalized];
+  // Public display labels only; explicit unknown provider IDs must pass through.
+  const slug = normalized.replace(/\s+/g, "-");
+  if (/^gpt-6\.3-astra-(?:pro|heavy|ultrafast)$/.test(slug)) {
+    throw new InvalidArgumentError(
+      "GPT-6.3 Astra does not support Pro, Heavy, or Ultrafast. Use gpt-6.3-astra.",
+    );
+  }
+  if (Object.hasOwn(MODEL_CONFIGS, slug)) return slug;
+  const claudeLabel = slug.match(/^claude-(fable|opus|sonnet|haiku)-(\d+)\.(\d+)$/);
+  if (claudeLabel) {
+    const id = `claude-${claudeLabel[1]}-${claudeLabel[2]}-${claudeLabel[3]}`;
+    if (Object.hasOwn(MODEL_CONFIGS, id)) return id;
+  }
+  return undefined;
+}
+
+const PRO_LABEL_FALLBACK: ModelName = "gpt-6.2-astra";
+
+// Engine discovery precedes API validation for single-model requests.
+export function resolveEngineModel(modelValue: string): ModelName {
+  const normalized = normalizeModelOption(modelValue).toLowerCase();
+  if (isGpt6ProAlias(normalized) || isGeminiDeepThinkAlias(normalized))
+    return inferModelFromLabel(normalized);
+  return resolveApiModel(normalized);
 }
 
 export function resolveApiModel(modelValue: string): ModelName {
@@ -229,6 +270,20 @@ export function resolveApiModel(modelValue: string): ModelName {
   if (normalized.includes("/")) {
     return normalized as ModelName;
   }
+  const currentAlias = resolveCurrentModelAlias(normalized);
+  if (currentAlias) return currentAlias;
+  if (normalized.startsWith("claude-")) return normalized;
+  if (isGeminiDeepThinkAlias(normalized)) {
+    throw new InvalidArgumentError(
+      "Gemini Deep Think is browser-only today. Use --engine browser --model gemini-3-deep-think.",
+    );
+  }
+  if (normalized.includes("gemini") && normalized.includes("deep")) {
+    throw new InvalidArgumentError(
+      `Unsupported Gemini model "${modelValue}". Use gemini-3-deep-think for Deep Think.`,
+    );
+  }
+  if (/^gemini-[0-9]/.test(normalized)) return normalized;
   if (isGpt6ProAlias(normalized)) {
     throw new InvalidArgumentError(
       "GPT-6 Pro is an API reasoning mode, not a model slug. Use --model gpt-6-astra --reasoning-mode pro (or --engine browser --model gpt-6-pro).",
@@ -290,11 +345,6 @@ export function resolveApiModel(modelValue: string): ModelName {
     }
     return "gpt-5.1-codex";
   }
-  if (isGeminiDeepThinkAlias(normalized)) {
-    throw new InvalidArgumentError(
-      "Gemini Deep Think is browser-only today. Use --engine browser --model gemini-3-deep-think.",
-    );
-  }
   if (normalized.includes("gemini")) {
     if (normalized.includes("3.5") && normalized.includes("flash")) {
       return "gemini-3.5-flash";
@@ -312,7 +362,7 @@ export function resolveApiModel(modelValue: string): ModelName {
     return "gemini-3-pro";
   }
   if (normalized.includes("pro")) {
-    return DEFAULT_MODEL;
+    return PRO_LABEL_FALLBACK;
   }
   // Passthrough for custom/OpenRouter model IDs.
   return normalized as ModelName;
@@ -334,6 +384,12 @@ export function isGpt56BrowserLabel(modelValue: string): boolean {
 
 export function inferModelFromLabel(modelValue: string): ModelName {
   const normalized = normalizeModelOption(modelValue).toLowerCase();
+  const explicitGpt56 = parseBrowserGpt56Label(normalized);
+  if (explicitGpt56 && explicitGpt56.variant && explicitGpt56.variant !== "sol") {
+    throw new InvalidArgumentError(
+      `Unknown GPT-5.6 browser variant "${explicitGpt56.variant}". Use gpt-5.6 or gpt-5.6-sol.`,
+    );
+  }
   if (!normalized) {
     return DEFAULT_MODEL;
   }
@@ -343,6 +399,8 @@ export function inferModelFromLabel(modelValue: string): ModelName {
   if (normalized.includes("/")) {
     return normalized as ModelName;
   }
+  const currentAlias = resolveCurrentModelAlias(normalized);
+  if (currentAlias) return currentAlias;
   // gpt-6 / gpt-6-pro / latest: ChatGPT's GPT-6 Astra model. The browser-only -pro alias
   // is passed through so its Pro tier default survives (resolveDefaultBrowserThinkingTime).
   if (isGpt6ProAlias(normalized)) {
@@ -449,7 +507,7 @@ export function inferModelFromLabel(modelValue: string): ModelName {
     return "gpt-5.1-pro";
   }
   if (normalized.includes("pro")) {
-    return DEFAULT_MODEL;
+    return PRO_LABEL_FALLBACK;
   }
   if (normalized.includes("5.1") || normalized.includes("5_1")) {
     return "gpt-5.1";
