@@ -10,13 +10,16 @@ Every Oracle run gets an id, a slug, and a folder. You can list runs, render the
 ```
 ~/.oracle/sessions/<id>/
 ├── meta.json                # status, model(s), cost, lineage
-├── prompt.md                # assembled bundle (what was sent)
-├── response.md              # the model's answer (when complete)
-├── log.jsonl                # per-event log
+├── output.log               # terminal output, including the answer
+├── models/                  # per-model metadata and logs
 └── artifacts/               # browser-only: transcript, generated images/files, deep-research-report.md
 ```
 
 Override the root with `ORACLE_HOME_DIR=/some/path`.
+
+`oracle session <id> --path` lists `meta.json` as the request path for modern sessions. Read its `options` field for the saved prompt and file patterns. Older sessions may have a separate `request.json`.
+
+New session summaries count the files selected after expanding globs and exclusions. A bundle counts as its original files. Replay omits the count for older sessions that only saved the input patterns. Use `--write-output` to save a separate answer file.
 
 ## Listing
 

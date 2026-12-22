@@ -1,4 +1,5 @@
 import chalk from "chalk";
+import { existsSync } from "node:fs";
 import type { Command, OptionValues } from "commander";
 import { usesDefaultStatusFilters } from "./options.js";
 import {
@@ -64,7 +65,11 @@ const defaultDependencies: SessionCommandDependencies = {
   liveTailSessionBrowserOutput,
   usesDefaultStatusFilters,
   deleteSessionsOlderThan: (options) => sessionStore.deleteOlderThan(options),
-  getSessionPaths: (sessionId) => sessionStore.getPaths(sessionId),
+  getSessionPaths: async (sessionId) => {
+    const paths = await sessionStore.getPaths(sessionId);
+    // New sessions store request options in meta.json. Only legacy runs have request.json.
+    return existsSync(paths.request) ? paths : { ...paths, request: paths.metadata };
+  },
 };
 
 const SESSION_OPTION_KEYS = new Set([

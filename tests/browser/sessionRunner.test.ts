@@ -259,8 +259,8 @@ describe("runBrowserSessionExecution", () => {
           composerText: "prompt",
           estimatedInputTokens: 42,
           attachments: [],
-          inlineFileCount: 0,
-          tokenEstimateIncludesInlineFiles: false,
+          inlineFileCount: 3,
+          tokenEstimateIncludesInlineFiles: true,
           attachmentsPolicy: "auto",
           attachmentMode: "inline",
           fallback: null,
@@ -269,6 +269,7 @@ describe("runBrowserSessionExecution", () => {
         persistRuntimeHint,
       },
     );
+    expect(result.fileCount).toBe(3);
     expect(result.usage).toEqual({
       inputTokens: 42,
       outputTokens: 12,

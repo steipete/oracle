@@ -64,6 +64,8 @@ export function createGeminiClient(
       model: modelId,
       contents,
       config: {
+        // GenAI 3 defaults to v1, which does not expose every preview model.
+        httpOptions: { apiVersion: genAI.vertexai ? "v1beta1" : "v1beta" },
         maxOutputTokens: body.max_output_tokens,
         safetySettings,
         tools,

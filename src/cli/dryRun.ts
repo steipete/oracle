@@ -1,8 +1,7 @@
 import chalk from "chalk";
 import {
-  MODEL_CONFIGS,
   TOKENIZER_OPTIONS,
-  DEFAULT_SYSTEM_PROMPT,
+  estimateRequestTokens,
   buildPrompt,
   readFiles,
   getFileTokenStats,
@@ -10,7 +9,8 @@ import {
   type RunOracleOptions,
   type PreviewMode,
 } from "../oracle.js";
-import { isKnownModel } from "../oracle/modelResolver.js";
+import { resolveModelConfig } from "../oracle/modelResolver.js";
+import { buildRunRequest } from "../oracle/request.js";
 import {
   assembleBrowserPrompt,
   cleanupGeneratedBrowserBundles,
@@ -34,6 +34,7 @@ interface DryRunOptions {
   cwd: string;
   version: string;
   log: (message: string) => void;
+  writeJson?: (json: string) => void;
   browserConfig?: BrowserSessionConfig;
   previewMode?: PreviewMode;
 }
@@ -43,40 +44,61 @@ export async function runDryRunSummary(
   deps: DryRunDeps = {},
 ): Promise<void> {
   if (options.engine === "browser") return runBrowserDryRun(options, deps);
-  const { runOptions, cwd, version, log } = options;
+  const { runOptions, cwd, version, log, writeJson = log, previewMode } = options;
   const readFilesImpl = deps.readFilesImpl ?? readFiles;
-  const files = await readFilesImpl(runOptions.file ?? [], { cwd });
-  const systemPrompt = runOptions.system?.trim() || DEFAULT_SYSTEM_PROMPT;
+  const files = await readFilesImpl(runOptions.file ?? [], {
+    cwd,
+    maxFileSizeBytes: runOptions.maxFileSizeBytes,
+  });
   const combinedPrompt = buildPrompt(runOptions.prompt ?? "", files, cwd);
-  const modelConfig = isKnownModel(runOptions.model)
-    ? MODEL_CONFIGS[runOptions.model]
-    : MODEL_CONFIGS["gpt-5.1"];
-  const tokenizer = modelConfig.tokenizer;
-  const estimatedInputTokens = tokenizer(
-    [
-      { role: "system", content: systemPrompt },
-      { role: "user", content: combinedPrompt },
-    ],
-    TOKENIZER_OPTIONS,
-  );
-  const headerLine = `[dry-run] Oracle (${version}) would call ${runOptions.model} with ~${estimatedInputTokens.toLocaleString()} tokens and ${files.length} files.`;
-  log(chalk.cyan(headerLine));
-  if (files.length === 0) {
-    log(chalk.dim("[dry-run] No files matched the provided --file patterns."));
-    return;
-  }
+  // Omit credentials so preview never fetches a provider catalog.
+  const modelConfig = await resolveModelConfig(runOptions.model, {
+    modelOverrides: runOptions.modelOverrides,
+  });
+  const request = buildRunRequest(runOptions, modelConfig, combinedPrompt);
+  const tokenEstimate = estimateRequestTokens(request, modelConfig);
   const inputBudget = runOptions.maxInput ?? modelConfig.inputLimit;
   const stats = getFileTokenStats(files, {
     cwd,
-    tokenizer,
+    tokenizer: modelConfig.tokenizer,
     tokenizerOptions: TOKENIZER_OPTIONS,
     inputTokenBudget: inputBudget,
   });
+  if (previewMode === "json") {
+    writeJson(
+      JSON.stringify(
+        {
+          engine: "api",
+          model: runOptions.model,
+          models: runOptions.models,
+          systemPrompt: request.instructions,
+          prompt: combinedPrompt,
+          files: stats.stats.map(({ displayPath, tokens }) => ({ displayPath, tokens })),
+          tokenEstimate,
+          inputTokenBudget: inputBudget,
+        },
+        null,
+        2,
+      ),
+    );
+    return;
+  }
+  const headerLine = `[dry-run] Oracle (${version}) would call ${runOptions.model} with ~${tokenEstimate.toLocaleString()} tokens and ${files.length} files.`;
+  log(chalk.cyan(headerLine));
+  if (files.length === 0) {
+    log(chalk.dim("[dry-run] No files matched the provided --file patterns."));
+  }
   printFileTokenStats(stats, { inputTokenBudget: inputBudget, log });
+  if (previewMode === "full") {
+    log(chalk.bold("System Prompt"));
+    log(request.instructions);
+    log(chalk.bold("Assembled Prompt"));
+    log(combinedPrompt);
+  }
 }
 
 async function runBrowserDryRun(
-  { runOptions, cwd, version, log, browserConfig, previewMode }: DryRunOptions,
+  { runOptions, cwd, version, log, writeJson = log, browserConfig, previewMode }: DryRunOptions,
   deps: DryRunDeps,
 ): Promise<void> {
   const followUps = runOptions.browserFollowUps ?? [];
@@ -127,7 +149,7 @@ async function runBrowserDryRun(
       };
       log("");
       log(chalk.bold("Preview JSON"));
-      log(JSON.stringify(previewPayload, null, 2));
+      writeJson(JSON.stringify(previewPayload, null, 2));
     }
     if (previewMode === "full") {
       log("");

@@ -58,7 +58,8 @@ Run `oracle --help` for common options and `oracle --debug-help` for advanced op
 
 Notes:
 
-- `--dry-run` is mutually exclusive with `--render` / `--render-markdown`; choose the preview or rendered bundle path.
+- Use `--dry-run` separately from `--render` and `--copy`. All three honor the configured per-file size limit.
+- `--dry-run json` writes one object to stdout. API previews include `systemPrompt`, `prompt`, per-file token counts and the first model's request estimate. Browser previews include `composerText` and upload metadata. Use `--dry-run full` for a human-readable preview.
 - Missing root prompts exit nonzero after help so scripts fail closed.
 - Ctrl-C exits foreground API runs with code 130 and stops an attached local Pro browser worker. Unexpected foreground termination leaves the detached browser worker running so the session can still finish.
 - `--perf-trace=/tmp/oracle.json` is accepted in addition to `--perf-trace-path`; `ORACLE_PERF_TRACE=1` writes a local `.oracle-perf-…json` file.

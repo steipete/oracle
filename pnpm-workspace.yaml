@@ -1,5 +1,5 @@
 overrides:
-  devtools-protocol: 0.0.1777173
+  devtools-protocol: 0.0.1778591
   hono: 4.13.27
   "@hono/node-server": 2.1.13
   fast-uri: 4.2.4
