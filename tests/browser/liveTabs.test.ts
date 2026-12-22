@@ -39,6 +39,21 @@ function makeTab(overrides: Partial<ChatGptTabSummary> = {}): ChatGptTabSummary 
   };
 }
 
+function inspect(...elements: FakeElement[]) {
+  return new Function(
+    "document",
+    "Element",
+    "window",
+    "location",
+    `return ${buildTabInspectionExpressionForTest()}`,
+  )(
+    new FakeDocument(elements),
+    FakeElement,
+    { getComputedStyle: () => ({ display: "block", visibility: "visible", opacity: "1" }) },
+    { href: "https://chatgpt.com/c/test" },
+  );
+}
+
 describe("liveTabs helpers", () => {
   test("keeps speaker labels and controls out of the raw user fingerprint text", () => {
     const text = "if active:\n  run()";
@@ -55,25 +70,7 @@ describe("liveTabs helpers", () => {
       { "data-testid": "conversation-turn-0", "data-turn": "user" },
       [speaker, user, copy],
     );
-    const order = [turn, speaker, user, copy];
-    for (const node of order)
-      Object.assign(node, {
-        compareDocumentPosition: (other: FakeElement) =>
-          order.indexOf(other) > order.indexOf(node) ? 4 : 2,
-        contains: (other: FakeElement) => node === other || node.children.includes(other),
-      });
-    const observed = new Function(
-      "document",
-      "Element",
-      "window",
-      "location",
-      `return ${buildTabInspectionExpressionForTest()}`,
-    )(
-      new FakeDocument([turn]),
-      FakeElement,
-      { getComputedStyle: () => ({ display: "block", visibility: "visible", opacity: "1" }) },
-      { href: "https://chatgpt.com/c/test" },
-    );
+    const observed = inspect(turn);
     expect(observed.lastUserTextRaw).toBe(text);
     expect(observed.lastUserMessageId).toBe("current-message");
   });
@@ -87,18 +84,7 @@ describe("liveTabs helpers", () => {
       { "data-message-author-role": "user", "data-message-id": "saved" },
       [content, notice],
     );
-    const observed = new Function(
-      "document",
-      "Element",
-      "window",
-      "location",
-      `return ${buildTabInspectionExpressionForTest()}`,
-    )(
-      new FakeDocument([user]),
-      FakeElement,
-      { getComputedStyle: () => ({ display: "block", visibility: "visible", opacity: "1" }) },
-      { href: "https://chatgpt.com/c/saved" },
-    );
+    const observed = inspect(user);
     expect(observed.lastUserContentText).toBe(text);
     expect(observed.lastUserTextRaw).toContain(text);
     expect(observed.lastUserTextRaw).not.toBe(text);
@@ -108,27 +94,26 @@ describe("liveTabs helpers", () => {
     const hidden = new FakeElement("button", { "data-testid": "stop-button" });
     hidden.getBoundingClientRect = () => ({ width: 0, height: 0, x: 0, y: 0 });
     const visible = new FakeElement("button", { "data-testid": "composer-stop-button" });
-    const document = new FakeDocument([hidden, visible]);
-    const observed = new Function(
-      "document",
-      "Element",
-      "window",
-      "location",
-      `return ${buildTabInspectionExpressionForTest()}`,
-    )(
-      document,
-      FakeElement,
-      { getComputedStyle: () => ({ display: "block", visibility: "visible", opacity: "1" }) },
-      { href: "https://chatgpt.com/c/test" },
-    );
+    const observed = inspect(hidden, visible);
     expect(observed.stopExists).toBe(true);
     expect(classifyTabState(observed)).toBe("running");
   });
   test("excludes fallback answer nodes contained by the latest user turn", () => {
-    const expression = buildTabInspectionExpressionForTest();
-    expect(expression).toContain("!lastUserTurn.contains?.(node)");
-    expect(expression).toContain("!node.contains?.(lastUserTurn)");
-    expect(expression).toContain("assistantCandidates.reduce");
+    const quote = new FakeElement("div", { class: "markdown" }, [], "Quoted text");
+    const user = new FakeElement(
+      "article",
+      { "data-testid": "conversation-turn-1", "data-turn": "user" },
+      [quote],
+    );
+    const prior = new FakeElement("article", { "data-testid": "conversation-turn-0" }, [
+      new FakeElement("div", { class: "markdown" }, [], "Prior answer"),
+    ]);
+    const observed = inspect(prior, user);
+    expect(observed.lastAssistantText).toBe("Prior answer");
+    expect(observed.assistantCount).toBe(1);
+    expect(observed.assistantFollowsLatestUser).toBe(false);
+    expect(observed.lastAssistantTurnIndex).toBe(0);
+    expect(observed.lastUserTurnIndex).toBe(1);
   });
 
   test("classifies running/completed/detached states", () => {
@@ -222,23 +207,15 @@ describe("liveTabs helpers", () => {
         },
       },
     } as SessionMetadata;
-    expect(
-      sessionMatchesTab(meta, {
-        host: "127.0.0.1",
-        port: 9222,
-        targetId: "target-1",
-        url: "https://chatgpt.com/c/abc",
-        conversationId: "abc",
-      }),
-    ).toBe(true);
-    expect(
-      sessionMatchesTab(meta, {
-        host: "127.0.0.1",
-        port: 9222,
-        targetId: "target-2",
-        url: "https://chatgpt.com/c/def",
-        conversationId: "def",
-      }),
-    ).toBe(false);
+    const host = "127.0.0.1";
+    for (const port of [9222, 9345, undefined]) {
+      expect(sessionMatchesTab(meta, { host, port, targetId: "target-1" })).toBe(true);
+      expect(sessionMatchesTab(meta, { host, port, url: "https://chatgpt.com/c/abc" })).toBe(true);
+      expect(sessionMatchesTab(meta, { host, port, conversationId: "abc" })).toBe(true);
+      expect(
+        sessionMatchesTab(meta, { host, port, targetId: "target-2", conversationId: "def" }),
+      ).toBe(false);
+      expect(sessionMatchesTab(meta, { host: "other", port, conversationId: "abc" })).toBe(false);
+    }
   });
 });

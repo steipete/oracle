@@ -1,7 +1,5 @@
 import path from "node:path";
 
-export type FenceLanguage = string | null | undefined;
-
 export interface FormatFileSectionOptions {
   lineNumbers?: boolean;
 }

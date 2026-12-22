@@ -1,3 +1,5 @@
+import { runInNewContext } from "node:vm";
+import { FakeDocument, FakeElement as ElementFixture } from "./domFixture.js";
 import { describe, expect, test } from "vitest";
 import {
   buildAssistantExtractorForTest,
@@ -145,21 +147,34 @@ describe("browser automation expressions", () => {
     expect(expression).toContain("return null;");
   });
 
-  test("markdown fallback filters user turns and respects assistant indicators", () => {
-    const expression = buildMarkdownFallbackExtractorForTest("2");
-    expect(expression).not.toContain("const MIN_TURN_INDEX = (MIN_TURN_INDEX");
-    expect(expression).toContain("const __minTurn");
-    expect(expression).toContain("role !== 'user'");
-    expect(expression).toContain("copy-turn-action-button");
-    expect(expression).toContain(CONVERSATION_TURN_SELECTOR);
-    expect(expression).toContain("turn.contains?.(node)");
-  });
-
-  test("markdown fallback does not self-reference MIN_TURN_INDEX literal", () => {
-    const expression = buildMarkdownFallbackExtractorForTest("MIN_TURN_INDEX");
-    expect(expression).toContain("MIN_TURN_INDEX");
-    expect(expression).not.toContain("const MIN_TURN_INDEX = (MIN_TURN_INDEX");
-    expect(expression).toContain("const __minTurn");
+  test("markdown fallback respects user ownership, minimum turn and completion controls", () => {
+    const turn = (index: number, role: string, text: string) =>
+      new ElementFixture(
+        "article",
+        { "data-testid": `conversation-turn-${index}`, "data-turn": role },
+        [
+          new ElementFixture("div", { class: "markdown" }, [], text),
+          new ElementFixture("button", { "data-testid": "copy-turn-action-button" }),
+        ],
+      );
+    const main = new ElementFixture("main", {}, [
+      turn(0, "assistant", "Old answer"),
+      turn(1, "user", "Review the files"),
+    ]);
+    const document = new FakeDocument([main]);
+    const extract = (min: number) =>
+      runInNewContext(`${buildMarkdownFallbackExtractorForTest("MIN_TURN_INDEX")}()`, {
+        document,
+        MIN_TURN_INDEX: min,
+      });
+    expect(extract(1)).toBeNull();
+    main.append(turn(2, "assistant", "Current answer"));
+    expect(extract(2)).toMatchObject({
+      text: "Current answer",
+      turnIndex: 2,
+      completionVisible: true,
+    });
+    expect(extract(3)).toBeNull();
   });
 
   test("copy expression scopes to assistant turn buttons", () => {
@@ -170,12 +185,51 @@ describe("browser automation expressions", () => {
     expect(expression).toContain("copy-turn-action-button");
   });
 
-  test("user-turn attachment expression requires non-empty prompt text for prefix fallback", () => {
-    const expression = buildUserTurnAttachmentExpressionForTest({
-      expectedPromptPrefix: "expected prompt text",
-    });
-    expect(expression).toContain("const textPrefix = text.slice");
-    expect(expression).toContain("text.length > 0");
-    expect(expression).toContain("textPrefix.length > 0");
-  });
+  test.each([
+    [
+      "Follow up on `previous-session` before editing",
+      "Follow up on previous-session before editing",
+      true,
+    ],
+    [
+      "### Title\nCheck **bold** and [reference](https://example.org).",
+      "Title\nCheck bold and reference.",
+      true,
+    ],
+    ["Check **one**", "Check **one**", true],
+    [`Read \`${"x".repeat(90)}\` today`, `Read ${"x".repeat(90)} today`, true],
+    ["Review _this_ and *that*", "Review this and that", true],
+    [
+      "Review ![diagram](https://example.org/a.png) against the spec.",
+      "Review against the spec.",
+      true,
+    ],
+    ["```ts\nconst value = 1;\n```\nReview it", "const value = 1;\nReview it", true],
+    ["Review **this example**\n```md\n# Heading\n```", "Review this example\n# Heading", true],
+    ["Keep `**literal**` beside **bold**", "Keep **literal** beside bold", true],
+    ["| Key | Value |\n| --- | --- |\n| **Version** | 2 |", "Key\tValue\nVersion\t2", true],
+    ["- [ ] Review\n- [x] Build", "Review\nBuild", true],
+    ["Compare **R&amp;D** to `&amp;`", "Compare R&D to &amp;", true],
+    ["Compare A&#39;s &#x26; B with `&#39;`", "Compare A's & B with &#39;", true],
+    [
+      `Review [the guide][guide]\n\n${"x".repeat(2200)}\n\n[guide]: https://example.org`,
+      `Review the guide\n${"x".repeat(2200)}`,
+      true,
+    ],
+    ["Check **one**", "Check two", false],
+    ["Compare file_name to a*b", "Compare filename to ab", false],
+    ["expected prompt text", "", false],
+  ])(
+    "matches attachment prompts against the rendered user turn (case %#)",
+    (prompt, rendered, match) => {
+      const expression = buildUserTurnAttachmentExpressionForTest({ expectedPromptPrefix: prompt });
+      const turn = {
+        innerText: rendered,
+        getAttribute: () => "user",
+        querySelectorAll: () => [],
+      };
+      const result = runInNewContext(expression, { document: { querySelectorAll: () => [turn] } });
+      expect(result.promptMatches).toBe(match);
+    },
+  );
 });

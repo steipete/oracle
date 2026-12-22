@@ -1,11 +1,11 @@
-import type { SessionStore, SessionMetadata } from "../sessionStore.js";
+import type { SessionStore } from "../sessionStore.js";
 import chalk from "chalk";
 
 interface DuplicatePromptGuardOptions {
   prompt: string | undefined | null;
   browserFollowUps?: string[];
   force?: boolean;
-  sessionStore: SessionStore;
+  sessionStore: Pick<SessionStore, "listSessions">;
   log?: (message: string) => void;
 }
 
@@ -29,9 +29,9 @@ export async function shouldBlockDuplicatePrompt({
   if (!normalized) return false;
   const signature = normalizeRunSignature(normalized, browserFollowUps);
 
-  const running = (await sessionStore.listSessions()).filter((entry) => entry.status === "running");
-  const duplicate = running.find(
-    (entry: SessionMetadata) =>
+  const duplicate = (await sessionStore.listSessions()).find(
+    (entry) =>
+      entry.status === "running" &&
       normalizeRunSignature(
         entry.options?.prompt?.trim?.() ?? "",
         entry.options?.browserFollowUps,

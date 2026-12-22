@@ -5,7 +5,7 @@ Oracle supports Claude through the Messages API. Set `ANTHROPIC_API_KEY` and use
 ```bash
 oracle --engine api --model claude --prompt "Review this design" --file docs/design.md
 oracle --engine api --model claude-sonnet-5-5 --reasoning-effort high --file "src/**/*.ts" --prompt "Find concurrency bugs"
-oracle --models gpt-6.2-astra,claude-opus-5-5 --prompt "Review this migration" --file migrations/0042.sql
+oracle --models gpt-6.3-astra,claude-opus-5-5 --prompt "Review this migration" --file migrations/0042.sql
 ```
 
 Claude 5 supports 1M input and 128K output tokens. Oracle caps Haiku's input at 100K to stay in its lowest price tier. See the [current catalog](models.md) for prices and provider sources. Token counts from `@anthropic-ai/tokenizer` remain estimates; API usage is authoritative.

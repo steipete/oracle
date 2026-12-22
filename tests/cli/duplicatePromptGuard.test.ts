@@ -1,23 +1,26 @@
 import { describe, expect, test, vi } from "vitest";
 import { shouldBlockDuplicatePrompt } from "../../src/cli/duplicatePromptGuard.js";
-import type { SessionStore, SessionMetadata } from "../../src/sessionStore.js";
+import type { SessionMetadata } from "../../src/sessionStore.js";
 
-const makeStore = (sessions: Partial<SessionMetadata>[]): SessionStore =>
-  ({
-    listSessions: vi.fn().mockResolvedValue(
-      sessions.map((s, idx) => ({
-        id: `sess-${idx + 1}`,
+function makeStore(sessions: Partial<SessionMetadata>[]) {
+  return {
+    listSessions: async (): Promise<SessionMetadata[]> =>
+      sessions.map((session, index) => ({
+        id: `sess-${index + 1}`,
         status: "running",
         createdAt: new Date().toISOString(),
         options: {},
-        ...s,
+        ...session,
       })),
-    ),
-  }) as unknown as SessionStore;
+  };
+}
 
 describe("shouldBlockDuplicatePrompt", () => {
   test("allows when no running session matches prompt", async () => {
-    const store = makeStore([{ options: { prompt: "other prompt" } }]);
+    const store = makeStore([
+      { options: { prompt: "other prompt" } },
+      { status: "completed", options: { prompt: "target prompt" } },
+    ]);
     const blocked = await shouldBlockDuplicatePrompt({
       prompt: "target prompt",
       force: false,

@@ -14,7 +14,12 @@ import { renderMarkdownAnsi } from "../markdownRenderer.js";
 import type { SessionMetadata, SessionMode, BrowserSessionConfig } from "../../sessionStore.js";
 import { sessionStore, pruneOldSessions } from "../../sessionStore.js";
 import { performSessionRun } from "../sessionRunner.js";
-import { MAX_RENDER_BYTES, trimBeforeFirstAnswer } from "../sessionDisplay.js";
+import {
+  MAX_RENDER_BYTES,
+  trimBeforeFirstAnswer,
+  readStoredPrompt,
+  formatSessionModelRun,
+} from "../sessionDisplay.js";
 import { formatSessionTableHeader, formatSessionTableRow } from "../sessionTable.js";
 import {
   buildBrowserConfig,
@@ -25,11 +30,7 @@ import { applyBrowserDefaultsFromConfig } from "../browserDefaults.js";
 import { resolveNotificationSettings } from "../notifier.js";
 import { loadUserConfig, type UserConfig } from "../../config.js";
 import { resolveConfiguredMaxFileSizeBytes } from "../fileSize.js";
-import { formatTokenCount } from "../../oracle/runUtils.js";
-import {
-  formatSessionBrowserModelWithRequestedKey,
-  resolveSessionBrowserModelDisplayName,
-} from "../../browser/modelDisplay.js";
+import { resolveSessionBrowserModelDisplayName } from "../../browser/modelDisplay.js";
 
 const isTty = (): boolean => Boolean(process.stdout.isTTY && chalk.level > 0);
 const dim = (text: string): string => (isTty() ? kleur.dim(text) : text);
@@ -199,7 +200,7 @@ function toSessionChoice(meta: SessionMetadata): SessionChoice {
 
 async function showSessionDetail(sessionId: string): Promise<void> {
   for (;;) {
-    const meta = await readSessionMetadataSafe(sessionId);
+    const meta = await sessionStore.readSession(sessionId);
     if (!meta) {
       console.log(chalk.red(`No session found with ID ${sessionId}`));
       return;
@@ -331,14 +332,7 @@ function printModelSummaries(meta: SessionMetadata): void {
   }
   console.log(chalk.bold("Models:"));
   for (const run of models) {
-    const usage = run.usage
-      ? ` tok=${formatTokenCount(run.usage.outputTokens ?? 0)}/${formatTokenCount(run.usage.totalTokens ?? 0)}`
-      : "";
-    const modelLabel =
-      (meta.mode ?? meta.options?.mode) === "browser"
-        ? formatSessionBrowserModelWithRequestedKey(meta, run.model)
-        : run.model;
-    console.log(` - ${chalk.cyan(modelLabel)} — ${run.status}${usage}`);
+    console.log(` - ${formatSessionModelRun(meta, run)}`);
   }
   console.log("");
 }
@@ -584,9 +578,6 @@ async function askOracleFlow(version: string, userConfig: UserConfig): Promise<v
   }
 }
 
-const readSessionMetadataSafe = (sessionId: string): Promise<SessionMetadata | null> =>
-  sessionStore.readSession(sessionId);
-
 async function resolvePromptInput(rawInput: string): Promise<string> {
   const trimmed = rawInput.trim();
   if (!trimmed) {
@@ -605,18 +596,5 @@ async function resolvePromptInput(rawInput: string): Promise<string> {
   return trimmed;
 }
 
-async function readStoredPrompt(sessionId: string): Promise<string | null> {
-  const request = await sessionStore.readRequest(sessionId);
-  if (request?.prompt && request.prompt.trim().length > 0) {
-    return request.prompt;
-  }
-  const meta = await sessionStore.readSession(sessionId);
-  if (meta?.options?.prompt && meta.options.prompt.trim().length > 0) {
-    return meta.options.prompt;
-  }
-  return null;
-}
-
-// Exported for testing
 export { askOracleFlow, showSessionDetail };
 export { resolveSessionCost as resolveCost } from "../sessionTable.js";

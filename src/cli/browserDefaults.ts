@@ -10,7 +10,7 @@ import type {
 } from "../browser/types.js";
 import { isGpt6ProAlias } from "./browserConfig.js";
 
-export interface BrowserDefaultsOptions {
+export interface BrowserDefaultsOptions<NumericInput extends string | number = string | number> {
   model?: string;
   remoteChrome?: string;
   copyProfile?: string;
@@ -20,19 +20,19 @@ export interface BrowserDefaultsOptions {
   browserChromePath?: string;
   browserCookiePath?: string;
   browserAttachRunning?: boolean;
-  browserTimeout?: string | number;
-  browserInputTimeout?: string | number;
-  browserApprovalWait?: string | number;
-  browserAttachmentTimeout?: string | number;
-  browserRecheckDelay?: string | number;
-  browserRecheckTimeout?: string | number;
-  browserReuseWait?: string | number;
-  browserProfileLockTimeout?: string | number;
-  browserMaxConcurrentTabs?: string | number;
-  browserAutoReattachDelay?: string | number;
-  browserAutoReattachInterval?: string | number;
-  browserAutoReattachTimeout?: string | number;
-  browserCookieWait?: string | number;
+  browserTimeout?: NumericInput;
+  browserInputTimeout?: NumericInput;
+  browserApprovalWait?: NumericInput;
+  browserAttachmentTimeout?: NumericInput;
+  browserRecheckDelay?: NumericInput;
+  browserRecheckTimeout?: NumericInput;
+  browserReuseWait?: NumericInput;
+  browserProfileLockTimeout?: NumericInput;
+  browserMaxConcurrentTabs?: NumericInput;
+  browserAutoReattachDelay?: NumericInput;
+  browserAutoReattachInterval?: NumericInput;
+  browserAutoReattachTimeout?: NumericInput;
+  browserCookieWait?: NumericInput;
   browserCookieSync?: boolean;
   browserPort?: number;
   browserHeadless?: boolean;
@@ -103,79 +103,40 @@ export function applyBrowserDefaultsFromConfig(
   ) {
     options.browserCookiePath = browser.chromeCookiePath ?? undefined;
   }
-  if (isUnset("browserAttachRunning") && browser.attachRunning !== undefined) {
-    options.browserAttachRunning = browser.attachRunning;
+  const apply = <K extends keyof BrowserDefaultsOptions>(
+    key: K,
+    value: BrowserDefaultsOptions[K],
+  ) => {
+    if (isUnset(key) && value !== undefined) options[key] = value;
+  };
+  const numeric = (value?: number) => (typeof value === "number" ? String(value) : undefined);
+
+  apply("browserAttachRunning", browser.attachRunning);
+  if (options.browserUrl === undefined) apply("browserUrl", browser.url);
+  apply("browserTimeout", numeric(browser.timeoutMs));
+  if (!attachRunningRequested && typeof browser.debugPort === "number") {
+    apply("browserPort", browser.debugPort);
   }
-  if (isUnset("browserUrl") && options.browserUrl === undefined && browser.url !== undefined) {
-    options.browserUrl = browser.url;
+  apply("browserInputTimeout", numeric(browser.inputTimeoutMs));
+  apply("browserApprovalWait", numeric(browser.approvalWaitMs));
+  apply("browserAttachmentTimeout", numeric(browser.attachmentTimeoutMs));
+  apply("browserRecheckDelay", numeric(browser.assistantRecheckDelayMs));
+  apply("browserRecheckTimeout", numeric(browser.assistantRecheckTimeoutMs));
+  apply("browserReuseWait", numeric(browser.reuseChromeWaitMs));
+  apply("browserProfileLockTimeout", numeric(browser.profileLockTimeoutMs));
+  apply("browserMaxConcurrentTabs", numeric(browser.maxConcurrentTabs));
+  apply("browserAutoReattachDelay", numeric(browser.autoReattachDelayMs));
+  apply("browserAutoReattachInterval", numeric(browser.autoReattachIntervalMs));
+  apply("browserAutoReattachTimeout", numeric(browser.autoReattachTimeoutMs));
+  apply("browserCookieWait", numeric(browser.cookieSyncWaitMs));
+  if (!attachRunningRequested) {
+    apply("browserCookieSync", browser.cookieSync);
+    apply("browserHeadless", browser.headless);
+    apply("browserHideWindow", browser.hideWindow);
   }
-  if (isUnset("browserTimeout") && typeof browser.timeoutMs === "number") {
-    options.browserTimeout = String(browser.timeoutMs);
-  }
-  if (!attachRunningRequested && isUnset("browserPort") && typeof browser.debugPort === "number") {
-    options.browserPort = browser.debugPort;
-  }
-  if (isUnset("browserInputTimeout") && typeof browser.inputTimeoutMs === "number") {
-    options.browserInputTimeout = String(browser.inputTimeoutMs);
-  }
-  if (isUnset("browserApprovalWait") && typeof browser.approvalWaitMs === "number") {
-    options.browserApprovalWait = String(browser.approvalWaitMs);
-  }
-  if (isUnset("browserAttachmentTimeout") && typeof browser.attachmentTimeoutMs === "number") {
-    options.browserAttachmentTimeout = String(browser.attachmentTimeoutMs);
-  }
-  if (isUnset("browserRecheckDelay") && typeof browser.assistantRecheckDelayMs === "number") {
-    options.browserRecheckDelay = String(browser.assistantRecheckDelayMs);
-  }
-  if (isUnset("browserRecheckTimeout") && typeof browser.assistantRecheckTimeoutMs === "number") {
-    options.browserRecheckTimeout = String(browser.assistantRecheckTimeoutMs);
-  }
-  if (isUnset("browserReuseWait") && typeof browser.reuseChromeWaitMs === "number") {
-    options.browserReuseWait = String(browser.reuseChromeWaitMs);
-  }
-  if (isUnset("browserProfileLockTimeout") && typeof browser.profileLockTimeoutMs === "number") {
-    options.browserProfileLockTimeout = String(browser.profileLockTimeoutMs);
-  }
-  if (isUnset("browserMaxConcurrentTabs") && typeof browser.maxConcurrentTabs === "number") {
-    options.browserMaxConcurrentTabs = String(browser.maxConcurrentTabs);
-  }
-  if (isUnset("browserAutoReattachDelay") && typeof browser.autoReattachDelayMs === "number") {
-    options.browserAutoReattachDelay = String(browser.autoReattachDelayMs);
-  }
-  if (
-    isUnset("browserAutoReattachInterval") &&
-    typeof browser.autoReattachIntervalMs === "number"
-  ) {
-    options.browserAutoReattachInterval = String(browser.autoReattachIntervalMs);
-  }
-  if (isUnset("browserAutoReattachTimeout") && typeof browser.autoReattachTimeoutMs === "number") {
-    options.browserAutoReattachTimeout = String(browser.autoReattachTimeoutMs);
-  }
-  if (isUnset("browserCookieWait") && typeof browser.cookieSyncWaitMs === "number") {
-    options.browserCookieWait = String(browser.cookieSyncWaitMs);
-  }
-  if (!attachRunningRequested && isUnset("browserCookieSync") && browser.cookieSync !== undefined) {
-    options.browserCookieSync = browser.cookieSync;
-  }
-  if (!attachRunningRequested && isUnset("browserHeadless") && browser.headless !== undefined) {
-    options.browserHeadless = browser.headless;
-  }
-  if (!attachRunningRequested && isUnset("browserHideWindow") && browser.hideWindow !== undefined) {
-    options.browserHideWindow = browser.hideWindow;
-  }
-  if (isUnset("browserNoFocus") && browser.noFocus !== undefined) {
-    options.browserNoFocus = browser.noFocus;
-  }
-  if (
-    !attachRunningRequested &&
-    isUnset("browserKeepBrowser") &&
-    browser.keepBrowser !== undefined
-  ) {
-    options.browserKeepBrowser = browser.keepBrowser;
-  }
-  if (isUnset("browserModelStrategy") && browser.modelStrategy !== undefined) {
-    options.browserModelStrategy = browser.modelStrategy;
-  }
+  apply("browserNoFocus", browser.noFocus);
+  if (!attachRunningRequested) apply("browserKeepBrowser", browser.keepBrowser);
+  apply("browserModelStrategy", browser.modelStrategy);
   if (
     !currentModelRequestedByCli &&
     !gpt6ProRequestedByCli &&
@@ -184,37 +145,14 @@ export function applyBrowserDefaultsFromConfig(
   ) {
     options.browserThinkingTime = normalizeThinkingTimeLevel(browser.thinkingTime) ?? undefined;
   }
-  if (
-    isUnset("browserCaptureProviderNative") &&
-    typeof browser.captureProviderNative === "boolean"
-  ) {
-    options.browserCaptureProviderNative = browser.captureProviderNative;
+  if (typeof browser.captureProviderNative === "boolean") {
+    apply("browserCaptureProviderNative", browser.captureProviderNative);
   }
-  if (isUnset("browserResearch") && browser.researchMode !== undefined) {
-    options.browserResearch = browser.researchMode;
-  }
-  if (isUnset("browserArchive") && browser.archiveConversations !== undefined) {
-    options.browserArchive = browser.archiveConversations;
-  }
-  if (
-    !attachRunningRequested &&
-    isUnset("browserManualLogin") &&
-    browser.manualLogin !== undefined
-  ) {
-    options.browserManualLogin = browser.manualLogin;
-  }
-  if (
-    !attachRunningRequested &&
-    isUnset("browserManualLoginProfileDir") &&
-    browser.manualLoginProfileDir !== undefined
-  ) {
-    options.browserManualLoginProfileDir = browser.manualLoginProfileDir;
-  }
-  if (
-    !attachRunningRequested &&
-    isUnset("browserManualLoginCookieSync") &&
-    browser.manualLoginCookieSync !== undefined
-  ) {
-    options.browserManualLoginCookieSync = browser.manualLoginCookieSync;
+  apply("browserResearch", browser.researchMode);
+  apply("browserArchive", browser.archiveConversations);
+  if (!attachRunningRequested) {
+    apply("browserManualLogin", browser.manualLogin);
+    apply("browserManualLoginProfileDir", browser.manualLoginProfileDir);
+    apply("browserManualLoginCookieSync", browser.manualLoginCookieSync);
   }
 }

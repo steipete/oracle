@@ -5,7 +5,11 @@ import {
   isOpenRouterBaseUrl,
   normalizeOpenRouterBaseUrl,
 } from "./modelResolver.js";
-import { resolveProviderRoutingState, validateProviderRouting } from "./providerRouting.js";
+import {
+  inferNativeProviderFromModelId,
+  validateProviderRouting,
+  type ProviderRoutingState,
+} from "./providerRouting.js";
 import type { ApiProviderMode, AzureOptions, ModelConfig, ModelName } from "./types.js";
 
 const DEFAULT_PROVIDER_HOSTS: Record<string, string> = {
@@ -48,10 +52,6 @@ export interface ResolvedProviderRoute extends ProviderRoutePlan {
   azureEndpoint?: string;
 }
 
-export function resolveProviderRoute(input: ProviderRoutePlanInput): ResolvedProviderRoute {
-  return buildResolvedProviderRoute(input);
-}
-
 export function buildProviderRoutePlan(input: ProviderRoutePlanInput): ProviderRoutePlan {
   const {
     apiKey: _apiKey,
@@ -60,30 +60,27 @@ export function buildProviderRoutePlan(input: ProviderRoutePlanInput): ProviderR
     openRouterFallback: _openRouterFallback,
     azureEndpoint: _azureEndpoint,
     ...plan
-  } = buildResolvedProviderRoute(input);
+  } = resolveProviderRoute(input);
   return plan;
 }
 
-function buildResolvedProviderRoute(input: ProviderRoutePlanInput): ResolvedProviderRoute {
+export function resolveProviderRoute(input: ProviderRoutePlanInput): ResolvedProviderRoute {
   const env = input.env ?? process.env;
   const providerMode = input.providerMode ?? "auto";
   const azureConfigured = Boolean(input.azure?.endpoint?.trim());
 
+  let state: ProviderRoutingState | undefined;
   try {
-    validateProviderRouting({
-      model: input.model,
-      providerMode,
-      azure: input.azure,
+    state = validateProviderRouting(input, {
+      // Keep the selected endpoint in diagnostics when only the deployment is missing.
+      onAzureDeploymentMissing: (route) => {
+        state = route;
+      },
     });
   } catch (error) {
-    const state = tryResolveProviderRoutingState({
-      model: input.model,
-      providerMode,
-      azure: input.azure,
-    });
     const provider =
       state?.provider ??
-      (providerMode === "openai" ? "openai" : inferProviderFromModel(input.model));
+      (providerMode === "openai" ? "openai" : inferNativeProviderFromModelId(input.model));
     const isAzureOpenAI = state?.isAzureOpenAI ?? providerMode === "azure";
     const key = getKeyForRoute({
       model: input.model,
@@ -119,13 +116,7 @@ function buildResolvedProviderRoute(input: ProviderRoutePlanInput): ResolvedProv
     };
   }
 
-  const state = resolveProviderRoutingState({
-    model: input.model,
-    providerMode,
-    azure: input.azure,
-  });
-  const provider = state.provider;
-  const isAzureOpenAI = state.isAzureOpenAI;
+  const { provider, isAzureOpenAI } = state;
   // Azure owns the endpoint, including metadata lookups before request dispatch.
   let baseUrl = isAzureOpenAI ? undefined : input.baseUrl?.trim();
   const providerQualifiedOpenRouterCandidate =
@@ -152,34 +143,22 @@ function buildResolvedProviderRoute(input: ProviderRoutePlanInput): ResolvedProv
     }
   }
 
-  const nativeKey = getNativeKey({
+  const keyOptions = {
     model: input.model,
     provider,
     providerMode,
     isAzureOpenAI,
     apiKey: input.apiKey,
     env,
-  });
-  const providerQualifiedOpenRouterRoute = providerQualifiedOpenRouterCandidate && !baseUrl;
-  const providerKeyMissing =
-    !isAzureOpenAI &&
-    (providerQualifiedOpenRouterRoute
-      ? true
-      : providerMode === "openai"
-        ? !nativeKey.present
-        : (provider === "openai" && !nativeKey.present) ||
-          (provider === "anthropic" && !nativeKey.present) ||
-          (provider === "google" && !nativeKey.present) ||
-          (provider === "xai" && !nativeKey.present) ||
-          provider === "other");
-  const openRouterKey = readKey(["OPENROUTER_API_KEY"], env);
+  };
+  const nativeKey = getKeyForRoute(keyOptions);
   const openRouterFallback =
     !baseUrl &&
-    (providerQualifiedOpenRouterRoute ||
-      (providerMode !== "openai" &&
-        providerKeyMissing &&
-        (provider === "other" || openRouterKey.present)));
-
+    !isAzureOpenAI &&
+    providerMode !== "openai" &&
+    (providerQualifiedOpenRouterCandidate ||
+      provider === "other" ||
+      (!nativeKey.present && readKey(["OPENROUTER_API_KEY"], env).present));
   if (openRouterFallback) {
     baseUrl = defaultOpenRouterBaseUrl();
   }
@@ -187,16 +166,7 @@ function buildResolvedProviderRoute(input: ProviderRoutePlanInput): ResolvedProv
     baseUrl = normalizeOpenRouterBaseUrl(baseUrl);
   }
 
-  const key = getKeyForRoute({
-    model: input.model,
-    provider,
-    providerMode,
-    isAzureOpenAI,
-    baseUrl,
-    openRouterFallback,
-    apiKey: input.apiKey,
-    env,
-  });
+  const key = getKeyForRoute({ ...keyOptions, baseUrl, openRouterFallback });
   const routeProvider = routeProviderLabel({
     provider,
     baseUrl,
@@ -229,33 +199,6 @@ function buildResolvedProviderRoute(input: ProviderRoutePlanInput): ResolvedProv
   };
 }
 
-function getNativeKey({
-  model,
-  provider,
-  providerMode,
-  isAzureOpenAI,
-  apiKey,
-  env,
-}: {
-  model: ModelName;
-  provider: NonNullable<ModelConfig["provider"]>;
-  providerMode: ApiProviderMode;
-  isAzureOpenAI: boolean;
-  apiKey?: string;
-  env: NodeJS.ProcessEnv;
-}) {
-  return getKeyForRoute({
-    model,
-    provider,
-    providerMode,
-    isAzureOpenAI,
-    baseUrl: undefined,
-    openRouterFallback: false,
-    apiKey,
-    env,
-  });
-}
-
 function getKeyForRoute({
   model,
   provider,
@@ -271,7 +214,7 @@ function getKeyForRoute({
   providerMode: ApiProviderMode;
   isAzureOpenAI: boolean;
   baseUrl?: string;
-  openRouterFallback: boolean;
+  openRouterFallback?: boolean;
   apiKey?: string;
   env: NodeJS.ProcessEnv;
 }): { source: string; preview: string; present: boolean; value?: string } {
@@ -289,10 +232,7 @@ function getKeyForRoute({
   if (providerMode === "openai") {
     return readKey(["OPENAI_API_KEY"], env);
   }
-  if (isOpenRouterBaseUrl(baseUrl) || openRouterFallback) {
-    return readKey(["OPENROUTER_API_KEY"], env);
-  }
-  if (model.includes("/")) {
+  if (isOpenRouterBaseUrl(baseUrl) || openRouterFallback || model.includes("/")) {
     return readKey(["OPENROUTER_API_KEY"], env);
   }
   if (model.startsWith("gpt")) {
@@ -353,30 +293,6 @@ function providerLabel(provider: NonNullable<ModelConfig["provider"]>): string {
   if (provider === "google") return "Google Gemini";
   if (provider === "xai") return "xAI";
   return "OpenAI";
-}
-
-function tryResolveProviderRoutingState(input: {
-  model: ModelName;
-  providerMode: ApiProviderMode;
-  azure?: AzureOptions;
-}): ReturnType<typeof resolveProviderRoutingState> | undefined {
-  try {
-    return resolveProviderRoutingState(input);
-  } catch {
-    return undefined;
-  }
-}
-
-function inferProviderFromModel(model: ModelName): NonNullable<ModelConfig["provider"]> {
-  const prefix = model.includes("/") ? model.split("/", 1)[0] : undefined;
-  if (prefix === "openai") return "openai";
-  if (prefix === "anthropic") return "anthropic";
-  if (prefix === "google") return "google";
-  if (prefix === "xai") return "xai";
-  if (model.startsWith("claude")) return "anthropic";
-  if (model.startsWith("gemini")) return "google";
-  if (model.startsWith("grok")) return "xai";
-  return "other";
 }
 
 function azureNote(

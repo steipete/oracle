@@ -16,7 +16,6 @@ import {
   buildActivateDeepResearchExpressionForTest,
   buildDeepResearchCompletionPollExpressionForTest,
   buildDeepResearchFrameStatusExpressionForTest,
-  buildDeepResearchStatusExpressionForTest,
   captureDeepResearchTargetKeys,
   filterIncompleteDeepResearchReadForTest,
   findDeepResearchFrameIdForTest,
@@ -25,7 +24,6 @@ import {
   pickPreferredDeepResearchReadForTest,
   waitForResearchPlanAutoConfirm,
   waitForDeepResearchCompletion,
-  checkDeepResearchStatus,
 } from "../../src/browser/actions/deepResearch.js";
 import { DEEP_RESEARCH_SANDBOX_HOST } from "../../src/browser/constants.js";
 import type { BrowserLogger } from "../../src/browser/types.js";
@@ -2371,10 +2369,7 @@ describe("waitForDeepResearchCompletion", () => {
   });
 });
 
-describe.each([
-  ["status", buildDeepResearchStatusExpressionForTest, "completed"],
-  ["completion poll", buildDeepResearchCompletionPollExpressionForTest, "finished"],
-] as const)("localized Deep Research %s controls", (_name, buildExpression, completionKey) => {
+describe("localized Deep Research completion controls", () => {
   function evaluateControl(control: FakeElement) {
     const document = new FakeDocument([
       new FakeElement("div", { "data-talvt-turn-state": "streaming" }, [
@@ -2389,10 +2384,9 @@ describe.each([
         ]),
       ]),
     ]);
-    return new vm.Script(buildExpression()).runInNewContext({ document }) as Record<
-      string,
-      boolean | number
-    >;
+    return new vm.Script(buildDeepResearchCompletionPollExpressionForTest()).runInNewContext({
+      document,
+    }) as Record<string, boolean | number>;
   }
 
   describe.each(["Copy", "コピーする", "复制"])("%s", (label) => {
@@ -2411,7 +2405,7 @@ describe.each([
       );
 
       expect(result.textLength).toBeGreaterThanOrEqual(40);
-      expect(result[completionKey]).toBe(false);
+      expect(result.finished).toBe(false);
     });
 
     it("recognizes a turn-level copy control without the legacy action-bar class", () => {
@@ -2419,64 +2413,14 @@ describe.each([
         new FakeElement("div", {}, [new FakeElement("button", { "aria-label": label })]),
       );
 
-      expect(result[completionKey]).toBe(true);
+      expect(result.finished).toBe(true);
     });
   });
 });
 
-describe("checkDeepResearchStatus", () => {
-  let mockRuntime: ReturnType<typeof createMockRuntime>;
-  let mockLogger: BrowserLogger;
-
-  beforeEach(() => {
-    mockRuntime = createMockRuntime();
-    mockLogger = createMockLogger();
-  });
-
-  it("reports completed when finished actions visible", async () => {
-    mockRuntime.evaluate.mockResolvedValueOnce({
-      result: {
-        value: {
-          completed: true,
-          inProgress: false,
-          hasIframe: false,
-          textLength: 5000,
-          placeholderOnly: false,
-        },
-      },
-    });
-    const status = await checkDeepResearchStatus(mockRuntime as never, mockLogger);
-    expect(status.completed).toBe(true);
-    expect(status.inProgress).toBe(false);
-    expect(status.textLength).toBe(5000);
-    expect(status.placeholderOnly).toBe(false);
-  });
-
-  it("reports in-progress when iframe present", async () => {
-    mockRuntime.evaluate.mockResolvedValueOnce({
-      result: {
-        value: { completed: false, inProgress: true, hasIframe: true, textLength: 0 },
-      },
-    });
-    const status = await checkDeepResearchStatus(mockRuntime as never, mockLogger);
-    expect(status.completed).toBe(false);
-    expect(status.inProgress).toBe(true);
-    expect(status.hasIframe).toBe(true);
-  });
-
-  it("handles undefined result gracefully", async () => {
-    mockRuntime.evaluate.mockResolvedValueOnce({
-      result: { value: undefined },
-    });
-    const status = await checkDeepResearchStatus(mockRuntime as never, mockLogger);
-    expect(status.completed).toBe(false);
-    expect(status.inProgress).toBe(false);
-    expect(status.textLength).toBe(0);
-    expect(status.placeholderOnly).toBe(false);
-  });
-
+describe("Deep Research completion", () => {
   it("does not report completed for a tool-only Deep Research placeholder", () => {
-    const expression = buildDeepResearchStatusExpressionForTest();
+    const expression = buildDeepResearchCompletionPollExpressionForTest();
     const assistantTurn = {
       textContent: "Called tool",
       querySelector: () => ({}),
@@ -2490,10 +2434,10 @@ describe("checkDeepResearchStatus", () => {
           return [];
         },
       },
-    }) as { completed?: boolean; placeholderOnly?: boolean; textLength?: number };
+    }) as { finished?: boolean; isToolStub?: boolean; textLength?: number };
 
-    expect(result.completed).toBe(false);
-    expect(result.placeholderOnly).toBe(true);
+    expect(result.finished).toBe(false);
+    expect(result.isToolStub).toBe(true);
     expect(result.textLength).toBe("Called tool".length);
   });
 
@@ -2682,7 +2626,7 @@ describe("checkDeepResearchStatus", () => {
   });
 
   it("scopes completion actions to the latest assistant turn", () => {
-    const expression = buildDeepResearchStatusExpressionForTest();
+    const expression = buildDeepResearchCompletionPollExpressionForTest();
     const priorFinishedTurn = {
       textContent: "Earlier complete answer with enough text to look finished.",
       querySelector: () => ({}),
@@ -2703,10 +2647,10 @@ describe("checkDeepResearchStatus", () => {
           return [];
         },
       },
-    }) as { completed?: boolean; placeholderOnly?: boolean; textLength?: number };
+    }) as { finished?: boolean; isToolStub?: boolean; textLength?: number };
 
-    expect(result.completed).toBe(false);
-    expect(result.placeholderOnly).toBe(false);
+    expect(result.finished).toBe(false);
+    expect(result.isToolStub).toBe(false);
     expect(result.textLength).toBe(currentResearchTurn.textContent.length);
   });
 });

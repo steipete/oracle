@@ -3,20 +3,15 @@ title: Coding Agents
 description: "Use Oracle from Claude Code, Codex, Cursor, and any other coding agent — as a CLI, as an MCP server, or as a one-shot skill."
 ---
 
-Oracle is built to be called _by_ coding agents as much as by humans. The flow is always the same: the agent gathers context, hands the bundle to a stronger Pro model, gets a second opinion back.
+## Project instructions
 
-## The 30-second wiring
-
-Drop this into the project's `AGENTS.md` or `CLAUDE.md`:
+Add the following guidance to the project's `AGENTS.md` or `CLAUDE.md`.
 
 ```
-- Oracle bundles a prompt plus the right files so a Pro model (GPT-5.5 Pro,
-  Gemini 3 Pro, Claude Opus) can answer with real repo context. Use when stuck,
-  debugging hard bugs, doing architecture review, or cross-validating a plan.
+- For a second opinion on a bug or design, use Oracle with a focused question
+  and the files needed to answer it. Check the bundle with --render first.
 - Run `npx -y @steipete/oracle --help` once per session before first use.
 ```
-
-That's enough for most agents to discover and use Oracle correctly. The patterns below cover the deeper integrations.
 
 For explicit API/browser/render selection and per-run model/effort provenance,
 use the optional `skills/oracle-advisor` companion skill instead. It reuses the

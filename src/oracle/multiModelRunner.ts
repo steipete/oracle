@@ -1,6 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import type { SessionMetadata } from "../sessionStore.js";
+import { sessionStore, type SessionMetadata, type SessionStore } from "../sessionStore.js";
 import type { RunOracleOptions, ModelName, UsageSummary } from "../oracle.js";
 import {
   runOracle,
@@ -11,8 +11,6 @@ import {
   extractTextOutput,
   classifyProviderFailure,
 } from "../oracle.js";
-import type { SessionStore } from "../sessionStore.js";
-import { sessionStore } from "../sessionStore.js";
 import { resolveOverriddenApiModel } from "./modelResolver.js";
 import { findOscProgressSequences, OSC_PROGRESS_PREFIX } from "osc-progress";
 
@@ -39,8 +37,10 @@ export interface MultiModelRunSummary {
   elapsedMs: number;
 }
 
+type ModelStore = Pick<SessionStore, "createLogWriter" | "updateModelRun" | "getPaths">;
+
 interface MultiModelRunDependencies {
-  store?: SessionStore;
+  store?: ModelStore;
   runOracleImpl?: typeof runOracle;
   now?: () => number;
 }
@@ -54,21 +54,14 @@ function forwardOscProgress(chunk: string, shouldForward: boolean): void {
   }
 }
 
-const defaultDeps: MultiModelRunDependencies = {
-  store: sessionStore,
-  runOracleImpl: runOracle,
-  now: () => Date.now(),
-};
-
 export async function runMultiModelApiSession(
-  params: MultiModelRunParams,
-  deps: MultiModelRunDependencies = defaultDeps,
+  { sessionMeta, runOptions, models, cwd, onModelDone }: MultiModelRunParams,
+  {
+    store = sessionStore,
+    runOracleImpl = runOracle,
+    now = Date.now,
+  }: MultiModelRunDependencies = {},
 ): Promise<MultiModelRunSummary> {
-  const { sessionMeta, runOptions, models, cwd } = params;
-  const { onModelDone } = params;
-  const store = deps.store ?? sessionStore;
-  const runOracleImpl = deps.runOracleImpl ?? runOracle;
-  const now = deps.now ?? (() => Date.now());
   const startMark = now();
 
   const executions = models.map((model) =>
@@ -82,18 +75,11 @@ export async function runMultiModelApiSession(
     }),
   );
   const settled = await Promise.allSettled(
-    executions.map((exec) =>
-      exec.promise.then(
-        async (value) => {
-          if (onModelDone) {
-            await onModelDone(value);
-          }
-          return value;
-        },
-        (error) => {
-          throw error;
-        },
-      ),
+    executions.map(({ promise }) =>
+      promise.then(async (value) => {
+        if (onModelDone) await onModelDone(value);
+        return value;
+      }),
     ),
   );
   const fulfilled: ModelExecutionResult[] = [];
@@ -126,7 +112,7 @@ function startModelExecution({
   runOptions: RunOracleOptions;
   model: ModelName;
   cwd: string;
-  store: SessionStore;
+  store: ModelStore;
   runOracleImpl: typeof runOracle;
 }): { model: ModelName; promise: Promise<ModelExecutionResult> } {
   const logWriter = store.createLogWriter(sessionMeta.id, model);
@@ -135,9 +121,6 @@ function startModelExecution({
     model,
     models: undefined,
     sessionId: `${sessionMeta.id}:${model}`,
-  };
-  const perModelLog = (message?: string): void => {
-    logWriter.logLine(message ?? "");
   };
   const mirrorOscProgress = process.stdout.isTTY === true;
   const perModelWrite = (chunk: string): boolean => {
@@ -155,8 +138,6 @@ function startModelExecution({
     const result = await runOracleImpl(
       {
         ...perModelOptions,
-        // Respect a user-config apiModel override for this known model; falls back
-        // to the canonical model id (unchanged behavior) when no override applies.
         effectiveModelId: resolveOverriddenApiModel(model, runOptions.modelOverrides) ?? model,
         // Drop per-model preamble; the aggregate runner prints the shared header and tips once.
         suppressHeader: true,
@@ -165,7 +146,7 @@ function startModelExecution({
       },
       {
         cwd,
-        log: perModelLog,
+        log: logWriter.logLine,
         write: perModelWrite,
       },
     );
@@ -238,19 +219,14 @@ function startModelExecution({
 async function describeLog(
   sessionId: string,
   logFilePath: string,
-  store: SessionStore,
+  store: ModelStore,
 ): Promise<{ path: string; bytes?: number }> {
   const { dir } = await store.getPaths(sessionId);
   const relative = path.relative(dir, logFilePath);
   try {
-    const stats = await fsStat(logFilePath);
+    const stats = await fs.stat(logFilePath);
     return { path: relative, bytes: stats.size };
   } catch {
     return { path: relative };
   }
-}
-
-async function fsStat(target: string): Promise<{ size: number }> {
-  const stats = await fs.stat(target);
-  return { size: stats.size };
 }

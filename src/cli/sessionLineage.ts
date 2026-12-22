@@ -21,17 +21,15 @@ function readResponseId(record: ResponseRecord | undefined | null): string | nul
   return candidate;
 }
 
-export function collectSessionResponseIds(meta: SessionMetadata): string[] {
+function collectSessionResponseIds(meta: SessionMetadata): string[] {
   const ids = new Set<string>();
-  const rootResponse = readResponseId(meta.response as ResponseRecord | undefined);
+  const rootResponse = readResponseId(meta.response);
   if (rootResponse) {
     ids.add(rootResponse);
   }
   const runs = Array.isArray(meta.models) ? meta.models : [];
   for (const run of runs) {
-    const runResponse = readResponseId(
-      (run as unknown as { response?: ResponseRecord | null }).response,
-    );
+    const runResponse = readResponseId(run.response);
     if (runResponse) {
       ids.add(runResponse);
     }

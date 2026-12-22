@@ -8,12 +8,9 @@ interface PromptCheckOptions {
   preflight?: boolean;
   renderMarkdown?: boolean;
   preview?: boolean | string;
-  dryRun?: boolean;
+  dryRun?: boolean | string;
 }
 
-/**
- * Determine whether the CLI should enforce a prompt requirement based on raw args and options.
- */
 export function shouldRequirePrompt(rawArgs: string[], options: PromptCheckOptions): boolean {
   if (rawArgs.length === 0) {
     return !options.prompt;

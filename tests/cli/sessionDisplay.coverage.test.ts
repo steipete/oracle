@@ -18,26 +18,28 @@ vi.mock("../../src/sessionStore.js", () => ({
 
 describe("sessionDisplay helpers", () => {
   beforeEach(() => {
-    Object.values(mockSessionStore).forEach((fn) => {
-      if ("mockReset" in fn) {
-        (fn as unknown as { mockReset: () => void }).mockReset();
-      }
-    });
+    for (const mock of Object.values(mockSessionStore)) mock.mockReset();
   });
 
-  it("prints cleanup tip and examples when no sessions are found", async () => {
-    mockSessionStore.listSessions.mockResolvedValue([]);
-    mockSessionStore.filterSessions.mockReturnValue({ entries: [], truncated: false, total: 0 });
-    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+  it.each([true, false])(
+    "prints the empty-session cleanup tip with showExamples=%s",
+    async (showExamples) => {
+      mockSessionStore.listSessions.mockResolvedValue([]);
+      mockSessionStore.filterSessions.mockReturnValue({ entries: [], truncated: false, total: 0 });
+      const log = vi.spyOn(console, "log").mockImplementation(() => {});
 
-    const { showStatus } = await import("../../src/cli/sessionDisplay.js");
-    await showStatus({ hours: 24, includeAll: false, limit: 10, showExamples: true });
+      const { showStatus } = await import("../../src/cli/sessionDisplay.js");
+      await showStatus({ hours: 24, includeAll: false, limit: 10, showExamples });
 
-    expect(log).toHaveBeenCalledWith(
-      expect.stringContaining('Tip: Run "oracle session --clear --hours 24" to prune cached runs'),
-    );
-    log.mockRestore();
-  }, 15_000);
+      expect(log).toHaveBeenCalledWith(
+        expect.stringContaining(
+          'Tip: Run "oracle session --clear --hours 24" to prune cached runs',
+        ),
+      );
+      log.mockRestore();
+    },
+    15_000,
+  );
 
   it("prints a status table with cost info and truncation notice", async () => {
     const entry = {

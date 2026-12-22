@@ -948,7 +948,6 @@ export function buildCloudflareInterstitialExpression(): string {
 }
 
 export const buildCloudflareInterstitialExpressionForTest = buildCloudflareInterstitialExpression;
-export const buildCloudflareVerdictExpressionForTest = buildCloudflareVerdictExpression;
 
 type CloudflareVerdict = { strong?: boolean; shell?: boolean; weak?: boolean };
 

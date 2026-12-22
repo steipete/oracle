@@ -2,7 +2,29 @@
 
 ## Unreleased
 
-- Browser: find the effort slider's Power row when ChatGPT nests it inside the `[data-model-picker-power-slider]` container, so effort selection on that layout verifies again instead of failing `selection unverified` (which made Pro runs refuse before submit).
+- Browser: verify thinking time when ChatGPT nests the Power row inside the slider, including when Pro is already selected. Thanks @postoso (#652).
+
+## 0.27.1 - 2026-12-21
+
+**Highlights:** Oracle now verifies attachments when ChatGPT renders your prompt as Markdown and once again accepts Gemini Deep Think in CLI and MCP browser runs.
+
+- Browser: verify attachments when ChatGPT renders Markdown in the sent prompt and distinguish a mismatched prompt from missing files. Thanks @Sogl (#660).
+- Browser: wait for a late Send button before using the Enter fallback for text-only prompts. Thanks @liby (#662).
+- Gemini: accept Deep Think in CLI and MCP browser runs while keeping it unavailable in API mode. Thanks @ha-quang-vu (#665).
+- MCP: resolve each panel member’s provider URL independently when no shared API endpoint is configured.
+- Dependencies: refresh the OpenAI and MCP clients, browser tools, and TypeScript while keeping Node 24 support and the two-day release cooldown.
+
+[npm](https://www.npmjs.com/package/@steipete/oracle/v/0.27.1) · [Registry tarball](https://registry.npmjs.org/@steipete/oracle/-/oracle-0.27.1.tgz) · [Integrity metadata](https://registry.npmjs.org/@steipete%2foracle/0.27.1) · [CI proof](https://github.com/steipete/oracle/actions/runs/50782319817)
+
+## 0.27.0 - 2026-12-12
+
+**Highlights:** Oracle now uses GPT-6.3 Astra by default for API runs and accounts for cache reads and writes in cost estimates. Browser runs still default to GPT-6 Pro.
+
+- OpenAI: default API runs and `latest` to GPT-6.3 Astra, account for cached input, and verify the exact ChatGPT Work model. GPT-6 Pro remains the browser default; use GPT-6.2 Astra for API Pro mode.
+
+- Dependencies: refresh compatible provider, cookie, token accounting, browser-test, and development packages plus setup-node, retaining Node 24, the Gemini API version, and the two-day release cooldown.
+
+[npm](https://www.npmjs.com/package/@steipete/oracle/v/0.27.0) · [Registry tarball](https://registry.npmjs.org/@steipete/oracle/-/oracle-0.27.0.tgz) · [Integrity metadata](https://registry.npmjs.org/@steipete%2foracle/0.27.0) · [CI proof](https://github.com/steipete/oracle/actions/runs/49031972889)
 
 ## 0.26.0 - 2026-12-09
 

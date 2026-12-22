@@ -3,6 +3,7 @@ import kleur from "kleur";
 import fs from "node:fs/promises";
 import type {
   SessionMetadata,
+  SessionModelRun,
   SessionTransportMetadata,
   SessionUserErrorMetadata,
 } from "../sessionStore.js";
@@ -10,7 +11,8 @@ import type { OracleResponseMetadata } from "../oracle.js";
 import { renderMarkdownAnsi } from "./markdownRenderer.js";
 import { formatFinishLine } from "../oracle/finishLine.js";
 import { sessionStore, wait } from "../sessionStore.js";
-import { formatTokenCount, formatTokenValue } from "../oracle/runUtils.js";
+import { isSessionProcessAlive } from "../sessionManager.js";
+import { formatTokenCount, formatTokenSummary } from "../oracle/runUtils.js";
 import type { BrowserLogger } from "../browser/types.js";
 import { resumeBrowserSession } from "../browser/reattach.js";
 import { retireRecoveredBrowserTarget } from "../browser/recoveryTarget.js";
@@ -42,23 +44,6 @@ import {
 const isTty = (): boolean => Boolean(process.stdout.isTTY);
 const dim = (text: string): string => (isTty() ? kleur.dim(text) : text);
 export const MAX_RENDER_BYTES = 200_000;
-
-function isProcessAlive(pid?: number): boolean {
-  if (!pid) return false;
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (error) {
-    const code = error instanceof Error ? (error as NodeJS.ErrnoException).code : undefined;
-    if (code === "ESRCH" || code === "EINVAL") {
-      return false;
-    }
-    if (code === "EPERM") {
-      return true;
-    }
-    return true;
-  }
-}
 
 function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
@@ -235,6 +220,12 @@ export interface AttachSessionOptions {
   propagateFailure?: boolean;
 }
 
+function isTerminal(status: SessionMetadata["status"]): boolean {
+  return (
+    status === "completed" || status === "partial" || status === "error" || status === "cancelled"
+  );
+}
+
 type LiveRenderState = {
   pending: string;
   inFence: boolean;
@@ -242,7 +233,6 @@ type LiveRenderState = {
   inTable: boolean;
   renderedBytes: number;
   fallback: boolean;
-  noticedFallback: boolean;
 };
 
 export async function attachSession(
@@ -263,22 +253,17 @@ export async function attachSession(
     }
   }
   const normalizedModelFilter = options?.model?.trim().toLowerCase();
-  if (normalizedModelFilter) {
-    const availableModels =
-      metadata.models?.map((model) => model.model.toLowerCase()) ??
-      (metadata.model ? [metadata.model.toLowerCase()] : []);
-    if (!availableModels.includes(normalizedModelFilter)) {
-      console.error(chalk.red(`Model "${options?.model}" not found in session ${sessionId}.`));
-      process.exitCode = 1;
-      return;
-    }
+  if (normalizedModelFilter && !matchesModel(metadata, normalizedModelFilter)) {
+    console.error(chalk.red(`Model "${options?.model}" not found in session ${sessionId}.`));
+    process.exitCode = 1;
+    return;
   }
   const initialStatus = metadata.status;
   const wantsRender = Boolean(options?.renderMarkdown);
   const isVerbose = Boolean(process.env.ORACLE_VERBOSE_RENDER);
   const runtime = metadata.browser?.runtime;
-  const controllerAlive = isProcessAlive(runtime?.controllerPid);
-  const workerAlive = isProcessAlive(metadata.lifecycle?.workerPid);
+  const controllerAlive = isSessionProcessAlive(runtime?.controllerPid);
+  const workerAlive = isSessionProcessAlive(metadata.lifecycle?.workerPid);
 
   const hasChromeDisconnect = metadata.response?.incompleteReason === "chrome-disconnected";
   const hasIncompleteCapture = metadata.response?.incompleteReason === "incomplete-capture";
@@ -320,7 +305,7 @@ export async function attachSession(
       completedDeepResearchPlaceholder ||
       (runtime?.controllerPid && !controllerAlive));
 
-  if (canReattach) {
+  if (canReattach && runtime) {
     const portInfo = runtime?.chromePort ? `port ${runtime.chromePort}` : "unknown port";
     const urlInfo = runtime?.tabUrl ? `url=${runtime.tabUrl}` : "url=unknown";
     console.log(
@@ -330,19 +315,18 @@ export async function attachSession(
     );
     try {
       const result = await resumeBrowserSession(
-        runtime as NonNullable<typeof runtime>,
+        runtime,
         metadata.browser?.config,
         Object.assign(
-          ((message?: string) => {
-            if (message) {
-              console.log(dim(message));
-            }
-          }) as unknown as BrowserLogger,
+          (message: string) => {
+            if (message) console.log(dim(message));
+          },
           { verbose: true },
         ),
         { promptPreview: metadata.promptPreview },
       );
       const outputTokens = estimateTokenCount(result.answerMarkdown);
+      const usage = { inputTokens: 0, outputTokens, reasoningTokens: 0, totalTokens: outputTokens };
       const artifacts = await saveReattachBrowserArtifacts(sessionId, metadata, result);
       await writeReattachAnswer(
         sessionId,
@@ -353,24 +337,14 @@ export async function attachSession(
       if (metadata.model) {
         await sessionStore.updateModelRun(metadata.id, metadata.model, {
           status: "completed",
-          usage: {
-            inputTokens: 0,
-            outputTokens,
-            reasoningTokens: 0,
-            totalTokens: outputTokens,
-          },
+          usage,
           completedAt: new Date().toISOString(),
         });
       }
       await sessionStore.updateSession(sessionId, {
         status: "completed",
         completedAt: new Date().toISOString(),
-        usage: {
-          inputTokens: 0,
-          outputTokens,
-          reasoningTokens: 0,
-          totalTokens: outputTokens,
-        },
+        usage,
         errorMessage: undefined,
         browser: {
           config: metadata.browser?.config,
@@ -393,24 +367,20 @@ export async function attachSession(
       const message = error instanceof Error ? error.message : String(error);
       console.log(chalk.red(`Reattach failed: ${message}`));
       if (completedDeepResearchPlaceholder) {
-        if (metadata.model) {
-          await sessionStore.updateModelRun(metadata.id, metadata.model, {
-            status: "error",
-            response: { status: "incomplete", incompleteReason: "incomplete-capture" },
-            error: {
-              category: "browser-automation",
-              message: `Deep Research capture incomplete: ${message}`,
-            },
-          });
-        }
-        await sessionStore.updateSession(sessionId, {
+        const failure = {
           status: "error",
-          errorMessage: `Deep Research capture incomplete: ${message}`,
           response: { status: "incomplete", incompleteReason: "incomplete-capture" },
           error: {
             category: "browser-automation",
             message: `Deep Research capture incomplete: ${message}`,
           },
+        } as const;
+        if (metadata.model) {
+          await sessionStore.updateModelRun(metadata.id, metadata.model, failure);
+        }
+        await sessionStore.updateSession(sessionId, {
+          ...failure,
+          errorMessage: failure.error.message,
         });
         metadata = (await sessionStore.readSession(sessionId)) ?? metadata;
       }
@@ -435,14 +405,7 @@ export async function attachSession(
     if (metadata.models && metadata.models.length > 0) {
       console.log("Models:");
       for (const run of metadata.models) {
-        const usage = run.usage
-          ? ` tok=${formatTokenCount(run.usage.outputTokens ?? 0)}/${formatTokenCount(run.usage.totalTokens ?? 0)}`
-          : "";
-        const modelLabel =
-          (metadata.mode ?? metadata.options?.mode) === "browser"
-            ? formatSessionBrowserModelWithRequestedKey(metadata, run.model)
-            : run.model;
-        console.log(`- ${chalk.cyan(modelLabel)} — ${run.status}${usage}`);
+        console.log(`- ${formatSessionModelRun(metadata, run)}`);
       }
     } else if (metadata.model) {
       const modelLabel =
@@ -487,11 +450,6 @@ export async function attachSession(
     }
   }
 
-  const shouldTrimIntro =
-    initialStatus === "completed" ||
-    initialStatus === "partial" ||
-    initialStatus === "error" ||
-    initialStatus === "cancelled";
   if (options?.renderPrompt !== false) {
     const prompt = await readStoredPrompt(sessionId);
     if (prompt) {
@@ -500,23 +458,18 @@ export async function attachSession(
       console.log(dim("---"));
     }
   }
-  if (shouldTrimIntro) {
+  if (isTerminal(initialStatus)) {
     const fullLog = await buildSessionLogForDisplay(sessionId, metadata, normalizedModelFilter);
     const trimmed = trimBeforeFirstAnswer(fullLog);
     const size = Buffer.byteLength(trimmed, "utf8");
     const canRender = wantsRender && isTty() && size <= MAX_RENDER_BYTES;
-    if (wantsRender && size > MAX_RENDER_BYTES) {
-      const msg = `Render skipped (log too large: ${size} bytes > ${MAX_RENDER_BYTES}). Showing raw text.`;
+    if (wantsRender && !canRender) {
+      const msg =
+        size > MAX_RENDER_BYTES
+          ? `Render skipped (log too large: ${size} bytes > ${MAX_RENDER_BYTES}). Showing raw text.`
+          : "Render requested but stdout is not a TTY; showing raw text.";
       console.log(dim(msg));
-      if (isVerbose) {
-        console.log(dim(`Verbose: renderMarkdown=true tty=${isTty()} size=${size}`));
-      }
-    } else if (wantsRender && !isTty()) {
-      const msg = "Render requested but stdout is not a TTY; showing raw text.";
-      console.log(dim(msg));
-      if (isVerbose) {
-        console.log(dim(`Verbose: renderMarkdown=true tty=${isTty()} size=${size}`));
-      }
+      if (isVerbose) console.log(dim(`Verbose: renderMarkdown=true tty=${isTty()} size=${size}`));
     }
     if (canRender) {
       if (isVerbose) {
@@ -551,67 +504,30 @@ export async function attachSession(
           inTable: false,
           renderedBytes: 0,
           fallback: false,
-          noticedFallback: false,
         }
       : null;
 
   let lastLength = 0;
   const renderLiveChunk = (chunk: string): void => {
-    if (!liveRenderState || chunk.length === 0) {
+    if (!liveRenderState || liveRenderState.fallback || !chunk) {
       process.stdout.write(chunk);
       return;
     }
-    if (liveRenderState.fallback) {
-      process.stdout.write(chunk);
-      return;
-    }
-
-    liveRenderState.pending += chunk;
-    const { chunks, remainder } = extractRenderableChunks(liveRenderState.pending, liveRenderState);
+    const { chunks, remainder } = extractRenderableChunks(
+      liveRenderState.pending + chunk,
+      liveRenderState,
+    );
     liveRenderState.pending = remainder;
-
     for (const candidate of chunks) {
-      const projected = liveRenderState.renderedBytes + Buffer.byteLength(candidate, "utf8");
-      if (projected > MAX_RENDER_BYTES) {
-        if (!liveRenderState.noticedFallback) {
-          console.log(
-            dim(`Render skipped (log too large: > ${MAX_RENDER_BYTES} bytes). Showing raw text.`),
-          );
-          liveRenderState.noticedFallback = true;
-        }
-        liveRenderState.fallback = true;
-        process.stdout.write(candidate + liveRenderState.pending);
-        liveRenderState.pending = "";
-        return;
-      }
-      process.stdout.write(renderMarkdownAnsi(candidate));
-      liveRenderState.renderedBytes += Buffer.byteLength(candidate, "utf8");
+      if (!renderWithinLimit(candidate, liveRenderState)) return;
     }
   };
-
   const flushRemainder = (): void => {
-    if (!liveRenderState || liveRenderState.fallback) {
-      return;
-    }
-    if (liveRenderState.pending.length === 0) {
-      return;
-    }
+    if (!liveRenderState?.pending || liveRenderState.fallback) return;
     const text = liveRenderState.pending;
     liveRenderState.pending = "";
-    const projected = liveRenderState.renderedBytes + Buffer.byteLength(text, "utf8");
-    if (projected > MAX_RENDER_BYTES) {
-      if (!liveRenderState.noticedFallback) {
-        console.log(
-          dim(`Render skipped (log too large: > ${MAX_RENDER_BYTES} bytes). Showing raw text.`),
-        );
-      }
-      process.stdout.write(text);
-      liveRenderState.fallback = true;
-      return;
-    }
-    process.stdout.write(renderMarkdownAnsi(text));
+    renderWithinLimit(text, liveRenderState);
   };
-
   const printNew = async () => {
     const text = await buildSessionLogForDisplay(sessionId, metadata, normalizedModelFilter);
     const nextChunk = text.slice(lastLength);
@@ -628,12 +544,7 @@ export async function attachSession(
     if (!latest) {
       break;
     }
-    if (
-      latest.status === "completed" ||
-      latest.status === "partial" ||
-      latest.status === "error" ||
-      latest.status === "cancelled"
-    ) {
+    if (isTerminal(latest.status)) {
       await printNew();
       flushRemainder();
       if (!options?.suppressMetadata) {
@@ -660,7 +571,7 @@ export async function attachSession(
       break;
     }
     const controllerPid = latest.lifecycle?.workerPid ?? latest.browser?.runtime?.controllerPid;
-    if (latest.lifecycle?.detached && controllerPid && !isProcessAlive(controllerPid)) {
+    if (latest.lifecycle?.detached && controllerPid && !isSessionProcessAlive(controllerPid)) {
       const settled = await sessionStore.readSession(sessionId);
       if (!settled) {
         break;
@@ -761,13 +672,7 @@ export function formatUserErrorMetadata(metadata?: SessionUserErrorMetadata): st
 
 export function formatBrowserEvidence(metadata: SessionMetadata): string[] | null {
   const browser = metadata.browser;
-  if (
-    !browser?.modelSelection &&
-    !browser?.thinkingSelection &&
-    (!browser?.warnings || browser.warnings.length === 0)
-  ) {
-    return null;
-  }
+  if (!browser) return null;
   const lines: string[] = [];
   const evidence = browser.modelSelection;
   if (evidence) {
@@ -854,9 +759,6 @@ function formatRelativeDuration(referenceIso: string): string | null {
   if (remainingHours > 0) {
     parts.push(`${remainingHours}h`);
   }
-  if (remainingMinutes > 0 && days === 0) {
-    parts.push(`${remainingMinutes}m`);
-  }
   return parts.join(" ");
 }
 
@@ -905,7 +807,6 @@ function buildStatusTreeRows(
   responseOwners: ReadonlyMap<string, string>,
 ): StatusTreeRow[] {
   const entryById = new Map(entries.map((entry) => [entry.id, entry]));
-  const orderIndex = new Map(entries.map((entry, index) => [entry.id, index]));
   const lineageById = new Map<string, ReturnType<typeof resolveSessionLineage>>();
   const childMap = new Map<string, SessionMetadata[]>();
 
@@ -918,10 +819,6 @@ function buildStatusTreeRows(
       siblings.push(entry);
       childMap.set(parentId, siblings);
     }
-  }
-
-  for (const siblings of childMap.values()) {
-    siblings.sort((a, b) => (orderIndex.get(a.id) ?? 0) - (orderIndex.get(b.id) ?? 0));
   }
 
   const rows: StatusTreeRow[] = [];
@@ -974,41 +871,29 @@ function buildStatusTreeRows(
 }
 
 async function buildSessionChainLine(metadata: SessionMetadata): Promise<string | null> {
-  const lineageWithoutLookup = resolveSessionLineage(metadata);
-  if (!lineageWithoutLookup) {
-    return `root -> ${metadata.id}`;
+  let lineage = resolveSessionLineage(metadata);
+  if (!lineage?.parentSessionId && lineage?.parentResponseId) {
+    const sessions = await sessionStore.listSessions().catch(() => []);
+    lineage = resolveSessionLineage(metadata, buildResponseOwnerIndex(sessions)) ?? lineage;
   }
-  if (lineageWithoutLookup.parentSessionId) {
-    return `${formatLineageParentLabel(lineageWithoutLookup)} -> ${metadata.id}`;
-  }
-  if (!lineageWithoutLookup.parentResponseId) {
-    return `root -> ${metadata.id}`;
-  }
-  const sessions = await sessionStore.listSessions().catch(() => []);
-  const responseOwners = buildResponseOwnerIndex(sessions);
-  const lineage = resolveSessionLineage(metadata, responseOwners) ?? lineageWithoutLookup;
-  if (lineage.parentSessionId) {
-    return `${formatLineageParentLabel(lineage)} -> ${metadata.id}`;
-  }
-  if (!lineage.parentResponseId) {
-    return `root -> ${metadata.id}`;
-  }
-  return `${abbreviateResponseId(lineage.parentResponseId)} -> ${metadata.id}`;
+  const parent =
+    formatLineageParentLabel(lineage) ??
+    (lineage?.parentResponseId ? abbreviateResponseId(lineage.parentResponseId) : "root");
+  return `${parent} -> ${metadata.id}`;
 }
 
 async function buildSessionLogForDisplay(
   sessionId: string,
   fallbackMeta: SessionMetadata,
-  modelFilter?: string,
+  normalizedFilter?: string,
 ): Promise<string> {
-  const normalizedFilter = modelFilter?.trim().toLowerCase();
   const freshMetadata = (await sessionStore.readSession(sessionId)) ?? fallbackMeta;
   const models = freshMetadata.models ?? fallbackMeta.models ?? [];
   if (models.length === 0) {
     if (normalizedFilter) {
       const modelLog = await sessionStore.readModelLog(
         sessionId,
-        freshMetadata.model ?? (modelFilter as string),
+        freshMetadata.model ?? normalizedFilter,
       );
       return modelLog || sessionStore.readLog(sessionId);
     }
@@ -1037,6 +922,21 @@ async function buildSessionLogForDisplay(
   return sections.join("\n\n");
 }
 
+function renderWithinLimit(text: string, state: LiveRenderState): boolean {
+  state.renderedBytes += Buffer.byteLength(text, "utf8");
+  if (state.renderedBytes > MAX_RENDER_BYTES) {
+    console.log(
+      dim(`Render skipped (log too large: > ${MAX_RENDER_BYTES} bytes). Showing raw text.`),
+    );
+    state.fallback = true;
+    process.stdout.write(text + state.pending);
+    state.pending = "";
+    return false;
+  }
+  process.stdout.write(renderMarkdownAnsi(text));
+  return true;
+}
+
 function extractRenderableChunks(
   text: string,
   state: LiveRenderState,
@@ -1048,7 +948,6 @@ function extractRenderableChunks(
     const segment = lines[i];
     if (segment === "\n") {
       buffer += segment;
-      // Detect code fences
       const prev = lines[i - 1] ?? "";
       const fenceMatch = prev.match(/^(\s*)(`{3,}|~{3,})(.*)$/);
       if (!state.inFence && fenceMatch) {
@@ -1061,7 +960,7 @@ function extractRenderableChunks(
 
       const trimmed = prev.trim();
       if (!state.inFence) {
-        if (!state.inTable && trimmed.startsWith("|") && trimmed.includes("|")) {
+        if (!state.inTable && trimmed.startsWith("|")) {
           state.inTable = true;
         }
         if (state.inTable && trimmed === "") {
@@ -1094,30 +993,6 @@ export function formatCompletionSummary(
       : (metadata.model ?? "n/a");
   const usage = metadata.usage;
   const cost = resolveSessionCost(metadata);
-  const tokensDisplay = [
-    usage.inputTokens ?? 0,
-    usage.outputTokens ?? 0,
-    usage.reasoningTokens ?? 0,
-    usage.totalTokens ?? 0,
-  ]
-    .map((value, index) =>
-      formatTokenValue(
-        value,
-        {
-          input_tokens: usage.inputTokens,
-          output_tokens: usage.outputTokens,
-          reasoning_tokens: usage.reasoningTokens,
-          total_tokens: usage.totalTokens,
-        },
-        index,
-      ),
-    )
-    .join("/");
-  const tokensPart = (() => {
-    const parts = tokensDisplay.split("/");
-    if (parts.length !== 4) return tokensDisplay;
-    return `↑${parts[0]} ↓${parts[1]} ↻${parts[2]} Δ${parts[3]}`;
-  })();
   const filesCount = metadata.options?.file?.length ?? 0;
   const filesPart = filesCount > 0 ? `files=${filesCount}` : null;
   const slugPart = options.includeSlug ? `slug=${metadata.id}` : null;
@@ -1125,13 +1000,24 @@ export function formatCompletionSummary(
     elapsedMs: metadata.elapsedMs,
     model: modeLabel,
     costUsd: cost ?? null,
-    tokensPart,
+    tokensPart: formatTokenSummary(usage),
     detailParts: [filesPart, slugPart],
   });
   return line2 ? `${line1} | ${line2}` : line1;
 }
 
-async function readStoredPrompt(sessionId: string): Promise<string | null> {
+export function formatSessionModelRun(meta: SessionMetadata, run: SessionModelRun): string {
+  const usage = run.usage
+    ? ` tok=${formatTokenCount(run.usage.outputTokens ?? 0)}/${formatTokenCount(run.usage.totalTokens ?? 0)}`
+    : "";
+  const model =
+    (meta.mode ?? meta.options?.mode) === "browser"
+      ? formatSessionBrowserModelWithRequestedKey(meta, run.model)
+      : run.model;
+  return `${chalk.cyan(model)} — ${run.status}${usage}`;
+}
+
+export async function readStoredPrompt(sessionId: string): Promise<string | null> {
   const request = await sessionStore.readRequest(sessionId);
   if (request?.prompt && request.prompt.trim().length > 0) {
     return request.prompt;

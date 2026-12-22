@@ -9,7 +9,6 @@ export class RunSlots {
   private active = 0;
   private readonly waiting: {
     resolve: (release: () => void) => void;
-    reject: (error: Error) => void;
     cleanup: () => void;
   }[] = [];
 
@@ -65,7 +64,6 @@ export class RunSlots {
       };
       const entry = {
         resolve,
-        reject,
         cleanup: () => signal?.removeEventListener("abort", onAbort),
       };
       this.waiting.push(entry);

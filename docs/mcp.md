@@ -1,12 +1,6 @@
 # MCP Server
 
-`oracle-mcp` is a minimal MCP stdio server that mirrors the Oracle CLI. It shares session storage with the CLI (`~/.oracle/sessions` or `ORACLE_HOME_DIR`) so you can mix and match: run with the CLI, inspect or re-run via MCP, or vice versa.
-
-The server uses MCP SDK v2 and serves both modern and legacy protocol clients over stdio. Existing tool inputs, defaults, structured outputs, and `oracle-session://` resources are preserved. The SDK owns protocol negotiation and transport shutdown; the server definition is shared between protocol generations. HTTP transport, authentication, subscriptions, and protocol task APIs remain separate from this migration.
-
-## Let Them Fight
-
-Claude Code can call `oracle-mcp` and ask a subscription-backed ChatGPT browser session for a second opinion. Use the `chatgpt-pro-heavy` preset when you want a compact MCP request that targets ChatGPT browser mode, the current Pro picker alias, and Pro Extended thinking time. The preset is intentionally boring at the API layer: it is a shortcut for existing browser-mode fields, not a new model id.
+`oracle-mcp` exposes Oracle over stdio to modern and legacy MCP clients. It shares the CLI session store under `~/.oracle/sessions` or `$ORACLE_HOME_DIR/sessions`. A client can start a run and inspect it later with `oracle session <id>`.
 
 ## Tools
 
@@ -28,9 +22,9 @@ Claude Code can call `oracle-mcp` and ask a subscription-backed ChatGPT browser 
 
 ### `consult`
 
-- Inputs: `prompt` (required), `files?: string[]` (globs), `model?: string` (defaults to CLI), `engine?: "api" | "browser"` (optional; Oracle follows CLI defaults: `ORACLE_ENGINE` and the effective config first, then API when `OPENAI_API_KEY` is set, otherwise browser), `waitForCompletion?: boolean`, `slug?: string`.
+- Inputs: `prompt` (required), `files?: string[]` (globs), `model?: string` (defaults to CLI), `engine?: "api" | "browser"` (optional, see [engine defaults](configuration.md)), `waitForCompletion?: boolean`, `slug?: string`.
 - Presets: `preset?: "chatgpt-pro-heavy"` applies browser mode + current Pro model alias + extended thinking, unless the request overrides those fields.
-- Browser-only extras: `browserAttachments?: "auto"|"never"|"always"`, `browserBundleFiles?: boolean`, `browserBundleFormat?: "auto"|"text"|"zip"`, `browserThinkingTime?: "light"|"standard"|"extended"|"extra-high"|"pro"|"heavy"`, `browserResearchMode?: "deep"`, `browserFollowUps?: string[]`, `browserArchive?: "auto"|"always"|"never"`, `browserKeepBrowser?: boolean`, `browserModelLabel?: string`, `browserModelStrategy?: "select"|"current"|"ignore"`, `generateImage?: string`, `outputPath?: string`.
+- Browser-only extras: `browserAttachments?: "auto"|"never"|"always"`, `browserBundleFiles?: boolean`, `browserBundleFormat?: "auto"|"text"|"zip"`, `browserThinkingTime?: "light"|"standard"|"extended"|"extra-high"|"pro"|"heavy"`, `browserResearchMode?: "deep"|"search"`, `browserFollowUps?: string[]`, `browserArchive?: "auto"|"always"|"never"`, `browserKeepBrowser?: boolean`, `browserModelLabel?: string`, `browserModelStrategy?: "select"|"current"|"ignore"`, `generateImage?: string`, `outputPath?: string`.
 - Browser file uploads: one text/source file stays native, while multiple text/source files default to one bundle. `browserBundleFormat:"auto"` keeps flattened text for text-only uploads and uses ZIP when raw files are present. Set `browserBundleFormat:"zip"` for a filesystem tree, or `browserBundleFiles:true` to force one all-file bundle.
 - Dry runs: set `dryRun: true` to preview the resolved request without creating a session or touching the browser.
 - Behavior: starts a session and runs it with the chosen engine. The compatibility default is `waitForCompletion:true`, which returns final output + metadata in the same call. Set `waitForCompletion:false` to launch a local detached worker and return a durable `sessionId` immediately. If API mode fails because `OPENAI_API_KEY` is missing and you have ChatGPT Pro, retry with `engine: "browser"` or `preset: "chatgpt-pro-heavy"` to use your signed-in ChatGPT session instead of an API key.
@@ -98,33 +92,30 @@ The MCP response includes `structuredContent.images[]` with the saved file path,
 
 - `oracle-session://{id}/{metadata|log|request}` — read-only resources that surface stored session artifacts via MCP resource reads.
 
-## Background / detach behavior
-
-- `consult` remains synchronous by default for compatibility. Set `waitForCompletion:false` to detach any local API or browser run explicitly, then use `wait` to attach a bounded or unbounded waiter to its durable session state.
-- The detached worker owns the run. Ending or timing out a `wait` call only releases that waiter; it does not stop the worker. CLI inspection and reattachment remain available through `oracle session <id>` / `oracle status`.
-
 ## Launching & usage
 
-- Installed from npm:
-  - One-off: `npx @steipete/oracle oracle-mcp`
-  - Global: `oracle-mcp`
-- From the repo (contributors):
-  - `pnpm build`
-  - `pnpm mcp` (or `oracle-mcp` in the repo root)
+Run `oracle-mcp` after a global install. To use npm without installing globally, run `npx -y @steipete/oracle oracle-mcp`. npm selects the `oracle` executable, which starts the stdio server when its first argument is `oracle-mcp`.
+
+From a checkout, run `pnpm build` and then `node dist/bin/oracle-mcp.js`.
+
 - mcporter example (stdio):
   ```json
   {
     "name": "oracle",
     "type": "stdio",
     "command": "npx",
-    "args": ["@steipete/oracle", "oracle-mcp"]
+    "args": ["-y", "@steipete/oracle", "oracle-mcp"]
   }
   ```
 - Project-scoped Claude (.mcp.json) example:
   ```json
   {
     "mcpServers": {
-      "oracle": { "type": "stdio", "command": "npx", "args": ["@steipete/oracle", "oracle-mcp"] }
+      "oracle": {
+        "type": "stdio",
+        "command": "npx",
+        "args": ["-y", "@steipete/oracle", "oracle-mcp"]
+      }
     }
   }
   ```
@@ -132,7 +123,6 @@ The MCP response includes `structuredContent.images[]` with the saved file path,
   - Codex CLI: `oracle bridge codex-config`
   - Claude Code: `oracle bridge claude-config`
   - Claude Code with local macOS Chrome: `oracle bridge claude-config --local-browser > .mcp.json`
-- Tools and resources operate on the same session store as `oracle status|session`.
 - Defaults (model/engine/etc.) come from the effective Oracle CLI config; see `docs/configuration.md`, `~/.oracle/config.json`, and project `.oracle/config.json` files.
 
 ### Lifecycle compatibility check
