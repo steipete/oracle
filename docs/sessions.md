@@ -135,7 +135,7 @@ GPT-5.x Pro defaults to background; non-Pro models block by default. Override pe
 oracle status --clear --hours 168   # delete sessions older than a week
 ```
 
-`--clear` is destructive — preview without it first. Sessions are local files, so `rm -rf ~/.oracle/sessions/<id>` works too.
+`--clear` is destructive — preview without it first. Cleanup applies across models. Both `status` and `session` reject `--clear` with `--model` to avoid deleting sessions outside a filtered listing. Sessions are local files, so `rm -rf ~/.oracle/sessions/<id>` works too.
 
 ## Stale / zombie detection
 

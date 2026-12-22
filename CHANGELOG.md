@@ -4,16 +4,16 @@
 
 ## 0.27.3 - 2026-12-22
 
-**Highlights:** Fixed a data loss bug that could delete your entire session history when you asked for help or passed an empty session ID (#693).
+**Highlights:** Fixed a data loss bug that could delete your entire session history when you asked for help or passed an empty session ID (#693, #695).
 
 Since Oracle’s first npm release (1.0.0, before the switch to 0.x), `oracle status --clear --all --model --help` and `oracle status "" --clear --all` could both delete every session. The same bug affected `oracle session`. Oracle now shows help or rejects the empty ID before deleting anything.
 
 **Update your scripts.** Omit an option when it has no value instead of passing an empty string. If a session ID is empty, stop the script. Omitting the ID from `--clear --all` still deletes every session.
 
-- CLI: prevent `status --clear --all` and `session --clear --all` from deleting the entire session history when an ID is blank or a missing option value swallows help or another flag. Reject blank inputs across commands and exit on help before starting Oracle or the MCP server.
+- CLI: prevent `status --clear --all` and `session --clear --all` from deleting the entire session history when an ID is blank or a missing option value swallows help or another flag. Reject blank inputs and unsupported `--model` filters on cleanup. Help exits before startup. Negative numbers and prompts such as `--prompt "- list the bugs"` still work.
 - Docs: remove the outdated model recommendation from CLI help and clarify which model `--model claude` selects.
 
-[npm](https://www.npmjs.com/package/@steipete/oracle/v/0.27.3) · [Registry tarball](https://registry.npmjs.org/@steipete/oracle/-/oracle-0.27.3.tgz) · [Integrity metadata](https://registry.npmjs.org/@steipete%2foracle/0.27.3) · [CI proof](https://github.com/steipete/oracle/actions/runs/51184811253)
+[npm](https://www.npmjs.com/package/@steipete/oracle/v/0.27.3) · [Registry tarball](https://registry.npmjs.org/@steipete/oracle/-/oracle-0.27.3.tgz) · [Integrity metadata](https://registry.npmjs.org/@steipete%2foracle/0.27.3) · [CI proof](https://github.com/steipete/oracle/actions/runs/51191099311)
 
 ## 0.27.2 - 2026-12-22
 

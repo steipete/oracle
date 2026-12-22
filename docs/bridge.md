@@ -53,7 +53,7 @@ Useful flags:
 - Use a specific token: `--token <value>`
 - Print the connection string (includes token): `--print`
 - Print only the token: `--print-token`
-- SSH port/custom args: `--ssh-extra-args="-p 2222"`
+- SSH port/custom args: `--ssh-extra-args "-p 2222"`
 - Background mode (writes pid/log files under `~/.oracle`): `--background`
 
 ## 2) Linux: configure the client once
