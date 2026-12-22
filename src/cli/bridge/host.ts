@@ -369,22 +369,20 @@ async function spawnBridgeHostInBackground({
     "host",
     "--foreground",
     "--respawn",
-    "--bind",
-    bind,
-    "--write-connection",
-    writeConnectionPath,
+    `--bind=${bind}`,
+    `--write-connection=${writeConnectionPath}`,
   ];
   if (sshTarget) {
-    args.push("--ssh", sshTarget);
+    args.push(`--ssh=${sshTarget}`);
   }
   if (typeof sshRemotePort === "number") {
-    args.push("--ssh-remote-port", String(sshRemotePort));
+    args.push(`--ssh-remote-port=${sshRemotePort}`);
   }
   if (sshIdentity) {
-    args.push("--ssh-identity", sshIdentity);
+    args.push(`--ssh-identity=${sshIdentity}`);
   }
   if (sshExtraArgs) {
-    args.push("--ssh-extra-args", sshExtraArgs);
+    args.push(`--ssh-extra-args=${sshExtraArgs}`);
   }
 
   const child = spawn(process.execPath, args, { detached: true, stdio });

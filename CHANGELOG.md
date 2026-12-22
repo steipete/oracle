@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- CLI: prevent `status --clear --all` and `session --clear --all` from deleting the entire session history when an ID is blank or a missing option value swallows help or another flag. Reject blank inputs across commands and exit on help before starting Oracle or the MCP server.
+
 ## 0.27.2 - 2026-12-22
 
 **Highlights:** Oracle no longer saves an empty answer as a success when a gateway sends no chat chunks, and it verifies thinking time in ChatGPT’s new slider layout. Thanks @postoso for the browser fix.

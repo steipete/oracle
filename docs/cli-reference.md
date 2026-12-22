@@ -3,7 +3,9 @@ title: CLI Reference
 description: "Oracle commands and options for prompts, files, sessions, providers, and browser automation."
 ---
 
-Run `oracle --help` for common options and `oracle --debug-help` for advanced options.
+Run `oracle --help` for common options and `oracle --debug-help` for advanced options. Use `oracle help bridge client` or `oracle bridge client --help` for a specific command. Before `--`, `--help` and `-h` take precedence even where a value is missing. Help exits successfully without starting a run, clearing sessions, or writing a performance trace.
+
+Omit optional arguments to use their defaults. Explicit empty or whitespace-only values, including session IDs, exit with code 1. A required value cannot consume the next flag. Use `--prompt=--help` to pass a literal option value starting with a dash or `oracle -- --help` for the same prompt as a positional argument. A single `-` still reads a prompt from stdin.
 
 ## Commands
 

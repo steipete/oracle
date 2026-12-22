@@ -1,7 +1,7 @@
 #!/usr/bin/env node
-import { startMcpServer } from "../src/mcp/server.js";
+import { runMcpCli } from "../src/cli/mcpCommand.js";
 
-startMcpServer().catch((error) => {
+runMcpCli().catch((error) => {
   console.error("oracle-mcp exited with an error:", error);
   process.exitCode = 1;
 });
