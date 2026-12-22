@@ -85,6 +85,15 @@ export class ThinkingEffortRollbackError extends BrowserAutomationError {
   }
 }
 
+class ThinkingModelUnverifiedError extends BrowserAutomationError {
+  constructor() {
+    super("The Power slider could not confirm the requested model. Refusing to submit.", {
+      stage: "thinking-model-unverified",
+    });
+    this.name = "ThinkingModelUnverifiedError";
+  }
+}
+
 function confirmedThinkingTarget(
   level: ThinkingTimeLevel,
   capitalizedLevel: string,
@@ -202,9 +211,8 @@ export async function ensureThinkingTime(
             : "";
       const message = `Thinking time: ${result.status.replaceAll("-", " ")}${kindHint} (requested ${capitalizedLevel})`;
       if (result.status === "selection-unverified" && result.modelUnverified) {
-        throw new Error(
-          "The Power slider could not confirm the requested model. Refusing to submit.",
-        );
+        // A retry would reapply the model evidence collected before the slider moved.
+        throw new ThinkingModelUnverifiedError();
       }
       if (result.status === "selection-unverified" && result.stuckOnPro) {
         throw new ThinkingEffortRollbackError(

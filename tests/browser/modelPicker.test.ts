@@ -6,6 +6,7 @@ import {
   ensureThinkingTime,
 } from "../../src/browser/actions/thinkingTime.js";
 import { FakeDocument, FakeElement } from "./domFixture.js";
+import { withRetries } from "../../src/browser/utils.js";
 
 class Control extends FakeElement {
   onClick?: () => void;
@@ -515,6 +516,69 @@ describe("ChatGPT model views", () => {
 });
 
 describe("simple Power view after model selection", () => {
+  it("does not reuse pre-move model evidence across effort retries", async () => {
+    const button = new Control(
+      "button",
+      { id: "picker", "aria-label": "Select ChatGPT model", "aria-expanded": "true" },
+      [],
+      "Select effort",
+    );
+    const badge = new Control(
+      "button",
+      { "data-model-picker-view-toggle": "true" },
+      [],
+      "6.2 High",
+    );
+    const thumb = new Control("div", {
+      role: "slider",
+      "aria-valuemin": "0",
+      "aria-valuemax": "5",
+      "aria-valuenow": "4",
+    });
+    const power = new Control(
+      "div",
+      { role: "menuitem", "data-reasoning-slider": "true", "aria-describedby": "announcement" },
+      [thumb],
+    );
+    const wrapper = new Control("div", { "data-model-picker-power-slider": "" }, [power]);
+    const simple = new Control("div", { "data-model-picker-view": "simple" }, [badge, wrapper]);
+    const menu = new Control("div", { role: "menu", "aria-labelledby": button.id }, [simple]);
+    const announcement = new Control("span", { id: "announcement" }, [], "High, 5 of 6.");
+    const document = new FakeDocument([new Control("form", {}, [button]), menu, announcement]);
+    power.dispatchEvent = (event) => {
+      if (event.type === "keydown") {
+        thumb.setAttribute("aria-valuenow", "5");
+        badge.remove();
+        simple.append(
+          new Control("button", { "data-model-picker-view-toggle": "true" }, [], "6.2 Pro"),
+        );
+        announcement.remove();
+        document.body.append(new Control("span", { id: "announcement" }, [], "Pro, 6 of 6."));
+      }
+      return true;
+    };
+    let attempts = 0;
+    const runtime = {
+      evaluate: async ({ expression }: { expression: string }) => ({
+        result: { value: await evaluate(document, expression) },
+      }),
+    };
+    const selectEffort = () => {
+      attempts++;
+      return ensureThinkingTime(
+        runtime as never,
+        "pro",
+        () => {},
+        "GPT-6.2 Astra",
+        "GPT-6.2 Astra",
+      );
+    };
+    await expect(withRetries(selectEffort, { retries: 2, delayMs: 0 })).rejects.toThrow(
+      /requested model/,
+    );
+    expect(thumb.getAttribute("aria-valuenow")).toBe("5");
+    expect(attempts).toBe(1);
+  });
   it("refuses a checked alias when the open simple view displays a conflicting version", async () => {
     const button = new Control(
       "button",
