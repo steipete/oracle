@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Browser: verify thinking time when ChatGPT nests the Power row inside the slider, including when Pro is already selected. Thanks @postoso (#652).
+
 ## 0.27.1 - 2026-12-21
 
 **Highlights:** Oracle now verifies attachments when ChatGPT renders your prompt as Markdown and once again accepts Gemini Deep Think in CLI and MCP browser runs.
