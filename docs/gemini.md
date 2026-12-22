@@ -7,6 +7,8 @@ Oracle supports Gemini in two distinct ways:
 
 ## Usage (API)
 
+The `gemini` API alias now selects **Gemini 4 Carbon**. Explicit stable targets include `gemini-4-neon`, `gemini-4-hydrogen`, `gemini-3.8-flash`, `gemini-3.6-flash`, and `gemini-3.5-flash-lite`. See [models](models.md) for pricing and limits. New API IDs are rejected in web mode until their web routing is verified; use `--engine api`.
+
 1. **Get an API Key:** Obtain a key from [Google AI Studio](https://aistudio.google.com/).
 2. **Set Environment Variable:** Export the key as `GEMINI_API_KEY`.
    ```bash
@@ -18,7 +20,7 @@ Oracle supports Gemini in two distinct ways:
    ```
    Use an explicit current model ID:
    ```bash
-   oracle --engine api --model gemini-3.5-flash --prompt "..."
+   oracle --engine api --model gemini-4-neon --prompt "..."
    ```
    Gemini 3.1 Pro is also available; Oracle dispatches it to Google's preview model id:
    ```bash
@@ -26,7 +28,7 @@ Oracle supports Gemini in two distinct ways:
    ```
    For the lowest-cost current model:
    ```bash
-   oracle --engine api --model gemini-3.1-flash-lite --prompt "..."
+   oracle --engine api --model gemini-3.5-flash-lite --prompt "..."
    ```
 
 ## Usage (Gemini web / cookies)
@@ -71,7 +73,7 @@ Notes:
 - Local MCP consultations and detached workers use the same Gemini executor as the CLI and preserve the session's saved Gemini options. The explicit model key takes precedence over ChatGPT picker labels.
 - Gemini browser runs also support `--remote-host`. Upgrade both endpoints, sign into Gemini on the service host, then run `oracle --engine browser --model gemini-3.5-flash --remote-host <host:port> --remote-token <token> --prompt "Say OK."`. New runs and restarts dispatch the Gemini web executor on that host; Google cookies and browser state stay there. Host manual-login profiles and `oracle serve --browser-attach-running` are supported. Text, file attachments, YouTube prompts, thoughts, and `--no-gemini-fallback` are forwarded; image generation/editing still require a local Gemini run.
 - `--browser-model-strategy` only affects ChatGPT automation; Gemini web always uses the explicit Gemini model ID.
-- `gemini-3-deep-think` is browser-only for now. `--engine api` rejects it instead of silently falling back to regular Gemini Pro.
+- `gemini-3-deep-think` and `gemini-3-pro-deep-think` select the same browser-only model in the CLI and MCP. Preview it with `oracle --engine browser --model gemini-3-deep-think --dry-run summary -p "Review this"`. API and multi-model requests reject Deep Think.
 - Oracle intentionally does not expose generic `low` / `medium` / `high` Gemini aliases. Explicit IDs keep model choice, billing, and thinking-effort configuration distinct.
 - If Chrome cookie extraction fails, the missing-cookie error now includes any cookie-reader warnings plus `--browser-manual-login` / `--browser-inline-cookies-file` guidance.
 
@@ -80,7 +82,7 @@ Notes:
 ### Gemini API adapter
 
 - `src/oracle/gemini.ts` — adapter using `@google/genai` that returns a `ClientLike`.
-  - Model IDs: `gemini-3.1-flash-lite` and `gemini-3.5-flash` use their stable API IDs; `gemini-3.1-pro` maps to `gemini-3.1-pro-preview`; legacy `gemini-3-pro` maps to `gemini-3-pro-preview`.
+  - Model IDs: `gemini-3.1-flash-lite` and `gemini-3.5-flash` use their stable API IDs; `gemini-3.1-pro` maps to `gemini-3.1-pro-preview`; legacy `gemini-3-pro` maps to `gemini-3.1-pro-preview` because its original preview retired.
   - Request mapping: `OracleRequestBody` → Gemini request; `web_search_preview` maps to Gemini search tooling.
   - Response mapping: Gemini responses → `OracleResponse`.
   - Streaming: wraps Gemini’s async iterator as `ResponseStreamLike`.
@@ -99,3 +101,17 @@ Notes:
 - Unit/regression: `pnpm vitest run tests/gemini.test.ts tests/gemini-web`
 - Live (API): `ORACLE_LIVE_TEST=1 pnpm vitest run tests/live/gemini-live.test.ts`
 - Live (Gemini web/cookies): `ORACLE_LIVE_TEST=1 pnpm vitest run tests/live/gemini-web-live.test.ts`
+
+## Opt-in thinking DOM transport
+
+The local browser executor supports `--gemini-browser-mode auto|http|dom`. Omitting it (or `auto`) preserves the existing routing: ordinary Gemini models use HTTP, while text-only Deep Think uses DOM. `http` explicitly selects the cookie client. HTTP errors never trigger DOM fallback.
+
+For experimental, text-only Extended Thinking UI automation, use:
+
+```bash
+oracle --engine browser --model gemini-3.1-pro --gemini-browser-mode dom -p "Review this design"
+```
+
+Explicit DOM mode supports only `gemini-3.1-pro` (including its legacy Pro aliases) and `gemini-3-deep-think`. It requires a uniquely matching, visible, enabled mode control and a matching active mode before sending the prompt. Titles, accessible labels, test IDs, and the descriptions “Complex Problem Solving” and “Max Parallel Reasoning” are recognized. Missing, ambiguous, or wrong-mode evidence aborts; Oracle does not switch to HTTP. This observes UI mode labels, not backend model identity.
+
+DOM mode rejects file attachments, image generation/editing, and `--remote-host`; use an explicit HTTP run for those operations. Text inlined into the prompt is supported. The transport choice is saved with sessions and reused by restart. The new Extended Thinking route is qualified against synthetic fixtures only; signed-in Gemini layouts and account eligibility have not been live-qualified. Keep using HTTP unless you deliberately opt into this experimental route.

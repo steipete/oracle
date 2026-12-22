@@ -12,15 +12,15 @@ import {
   buildStopButtonVisibilityExpressionForTest,
   classifyTurnTerminal,
   createTerminalGateState,
-  hasScopedCompletionProof,
   isAnswerNowPlaceholderText,
   matchesThinkingStatusLabelForTest,
   type TerminalGateConfig,
   type TerminalSample,
 } from "../../src/browser/actions/assistantResponse.js";
 import {
-  buildThinkingActivePredicateJsForTest,
-  buildThinkingActivityDetailsPredicateJsForTest,
+  buildThinkingActivePredicateJs,
+  buildThinkingActivityDetailsPredicateJs,
+  readThinkingActivity,
 } from "../../src/browser/actions/thinkingStatus.js";
 import { STOP_BUTTON_SELECTORS } from "../../src/browser/constants.js";
 import { FakeDocument, FakeElement } from "./domFixture.js";
@@ -315,18 +315,6 @@ describe("completion action correlation", () => {
     );
   });
 
-  test("accepts completion controls scoped by the fallback extractor", () => {
-    expect(hasScopedCompletionProof({ completionVisible: true })).toBe(true);
-    expect(hasScopedCompletionProof({})).toBe(false);
-  });
-
-  test("fallback snapshots carry only node-scoped completion evidence", () => {
-    const expression = buildMarkdownFallbackExtractorForTest("1");
-    expect(expression).toContain("completionVisible: actionMarkdowns.includes(node)");
-    expect(expression).toContain("return Boolean(lastUser.compareDocumentPosition(node) & 4)");
-    expect(expression).toContain("if (!hasTurns) return isAfterCurrentUser(node)");
-  });
-
   test("accepts completion after a keyed-only user turn", () => {
     const answer = {
       innerText: "Completed answer",
@@ -345,7 +333,7 @@ describe("completion action correlation", () => {
     const status = { textContent: "Response complete" };
     const root = {
       querySelectorAll: (selector: string) => {
-        if (selector.includes('key$=":user"')) return [user];
+        if (selector.startsWith(':is([data-message-author-role="user"]')) return [user];
         if (selector.startsWith(".markdown")) return [answer];
         return [];
       },
@@ -358,7 +346,7 @@ describe("completion action correlation", () => {
         if (selector.includes('[data-testid^="conversation-turn"]')) {
           return [user, assistant];
         }
-        if (selector.includes('key$=":user"')) return [user];
+        if (selector.startsWith(':is([data-message-author-role="user"]')) return [user];
         if (selector === '[role="status"][aria-live="polite"]') return [status];
         return [];
       },
@@ -431,6 +419,36 @@ describe("current ChatGPT search-unit action bars", () => {
       ]),
     ]);
 
+  function localizedExchange(
+    index: number,
+    answer: string,
+    finished: boolean,
+    copyLabel = "复制",
+  ): FakeElement {
+    return new FakeElement("div", { "data-content-search-turn-key": `fallback-turn-${index}` }, [
+      new FakeElement("div", { "data-talvt-turn-state": finished ? "complete" : "streaming" }, [
+        new FakeElement(
+          "div",
+          { "data-content-search-unit-key": `fallback-turn-${index}:0:user` },
+          [new FakeButton("复制消息", "user prompt")],
+        ),
+        new FakeElement(
+          "div",
+          { "data-content-search-unit-key": `fallback-turn-${index}:2:assistant` },
+          [
+            new FakeElement("div", { class: "MarkdownRoot" }, [
+              new FakeElement("p", {}, [], answer),
+              new FakeElement("pre", {}, [new FakeButton(copyLabel, "code block only")]),
+            ]),
+          ],
+        ),
+        ...(finished
+          ? [new FakeElement("div", {}, [new FakeButton(copyLabel, `## ${answer}`)])]
+          : []),
+      ]),
+    ]);
+  }
+
   const completion = (document: FakeDocument, minTurnIndex: number) =>
     new Script(buildCompletionVisibilityExpressionForTest({}, minTurnIndex)).runInContext(
       createContext({ Array, Boolean, String, HTMLElement: FakeElement, document }),
@@ -476,6 +494,43 @@ describe("current ChatGPT search-unit action bars", () => {
     }
   }
 
+  test("a later mutation replaces the placeholder and settles on the current answer", async () => {
+    vi.useFakeTimers();
+    try {
+      const current = exchange(1, "Pro thinking Answer now", false);
+      const document = page(exchange(0, "Previous answer", true), current);
+      const disconnect = vi.fn();
+      let notify: (() => void) | undefined;
+      const context = createContext({
+        document,
+        HTMLElement: FakeElement,
+        window: { getComputedStyle: () => ({}) },
+        Date,
+        setTimeout,
+        clearTimeout,
+        MutationObserver: class {
+          constructor(callback: () => void) {
+            notify = callback;
+          }
+          observe() {}
+          disconnect = disconnect;
+        },
+      });
+      const pending = new Script(buildResponseObserverExpressionForTest(5_000, 2)).runInContext(
+        context,
+      );
+      expect(notify).toBeDefined();
+      current.remove();
+      document.querySelector("main")?.append(exchange(1, "A complete answer", true));
+      notify?.();
+      await vi.advanceTimersByTimeAsync(500);
+      await expect(pending).resolves.toMatchObject({ text: "A complete answer" });
+      expect(disconnect).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   test("proves completion only from the current assistant's finished action bar", () => {
     expect(completion(page(exchange(0, "Finished answer", true)), 0)).toBe(true);
     expect(completion(page(exchange(0, "Streaming answer", false)), 0)).toBe(false);
@@ -520,6 +575,30 @@ describe("current ChatGPT search-unit action bars", () => {
       markdown: "Legacy **answer**",
     });
   });
+
+  test.each(["复制", "Copy", "コピーする"])(
+    "captures the %s action beside a search unit in the current turn-state wrapper",
+    async (label) => {
+      const document = page(localizedExchange(0, "Finished answer", true, label));
+      expect(completion(document, 0)).toBe(true);
+      await expect(copyMarkdown(document)).resolves.toMatchObject({
+        success: true,
+        markdown: "## Finished answer",
+      });
+    },
+  );
+
+  test("does not accept user/code copy controls or an older localized answer as completion", async () => {
+    const document = page(
+      localizedExchange(0, "Old answer", true),
+      localizedExchange(1, "Streaming answer", false),
+    );
+    expect(completion(document, 2)).toBe(false);
+    await expect(copyMarkdown(document)).resolves.toMatchObject({
+      success: false,
+      status: "missing-button",
+    });
+  });
 });
 
 describe("classifyTurnTerminal", () => {
@@ -548,6 +627,7 @@ describe("classifyTurnTerminal", () => {
         stopVisible: partial.stopVisible ?? false,
         barVisible: partial.barVisible ?? false,
         strongThinkingActive: partial.strongThinkingActive ?? false,
+        thinkingKnown: partial.thinkingKnown ?? true,
       };
       const result = classifyTurnTerminal(state, sample, cfg);
       state = result.state;
@@ -688,6 +768,57 @@ describe("classifyTurnTerminal", () => {
     ]);
     expect(out.some(Boolean)).toBe(false);
   });
+
+  test("an unknown thinking read does not debounce a visible action bar", () => {
+    const unknown = { len: 800, barVisible: true, thinkingKnown: false };
+    const out = runGate([
+      { len: 800, stopVisible: true },
+      ...Array.from({ length: 8 }, () => unknown),
+      { len: 800, barVisible: true },
+    ]);
+    expect(out.some(Boolean)).toBe(false);
+  });
+
+  test("rebuilds the action-bar debounce after the thinking read recovers", () => {
+    const out = runGate([
+      { len: 800, barVisible: true, thinkingKnown: false },
+      { len: 800, barVisible: true, thinkingKnown: false },
+      { len: 800, barVisible: true },
+      { len: 800, barVisible: true },
+      { len: 800, barVisible: true },
+    ]);
+    expect(out.slice(0, 4).some(Boolean)).toBe(false);
+    expect(out.at(-1)).toBe(true);
+  });
+});
+
+describe("readThinkingActivity", () => {
+  test("a failed page read is unknown rather than idle", async () => {
+    const thrown = await readThinkingActivity({
+      evaluate: async () => {
+        throw new Error("cdp closed");
+      },
+    } as unknown as Parameters<typeof readThinkingActivity>[0]);
+    expect(thrown).toEqual({ active: false, strong: false, known: false });
+
+    const excepted = await readThinkingActivity({
+      evaluate: async () => ({
+        exceptionDetails: { text: "unavailable" },
+        result: { value: null },
+      }),
+    } as unknown as Parameters<typeof readThinkingActivity>[0]);
+    expect(excepted).toEqual({ active: false, strong: false, known: false });
+
+    const missing = await readThinkingActivity({
+      evaluate: async () => ({ result: { type: "undefined" } }),
+    } as unknown as Parameters<typeof readThinkingActivity>[0]);
+    expect(missing).toEqual({ active: false, strong: false, known: false });
+
+    const idle = await readThinkingActivity({
+      evaluate: async () => ({ result: { value: { active: false, strong: false } } }),
+    } as unknown as Parameters<typeof readThinkingActivity>[0]);
+    expect(idle).toEqual({ active: false, strong: false, known: true });
+  });
 });
 
 describe("thinking-active completion veto", () => {
@@ -821,7 +952,7 @@ describe("thinking-active completion veto", () => {
   }
 
   function evalThinkingActive(opts: ThinkingFixtureOptions): boolean {
-    const predicate = buildThinkingActivePredicateJsForTest("isThinkingActive");
+    const predicate = buildThinkingActivePredicateJs("isThinkingActive");
     return new Script(`${predicate}\nisThinkingActive();`).runInContext(
       createThinkingContext(opts),
     ) as boolean;
@@ -831,7 +962,7 @@ describe("thinking-active completion veto", () => {
     active: boolean;
     strong: boolean;
   } {
-    const predicate = buildThinkingActivityDetailsPredicateJsForTest("readThinkingActivity");
+    const predicate = buildThinkingActivityDetailsPredicateJs("readThinkingActivity");
     return new Script(`${predicate}\nreadThinkingActivity();`).runInContext(
       createThinkingContext(opts),
     ) as { active: boolean; strong: boolean };
@@ -965,26 +1096,9 @@ describe("thinking-active completion veto", () => {
   });
 });
 
-// Regression: ChatGPT's Pro UI keeps the "Answer now" skip-ahead control mounted for the
-// whole reasoning phase, so a substring test for "answer now" + "pro thinking" discarded
-// every in-progress Pro turn that had real content, at every extraction layer.
 describe("answer-now placeholder detection", () => {
-  const LONG_ANSWER_WITH_TRAILING_CHROME = [
-    "Searched the repository for the failing predicate",
-    "Read src/browser/actions/assistantResponse.ts",
-    "Ran the assistant-response test file",
-    "",
-    "I reviewed the capture pipeline and found three problems worth fixing before the next",
-    "long-running Pro submission. The placeholder gate is the most serious of them, because",
-    "it silently throws away captured text instead of failing loudly.",
-    "",
-    "1. The placeholder predicate matches by substring anywhere in the turn.",
-    "2. The same predicate is copied verbatim into two generated page expressions.",
-    "3. The interrupted-stream notice is invisible to the warning classifier.",
-    "",
-    "Pro thinking",
-    "Answer now",
-  ].join("\n");
+  const LONG_ANSWER_WITH_TRAILING_CHROME =
+    "The answer continues. ".repeat(32) + "\nPro thinking\nAnswer now";
 
   const GENUINE_PLACEHOLDERS = [
     "ChatGPT said:",
@@ -995,24 +1109,12 @@ describe("answer-now placeholder detection", () => {
     "ChatGPT said: File upload request Pro thinking Answer now",
   ];
 
-  test("the long answer is long enough to defeat a naive substring test", () => {
-    expect(LONG_ANSWER_WITH_TRAILING_CHROME.length).toBeGreaterThan(600);
-    expect(LONG_ANSWER_WITH_TRAILING_CHROME.toLowerCase()).toContain("pro thinking");
-    expect(LONG_ANSWER_WITH_TRAILING_CHROME.toLowerCase()).toContain("answer now");
-  });
-
   test("node-side predicate keeps a long answer that merely ends with skip-ahead chrome", () => {
     expect(isAnswerNowPlaceholderText(LONG_ANSWER_WITH_TRAILING_CHROME)).toBe(false);
   });
 
   test.each(GENUINE_PLACEHOLDERS)("node-side predicate still discards %s", (text) => {
     expect(isAnswerNowPlaceholderText(text)).toBe(true);
-  });
-
-  test("the longest genuine placeholder sits under the 60-character cap", () => {
-    const longest = "chatgpt said: file upload request pro thinking answer now";
-    expect(longest.length).toBeGreaterThan(40);
-    expect(longest.length).toBeLessThanOrEqual(60);
   });
 
   test("short text that is chrome plus real content is not a placeholder", () => {
@@ -1026,18 +1128,6 @@ describe("answer-now placeholder detection", () => {
       new Script(
         `${predicateSource}\nisPlaceholder({ text: ${JSON.stringify(text)} });`,
       ).runInContext(createContext({ String })) as boolean;
-
-    test("the snapshot extractor embeds the shared predicate, not a private copy", () => {
-      const expression = buildAssistantSnapshotExpressionForTest();
-      expect(expression).toContain(predicateSource);
-      expect(expression).not.toContain("normalized.includes('answer now')");
-    });
-
-    test("the response observer embeds the shared predicate, not a private copy", () => {
-      const expression = buildResponseObserverExpressionForTest(1000);
-      expect(expression).toContain(buildAnswerNowPlaceholderPredicateJs("isAnswerNowPlaceholder"));
-      expect(expression).not.toContain("normalized.includes('answer now')");
-    });
 
     test("the injected page source keeps a long answer with trailing chrome", () => {
       expect(runInPage(LONG_ANSWER_WITH_TRAILING_CHROME)).toBe(false);

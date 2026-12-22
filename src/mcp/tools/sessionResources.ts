@@ -2,11 +2,6 @@ import { ResourceTemplate, type McpServer } from "@modelcontextprotocol/server";
 import fs from "node:fs/promises";
 import { sessionStore } from "../../sessionStore.js";
 
-// URIs:
-// - oracle-session://<id>/metadata
-// - oracle-session://<id>/log
-// - oracle-session://<id>/request
-
 export function registerSessionResources(server: McpServer): void {
   const template = new ResourceTemplate("oracle-session://{id}/{kind}", { list: undefined });
 
@@ -18,66 +13,33 @@ export function registerSessionResources(server: McpServer): void {
       description: "Read stored session metadata, log, or request payload.",
     },
     async (uri, variables) => {
-      const idRaw = variables?.id;
-      const kindRaw = variables?.kind;
-      // uri-template variables arrive as string | string[]; collapse to first value.
-      const id = Array.isArray(idRaw) ? idRaw[0] : (idRaw as string);
-      const kind = Array.isArray(kindRaw) ? kindRaw[0] : (kindRaw as string);
+      const id = Array.isArray(variables?.id) ? variables.id[0] : variables?.id;
+      const kind = Array.isArray(variables?.kind) ? variables.kind[0] : variables?.kind;
       if (!id || !kind) {
         throw new Error("Missing id or kind");
       }
+      let text: string;
       switch (kind) {
         case "metadata": {
           const metadata = await sessionStore.readSession(id);
-          if (!metadata) {
-            throw new Error(`Session "${id}" not found.`);
-          }
-          return {
-            contents: [
-              {
-                uri: uri.href,
-                text: JSON.stringify(metadata, null, 2),
-              },
-            ],
-          };
+          if (!metadata) throw new Error(`Session "${id}" not found.`);
+          text = JSON.stringify(metadata, null, 2);
+          break;
         }
-        case "log": {
-          const log = await sessionStore.readLog(id);
-          return {
-            contents: [
-              {
-                uri: uri.href,
-                text: log,
-              },
-            ],
-          };
-        }
+        case "log":
+          text = await sessionStore.readLog(id);
+          break;
         case "request": {
           const request = await sessionStore.readRequest(id);
-          if (request) {
-            return {
-              contents: [
-                {
-                  uri: uri.href,
-                  text: JSON.stringify(request, null, 2),
-                },
-              ],
-            };
-          }
-          const paths = await sessionStore.getPaths(id);
-          const raw = await fs.readFile(paths.request, "utf8");
-          return {
-            contents: [
-              {
-                uri: uri.href,
-                text: raw,
-              },
-            ],
-          };
+          text = request
+            ? JSON.stringify(request, null, 2)
+            : await fs.readFile((await sessionStore.getPaths(id)).request, "utf8");
+          break;
         }
         default:
           throw new Error(`Unsupported resource kind: ${kind}`);
       }
+      return { contents: [{ uri: uri.href, text }] };
     },
   );
 }

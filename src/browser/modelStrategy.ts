@@ -10,10 +10,15 @@ export function normalizeBrowserModelStrategy(
   if (!normalized) {
     return undefined;
   }
-  if (normalized === "select" || normalized === "current" || normalized === "ignore") {
+  if (
+    normalized === "select" ||
+    normalized === "strict" ||
+    normalized === "current" ||
+    normalized === "ignore"
+  ) {
     return normalized as BrowserModelStrategy;
   }
   throw new Error(
-    `Invalid browser model strategy: "${value}". Expected "select", "current", or "ignore".`,
+    `Invalid browser model strategy: "${value}". Expected "select", "strict", "current", or "ignore".`,
   );
 }

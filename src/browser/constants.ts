@@ -63,9 +63,6 @@ export const FILE_INPUT_SELECTORS = [
   'input[type="file"]',
   'input[type="file"][data-testid*="file"]',
 ];
-// Legacy single selectors kept for compatibility with older call-sites
-export const FILE_INPUT_SELECTOR = FILE_INPUT_SELECTORS[0];
-export const GENERIC_FILE_INPUT_SELECTOR = FILE_INPUT_SELECTORS[3];
 export const MENU_CONTAINER_SELECTOR = '[role="menu"], [data-radix-collection-root]';
 export const MENU_ITEM_SELECTOR =
   'button, [role="menuitem"], [role="menuitemradio"], [data-testid*="model-switcher-"]';
@@ -97,26 +94,40 @@ export const SEND_BUTTON_SELECTORS = [
   'button[type="submit"][data-testid*="send"]',
   'button[aria-label*="Send"]',
 ];
-export const SEND_BUTTON_SELECTOR = SEND_BUTTON_SELECTORS[0];
 export const MODEL_BUTTON_SELECTOR =
   'button[aria-label="Select ChatGPT model"], ' +
   'button[data-codex-intelligence-trigger="true"], ' +
+  // 2026-11: ChatGPT dropped data-codex-intelligence-trigger; the composer-scoped
+  // navigation target is locale-independent (ja-JP aria-label is "ChatGPT モデルを選択").
+  'form[data-chatgpt-composer] button[data-composer-navigation-target="reasoning"], ' +
+  'form button[data-composer-navigation-target="reasoning"], ' +
   '[data-testid="model-switcher-dropdown-button"], button.__composer-pill[aria-haspopup="menu"]';
 export const COMPOSER_MODEL_SIGNAL_SELECTOR = '[data-testid="composer-footer-actions"]';
 export const COPY_BUTTON_SELECTOR = 'button[data-testid="copy-turn-action-button"]';
-export const ACTION_BAR_COPY_BUTTON_SELECTOR =
-  '.turn-action-controls button[aria-label="Copy"], .turn-action-controls button[aria-label="コピーする"]';
+export const ACTION_BAR_COPY_BUTTON_SELECTOR = [
+  '.turn-action-controls button:is([aria-label="Copy"], [aria-label="コピーする"], [aria-label="复制"])',
+  // Shared consumers query this selector directly, without the turn-action locator's guards.
+  '[data-talvt-turn-state] button:is([aria-label="Copy"], [aria-label="コピーする"], [aria-label="复制"]):not(pre button, code button, [data-user-message-bubble] button, [data-message-author-role="user"] button, [data-content-search-unit-key$=":user"] button, [data-chatgpt-search-unit-key$=":user"] button)',
+].join(", ");
 // Action buttons that only appear once a turn has finished rendering.
 export const DEEP_RESEARCH_PLUS_BUTTON = '[data-testid="composer-plus-btn"]';
 export const DEEP_RESEARCH_DROPDOWN_ITEM_TEXT = "Deep research";
 export const DEEP_RESEARCH_PILL_LABEL = "Deep research";
+// ChatGPT serves the Deep research app from connector-id-<first 32 hex of sha256("connector_openai_deep_research")>.
+export const DEEP_RESEARCH_SANDBOX_HOST = "connector-id-dfbccc248e43b6fe7d187129e21b5ec8";
 export const DEEP_RESEARCH_POLL_INTERVAL_MS = 5_000;
 export const DEEP_RESEARCH_AUTO_CONFIRM_WAIT_MS = 70_000;
 export const DEEP_RESEARCH_DEFAULT_TIMEOUT_MS = 2_400_000;
 // Turn action labels are localized and have no data-testid in the Chat/Work layout.
 // ja-JP observed 2026-10-03: Copy -> コピーする, Regenerate response -> 回答を再生成.
 // The user bubble's copy control reads メッセージをコピーする, so exact matches stay assistant-only.
-export const FINISHED_ACTIONS_SELECTOR =
-  '.turn-action-controls button[aria-label="Copy"], .turn-action-controls button[aria-label="Rate response"], .turn-action-controls button[aria-label="Regenerate response"], .turn-action-controls button[aria-label="コピーする"], .turn-action-controls button[aria-label="回答を再生成"], button[data-testid="copy-turn-action-button"], button[data-testid="good-response-turn-action-button"], button[data-testid="bad-response-turn-action-button"], button[aria-label="Share"]';
+export const FINISHED_ACTIONS_SELECTOR = [
+  ACTION_BAR_COPY_BUTTON_SELECTOR,
+  '.turn-action-controls button[aria-label="Rate response"], .turn-action-controls button[aria-label="Regenerate response"], .turn-action-controls button[aria-label="回答を再生成"], button[data-testid="copy-turn-action-button"], button[data-testid="good-response-turn-action-button"], button[data-testid="bad-response-turn-action-button"], button[aria-label="Share"]',
+].join(", ");
 // Text of ChatGPT's polite live region once a turn finishes, per UI language.
-export const RESPONSE_COMPLETE_ANNOUNCEMENTS = ["Response complete", "回答が完了しました"];
+export const RESPONSE_COMPLETE_ANNOUNCEMENTS = [
+  "Response complete",
+  "回答が完了しました",
+  "回答已完成",
+];

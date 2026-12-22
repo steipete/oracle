@@ -31,10 +31,6 @@ vi.mock("../../src/sessionStore.ts", () => ({
   wait: waitMock,
 }));
 
-vi.mock("../../src/sessionManager.ts", () => ({
-  wait: vi.fn(),
-}));
-
 vi.mock("../../src/cli/markdownRenderer.ts", () => {
   return {
     renderMarkdownAnsi: vi.fn((s: string) => `RENDER:${s}`),
@@ -42,11 +38,13 @@ vi.mock("../../src/cli/markdownRenderer.ts", () => {
 });
 
 const markdownMock = await import("../../src/cli/markdownRenderer.ts");
-const renderMarkdownMock = markdownMock.renderMarkdownAnsi as unknown as { mockClear?: () => void };
-const readSessionMetadataMock = sessionStoreMock.readSession as unknown as ReturnType<typeof vi.fn>;
-const readSessionLogMock = sessionStoreMock.readLog as unknown as ReturnType<typeof vi.fn>;
-const readModelLogMock = sessionStoreMock.readModelLog as unknown as ReturnType<typeof vi.fn>;
-const readSessionRequestMock = sessionStoreMock.readRequest as unknown as ReturnType<typeof vi.fn>;
+const renderMarkdownMock = vi.mocked(markdownMock.renderMarkdownAnsi);
+const {
+  readSession: readSessionMetadataMock,
+  readLog: readSessionLogMock,
+  readModelLog: readModelLogMock,
+  readRequest: readSessionRequestMock,
+} = sessionStoreMock;
 
 const originalIsTty = process.stdout.isTTY;
 const originalChalkLevel = chalk.level;
@@ -58,11 +56,7 @@ beforeEach(() => {
   Object.defineProperty(process.stdout, "isTTY", { value: true, configurable: true });
   chalk.level = 1;
   vi.spyOn(process.stdout, "write").mockImplementation(() => true);
-  Object.values(sessionStoreMock).forEach((fn) => {
-    if (typeof fn === "function" && "mockReset" in fn) {
-      fn.mockReset();
-    }
-  });
+  for (const mock of Object.values(sessionStoreMock)) mock.mockReset();
   sessionStoreMock.sessionsDir.mockReturnValue("/tmp/sessions");
 });
 
@@ -320,7 +314,7 @@ describe("attachSession rendering", () => {
   };
 
   beforeEach(() => {
-    renderMarkdownMock?.mockClear?.();
+    renderMarkdownMock.mockClear();
     readSessionRequestMock.mockReset();
   });
 

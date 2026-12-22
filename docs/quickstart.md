@@ -1,27 +1,23 @@
 ---
 title: Quickstart
-description: "From install to first Oracle consult in five minutes — pick API or browser mode, send a bundle, replay the session."
+description: "Preview a prompt, send files through an API or browser, and replay a saved answer."
 ---
 
-This walks through the minimum to get a useful answer back. If you haven't installed Oracle yet, start with [Install](install.md).
+Start with [Install](install.md) if you need the CLI.
 
 ## 1. Pick a mode
 
-| Mode    | When to use it                                                     | What you need                             |
-| ------- | ------------------------------------------------------------------ | ----------------------------------------- |
-| API     | You have an API key and want reliability + multi-model.            | `OPENAI_API_KEY` (or Gemini / Anthropic). |
-| Browser | You have a ChatGPT Plus/Pro account and want GPT-5.5 Pro for free. | Chrome on macOS / Linux / Windows.        |
-| Render  | Air-gapped review, paste into the model of your choice.            | Just Oracle.                              |
+Use `--engine api` with a [provider key](install.md#api-keys-optional), `--engine browser` with an account that has access to the requested model, or `--render` to inspect the bundle locally. Multi-model runs use the API.
 
-If both are available Oracle picks API by default (cheaper to short-circuit). Override per-run with `--engine browser`.
+With no engine or provider configured, Oracle checks `OPENAI_API_KEY` and `OPENROUTER_API_KEY` to choose the API for models that work with either engine. With neither key set it uses the browser. Pass `--engine api` explicitly if you only have a Gemini key and want to use the Gemini API.
 
 ## 2. Your first run
 
 ### API mode
 
 ```bash
-export OPENAI_API_KEY=sk-...
-oracle -p "Audit the storage layer for race conditions" \
+# Set OPENAI_API_KEY in your environment first.
+oracle --engine api --wait -p "Audit the storage layer for race conditions" \
   --file "src/storage/**/*.ts" \
   --file "!**/*.test.ts"
 ```
@@ -30,15 +26,15 @@ Oracle prints the assistant's reply on stdout and stores the run under `~/.oracl
 
 ### Browser mode (no API key)
 
-First run — log in once, browser stays open:
+Sign in to ChatGPT in the Chrome window Oracle opens.
 
 ```bash
 oracle --engine browser --browser-manual-login \
   --browser-keep-browser --browser-input-timeout 120000 \
-  -p "HI"
+  -p "Reply with a short greeting"
 ```
 
-Subsequent runs reuse the saved profile:
+Subsequent runs reuse the saved profile.
 
 ```bash
 oracle --engine browser --browser-manual-login \
@@ -72,30 +68,24 @@ oracle --dry-run summary --files-report \
 
 ## 4. Multi-model cross-check
 
-Check keys/routes first:
+Check the provider routes before sending the same prompt to three models.
 
 ```bash
-oracle doctor --providers --models gpt-5.5-pro,gemini-3-pro,claude-4.6-sonnet
+oracle doctor --providers --models latest,gemini,claude
 ```
 
 ```bash
 oracle -p "Cross-check the data layer assumptions" \
-  --models gpt-5.5-pro,gemini-3-pro,claude-4.6-sonnet \
+  --models latest,gemini,claude \
   --allow-partial --write-output /tmp/oracle-panel.md \
   --file "src/**/*.ts"
 ```
 
-One command, three providers. Oracle aggregates cost and token usage per model, writes per-model output files, and can keep successful answers when one provider fails auth or quota. See [Multi-model](multimodel.md) for output formats and [Mythical Pro Agents](mythical-pro-agents.md) for picking the right combo.
-
-Need startup proof for a slow CLI path?
-
-```bash
-oracle --perf-trace --perf-trace-path /tmp/oracle-perf.json --dry-run summary -p "Quick smoke"
-```
+`--allow-partial` lets the command succeed if at least one model answers. Oracle reports usage and writes separate files for each answer. See [Multi-model](multimodel.md) for the output formats.
 
 ## 5. Reattach to a long run
 
-GPT-5.x Pro replies can take 10 minutes to over an hour. API runs detach by default; reattach later:
+Pro API runs normally detach. Use `--wait` to stay attached or use the session ID to reattach later.
 
 ```bash
 oracle status --hours 24
@@ -106,18 +96,11 @@ For browser runs, `--browser-auto-reattach-*` polls the existing ChatGPT tab whe
 
 ## 6. Wire it into your coding agent
 
-Drop this in `AGENTS.md` or `CLAUDE.md`:
-
-```
-- Oracle bundles a prompt plus the right files so a Pro model (GPT-5.5 Pro, Gemini 3 Pro, Claude Opus) can answer. Use when stuck, debugging, or reviewing.
-- Run `npx -y @steipete/oracle --help` once per session before first use.
-```
-
-Or wire MCP — see [MCP](mcp.md) and [Agents](agents.md).
+See [Agents](agents.md) for project instructions or [MCP](mcp.md) to connect your client to `oracle-mcp`.
 
 ## Where to go next
 
-- [Mythical Pro Agents](mythical-pro-agents.md) — model lineup, costs, when to use which.
+- [Model catalog](models.md) — aliases, limits, and prices.
 - [Browser Mode](browser-mode.md) — full reference for `--engine browser`.
 - [Configuration](configuration.md) — defaults in `~/.oracle/config.json`.
 - [Followups](followup.md) — continue an existing run with new files.

@@ -3,26 +3,27 @@ import path from "node:path";
 import chalk from "chalk";
 import type { BrowserSessionConfig } from "../sessionStore.js";
 import type { ModelName, ThinkingTimeLevel } from "../oracle/types.js";
-import { normalizeThinkingTimeLevel } from "../oracle/thinkingTime.js";
+import {
+  assertSupportedThinkingLevel,
+  normalizeThinkingTimeLevel,
+} from "../oracle/thinkingTime.js";
 import { CHATGPT_URL, DEFAULT_MODEL_STRATEGY, DEFAULT_MODEL_TARGET } from "../browser/constants.js";
 import { normalizeChatgptUrl } from "../browser/utils.js";
 import { parseDuration } from "../duration.js";
-import { resolveBrowserApprovalWait, resolveBrowserNoFocus } from "../browser/config.js";
+import {
+  DEFAULT_BROWSER_CONFIG,
+  resolveBrowserApprovalWait,
+  resolveBrowserNoFocus,
+  normalizeResearchMode,
+} from "../browser/config.js";
 import { normalizeBrowserModelStrategy } from "../browser/modelStrategy.js";
-import type {
-  BrowserArchiveMode,
-  BrowserModelStrategy,
-  BrowserResearchMode,
-} from "../browser/types.js";
-import type { CookieParam } from "../browser/types.js";
+import type { BrowserModelStrategy, CookieParam } from "../browser/types.js";
+import type { BrowserDefaultsOptions } from "./browserDefaults.js";
 import { getOracleHomeDir } from "../oracleHome.js";
+import { DEFAULT_MODEL, MODEL_CONFIGS } from "../oracle/config.js";
 
-const DEFAULT_BROWSER_TIMEOUT_MS = 1_200_000;
-const DEFAULT_BROWSER_INPUT_TIMEOUT_MS = 60_000;
-const DEFAULT_BROWSER_ATTACHMENT_TIMEOUT_MS = 45_000;
-const DEFAULT_BROWSER_RECHECK_TIMEOUT_MS = 120_000;
-const DEFAULT_BROWSER_AUTO_REATTACH_TIMEOUT_MS = 120_000;
-const DEFAULT_CHROME_PROFILE = "Default";
+export const DEFAULT_BROWSER_MODEL: ModelName = "gpt-6-pro";
+
 const CURRENT_CHATGPT_PRO_ALIASES = new Set([
   "gpt-5-pro",
   "gpt-5.1-pro",
@@ -30,10 +31,13 @@ const CURRENT_CHATGPT_PRO_ALIASES = new Set([
   "gpt-5.4-pro",
 ]);
 
-// Ordered array: most specific models first to ensure correct selection.
-// The browser label is passed to the model picker which fuzzy-matches against ChatGPT's UI.
-const BROWSER_MODEL_LABELS: [ModelName, string][] = [
-  // Most specific first (e.g., "gpt-5.2-thinking" before "gpt-5.2")
+const BROWSER_MODEL_LABELS = new Map<ModelName, string>([
+  ["gpt-6.3-astra", "GPT-6.3 Astra"],
+  ["gpt-6.2-astra", "GPT-6.2 Astra"],
+  ["gpt-6.2-sol", "GPT-6.2 Sol"],
+  ["gpt-6.1-sol", "GPT-6.1 Sol"],
+  ["gpt-6.1-terra", "GPT-6.1 Terra"],
+  ["gpt-6-luna", "GPT-6 Luna"],
   // GPT-6 (Astra) is a model radio; GPT-6 Pro selects that radio with Pro power.
   // The picker also recognizes the legacy Latest labels for older layouts.
   ["gpt-6-pro", "GPT-6"],
@@ -43,80 +47,39 @@ const BROWSER_MODEL_LABELS: [ModelName, string][] = [
   ["gpt-5.5-pro", "GPT-5.5"],
   ["gpt-5.5-instant", "GPT-5.5 Instant"],
   ["gpt-5.5", "Thinking 5.5"],
-  ["gpt-5.4-pro", "Pro"],
   ["gpt-5.2-thinking", "GPT-5.2 Thinking"],
   ["gpt-5.2-instant", "GPT-5.2 Instant"],
-  ["gpt-5.2-pro", "Pro"],
-  ["gpt-5.1-pro", "Pro"],
-  ["gpt-5-pro", "Pro"],
-  // Base models last (least specific)
   ["gpt-5.4", "Thinking 5.4"],
   ["gpt-5.2", "GPT-5.2"], // Selects "Auto" in ChatGPT UI
-  ["gpt-5.1", "GPT-5.2"], // Legacy alias → Auto
   ["gemini-3.1-flash-lite", "Gemini 3.1 Flash-Lite"],
   ["gemini-3.5-flash", "Gemini 3.5 Flash"],
   ["gemini-3.1-pro", "Gemini 3.1 Pro"],
   ["gemini-3-pro", "Gemini 3.1 Pro"],
   ["gemini-3-pro-deep-think", "gemini-3-deep-think"],
-];
+]);
 
-export interface BrowserFlagOptions {
-  browserChromeProfile?: string;
-  browserChromePath?: string;
-  browserCookiePath?: string;
-  browserAttachRunning?: boolean;
+export interface BrowserFlagOptions extends BrowserDefaultsOptions<string> {
+  model: ModelName;
   browserTab?: string;
-  chatgptUrl?: string;
-  browserUrl?: string;
-  browserTimeout?: string;
-  browserInputTimeout?: string;
-  browserApprovalWait?: string;
-  browserAttachmentTimeout?: string;
-  browserRecheckDelay?: string;
-  browserRecheckTimeout?: string;
-  browserReuseWait?: string;
-  browserProfileLockTimeout?: string;
-  browserMaxConcurrentTabs?: string;
-  browserAutoReattachDelay?: string;
-  browserAutoReattachInterval?: string;
-  browserAutoReattachTimeout?: string;
-  browserCookieWait?: string;
-  browserCookieSync?: boolean;
   browserNoCookieSync?: boolean;
   browserInlineCookiesFile?: string;
   browserCookieNames?: string;
   browserInlineCookies?: string;
-  browserHeadless?: boolean;
-  browserHideWindow?: boolean;
-  browserNoFocus?: boolean;
-  browserKeepBrowser?: boolean;
-  browserManualLogin?: boolean;
-  browserManualLoginProfileDir?: string | null;
-  browserManualLoginCookieSync?: boolean;
-  copyProfile?: string;
   remoteHost?: string;
-  /** Thinking time intensity: 'light', 'standard', 'extended', 'extra-high', 'pro', 'heavy' */
-  browserThinkingTime?: ThinkingTimeLevel;
-  browserResearch?: BrowserResearchMode;
-  browserArchive?: BrowserArchiveMode;
-  browserCaptureProviderNative?: boolean;
   browserModelLabel?: string;
   /** Original model request before browser alias normalization. */
   browserRequestedModel?: ModelName;
-  browserModelStrategy?: BrowserModelStrategy;
   browserAllowCookieErrors?: boolean;
-  remoteChrome?: string;
-  browserPort?: number;
   browserDebugPort?: number;
-  model: ModelName;
   verbose?: boolean;
 }
 
 export function normalizeChatGptModelForBrowser(model: ModelName): ModelName {
-  const normalized = model.toLowerCase() as ModelName;
+  const normalized = model.toLowerCase();
+  if (normalized === "latest") return DEFAULT_MODEL;
   // Browser-only alias: gpt-6-pro keeps its name so the Pro tier default survives (label "GPT-6").
   if (isGpt6ProAlias(normalized)) {
-    return "gpt-6-pro" as ModelName;
+    return "gpt-6-pro";
   }
   if (isGpt6Alias(normalized)) {
     return "gpt-6-astra";
@@ -131,31 +94,22 @@ export function normalizeChatGptModelForBrowser(model: ModelName): ModelName {
     normalized === "gpt-5.5-pro" ||
     normalized === "gpt-5.5-instant" ||
     normalized === "gpt-5.5" ||
-    normalized === "gpt-5.4"
+    normalized === "gpt-5.4" ||
+    normalized === "gpt-5.2-thinking" ||
+    normalized === "gpt-5.2-instant"
   ) {
     return normalized;
   }
 
-  // Pro variants: resolve to the latest Pro model in ChatGPT.
   if (isCurrentChatGptProAlias(normalized)) {
     return "gpt-5.6-sol";
   }
 
-  // Explicit model variants: keep as-is (they have their own browser labels)
-  if (normalized === "gpt-5.2-thinking" || normalized === "gpt-5.2-instant") {
-    return normalized;
-  }
-
-  // Legacy aliases: map to base GPT-5.2 (Auto)
-  if (normalized === "gpt-5.1") {
-    return "gpt-5.2";
-  }
-
-  return model;
+  return normalized === "gpt-5.1" ? "gpt-5.2" : model;
 }
 
 // Documented spellings only: gpt-6, gpt-6-astra, gpt-6-pro (plus their label forms such as
-// "GPT-6 Pro") and "latest" map to ChatGPT's "GPT-6" model. Any other gpt-6-* id (gpt-6-codex,
+// "GPT-6 Pro") map to ChatGPT's "GPT-6" model. Any other gpt-6-* id (gpt-6-codex,
 // gpt-6-custom, ...) is not an alias and must pass through unchanged for custom/OpenRouter use.
 const GPT6_ALIAS_PATTERN = /^gpt[-_ ]?6(?:[-_ ](?:astra|pro))?$/;
 const GPT6_PRO_ALIAS_PATTERN = /^gpt[-_ ]?6[-_ ]pro$/;
@@ -169,7 +123,7 @@ export function isGpt6ProAlias(model: string | undefined): boolean {
   return GPT6_PRO_ALIAS_PATTERN.test(model?.trim().toLowerCase() ?? "");
 }
 
-export function isCurrentChatGptProAlias(model: string | undefined): boolean {
+function isCurrentChatGptProAlias(model: string | undefined): boolean {
   return CURRENT_CHATGPT_PRO_ALIASES.has(model?.trim().toLowerCase() ?? "");
 }
 
@@ -183,14 +137,24 @@ export function resolveDefaultBrowserThinkingTime({
   modelStrategy?: BrowserModelStrategy;
 }): ThinkingTimeLevel | undefined {
   const strategy = normalizeBrowserModelStrategy(modelStrategy) ?? DEFAULT_MODEL_STRATEGY;
-  if (strategy !== "select") return undefined;
-  const normalizedModel = normalizeChatGptModelForBrowser(model as ModelName);
+  if (strategy !== "select" && strategy !== "strict") return undefined;
+  const normalizedModel = normalizeChatGptModelForBrowser(model);
   return isCurrentChatGptProAlias(requestedModel ?? model) ||
     isGpt6ProAlias(requestedModel ?? model) ||
     normalizedModel === "gpt-6-pro" ||
     normalizedModel === "gpt-5.5-pro"
     ? "pro"
     : undefined;
+}
+
+export function assertBrowserThinkingTarget(
+  desiredModel: string | undefined,
+  level?: ThinkingTimeLevel,
+  strategy: BrowserModelStrategy = DEFAULT_MODEL_STRATEGY,
+): void {
+  if (strategy === "select" || strategy === "strict") {
+    assertSupportedThinkingLevel(desiredModel, level);
+  }
 }
 
 export async function buildBrowserConfig(
@@ -232,6 +196,10 @@ export async function buildBrowserConfig(
       modelStrategy,
     });
   assertBrowserModelAvailable(options.model, modelStrategy);
+  const desiredModel = shouldUseOverride
+    ? desiredModelOverride
+    : mapModelToBrowserLabel(options.model);
+  assertBrowserThinkingTarget(desiredModel, thinkingTime, modelStrategy);
   const cookieNames = parseCookieNames(
     options.browserCookieNames ?? process.env.ORACLE_BROWSER_COOKIE_NAMES,
   );
@@ -249,105 +217,77 @@ export async function buildBrowserConfig(
     inline = undefined;
   }
 
-  let remoteChrome: { host: string; port: number } | undefined;
-  if (options.remoteChrome) {
-    remoteChrome = parseRemoteChromeTarget(options.remoteChrome);
-  }
+  const remoteChrome = options.remoteChrome
+    ? parseRemoteChromeTarget(options.remoteChrome)
+    : undefined;
   const attachRunning = options.browserAttachRunning === true;
-  validateAttachRunningOptions(options, {
-    attachRunning,
-    hasInlineCookies: Boolean(inline?.cookies),
-  });
+  if (attachRunning) validateAttachRunningOptions(options, Boolean(inline?.cookies));
   const rawUrl = options.chatgptUrl ?? options.browserUrl;
   const url = rawUrl ? normalizeChatgptUrl(rawUrl, CHATGPT_URL) : undefined;
 
-  const desiredModel = isChatGptModel
-    ? mapModelToBrowserLabel(options.model)
-    : shouldUseOverride
-      ? desiredModelOverride
-      : mapModelToBrowserLabel(options.model);
-
   return {
-    chromeProfile: options.copyProfile
-      ? (options.browserChromeProfile ?? null)
-      : (options.browserChromeProfile ?? DEFAULT_CHROME_PROFILE),
+    chromeProfile: options.browserChromeProfile ?? (options.copyProfile ? null : "Default"),
     chromePath: options.browserChromePath ?? null,
     chromeCookiePath: options.browserCookiePath ?? null,
     attachRunning,
     url,
     debugPort: selectBrowserPort(options),
-    timeoutMs: options.browserTimeout
-      ? parseBrowserDuration(
-          options.browserTimeout,
-          "--browser-timeout",
-          DEFAULT_BROWSER_TIMEOUT_MS,
-        )
-      : undefined,
-    inputTimeoutMs: options.browserInputTimeout
-      ? parseBrowserDuration(
-          options.browserInputTimeout,
-          "--browser-input-timeout",
-          DEFAULT_BROWSER_INPUT_TIMEOUT_MS,
-        )
-      : undefined,
+    timeoutMs: parseBrowserDuration(
+      options.browserTimeout,
+      "--browser-timeout",
+      DEFAULT_BROWSER_CONFIG.timeoutMs,
+    ),
+    inputTimeoutMs: parseBrowserDuration(
+      options.browserInputTimeout,
+      "--browser-input-timeout",
+      DEFAULT_BROWSER_CONFIG.inputTimeoutMs,
+    ),
     approvalWaitMs: resolveBrowserApprovalWait(options.browserApprovalWait),
-    attachmentTimeoutMs: options.browserAttachmentTimeout
-      ? parseBrowserDuration(
-          options.browserAttachmentTimeout,
-          "--browser-attachment-timeout",
-          DEFAULT_BROWSER_ATTACHMENT_TIMEOUT_MS,
-        )
-      : undefined,
-    assistantRecheckDelayMs: options.browserRecheckDelay
-      ? parseBrowserDuration(options.browserRecheckDelay, "--browser-recheck-delay", 0)
-      : undefined,
-    assistantRecheckTimeoutMs: options.browserRecheckTimeout
-      ? parseBrowserDuration(
-          options.browserRecheckTimeout,
-          "--browser-recheck-timeout",
-          DEFAULT_BROWSER_RECHECK_TIMEOUT_MS,
-        )
-      : undefined,
-    reuseChromeWaitMs: options.browserReuseWait
-      ? parseBrowserDuration(options.browserReuseWait, "--browser-reuse-wait", 0)
-      : undefined,
-    profileLockTimeoutMs: options.browserProfileLockTimeout
-      ? parseBrowserDuration(options.browserProfileLockTimeout, "--browser-profile-lock-timeout", 0)
-      : undefined,
+    attachmentTimeoutMs: parseBrowserDuration(
+      options.browserAttachmentTimeout,
+      "--browser-attachment-timeout",
+      DEFAULT_BROWSER_CONFIG.attachmentTimeoutMs,
+    ),
+    assistantRecheckDelayMs: parseBrowserDuration(
+      options.browserRecheckDelay,
+      "--browser-recheck-delay",
+    ),
+    assistantRecheckTimeoutMs: parseBrowserDuration(
+      options.browserRecheckTimeout,
+      "--browser-recheck-timeout",
+      DEFAULT_BROWSER_CONFIG.assistantRecheckTimeoutMs,
+    ),
+    reuseChromeWaitMs: parseBrowserDuration(options.browserReuseWait, "--browser-reuse-wait"),
+    profileLockTimeoutMs: parseBrowserDuration(
+      options.browserProfileLockTimeout,
+      "--browser-profile-lock-timeout",
+    ),
     maxConcurrentTabs: parseMaxConcurrentTabs(options.browserMaxConcurrentTabs),
-    autoReattachDelayMs: options.browserAutoReattachDelay
-      ? parseBrowserDuration(options.browserAutoReattachDelay, "--browser-auto-reattach-delay", 0)
-      : undefined,
-    autoReattachIntervalMs: options.browserAutoReattachInterval
-      ? parseBrowserDuration(
-          options.browserAutoReattachInterval,
-          "--browser-auto-reattach-interval",
-          0,
-        )
-      : undefined,
-    autoReattachTimeoutMs: options.browserAutoReattachTimeout
-      ? parseBrowserDuration(
-          options.browserAutoReattachTimeout,
-          "--browser-auto-reattach-timeout",
-          DEFAULT_BROWSER_AUTO_REATTACH_TIMEOUT_MS,
-        )
-      : undefined,
-    cookieSyncWaitMs: options.browserCookieWait
-      ? parseBrowserDuration(options.browserCookieWait, "--browser-cookie-wait", 0)
-      : undefined,
+    autoReattachDelayMs: parseBrowserDuration(
+      options.browserAutoReattachDelay,
+      "--browser-auto-reattach-delay",
+    ),
+    autoReattachIntervalMs: parseBrowserDuration(
+      options.browserAutoReattachInterval,
+      "--browser-auto-reattach-interval",
+    ),
+    autoReattachTimeoutMs: parseBrowserDuration(
+      options.browserAutoReattachTimeout,
+      "--browser-auto-reattach-timeout",
+      DEFAULT_BROWSER_CONFIG.autoReattachTimeoutMs,
+    ),
+    cookieSyncWaitMs: parseBrowserDuration(options.browserCookieWait, "--browser-cookie-wait"),
     cookieSync: inline?.cookies?.length
       ? true
       : options.browserNoCookieSync
         ? false
-        : options.browserCookieSync === true || options.browserManualLoginCookieSync === true
-          ? true
-          : undefined,
+        : chromeCookieSyncRequested || undefined,
     cookieNames,
     inlineCookies: inline?.cookies,
     inlineCookiesSource: inline?.source ?? null,
     headless: options.browserHeadless === true ? true : undefined,
     keepBrowser: options.browserKeepBrowser ? true : undefined,
-    manualLogin: options.browserManualLogin === undefined ? undefined : options.browserManualLogin,
+    manualLogin: options.browserManualLogin,
     manualLoginProfileDir: options.browserManualLoginProfileDir ?? undefined,
     manualLoginCookieSync: inline?.cookies?.length ? true : options.browserManualLoginCookieSync,
     copyProfileSource: options.copyProfile ?? undefined,
@@ -363,17 +303,14 @@ export async function buildBrowserConfig(
     remoteChrome,
     browserTabRef: options.browserTab ?? undefined,
     thinkingTime,
-    researchMode:
-      options.browserResearch === "deep" || options.browserResearch === "search"
-        ? options.browserResearch
-        : "off",
+    researchMode: normalizeResearchMode(options.browserResearch),
     archiveConversations: options.browserArchive,
     captureProviderNative: options.browserCaptureProviderNative,
   };
 }
 
 function assertBrowserModelAvailable(model: ModelName, modelStrategy: BrowserModelStrategy): void {
-  if (modelStrategy !== "select") return;
+  if (modelStrategy !== "select" && modelStrategy !== "strict") return;
   const normalized = normalizeChatGptModelForBrowser(model);
   if (
     normalized !== "gpt-5.2" &&
@@ -389,17 +326,8 @@ function assertBrowserModelAvailable(model: ModelName, modelStrategy: BrowserMod
 
 function validateAttachRunningOptions(
   options: BrowserFlagOptions,
-  {
-    attachRunning,
-    hasInlineCookies,
-  }: {
-    attachRunning: boolean;
-    hasInlineCookies: boolean;
-  },
+  hasInlineCookies: boolean,
 ): void {
-  if (!attachRunning) {
-    return;
-  }
   const conflicts = [
     options.browserChromeProfile ? "--browser-chrome-profile" : null,
     options.browserCookiePath ? "--browser-cookie-path" : null,
@@ -439,10 +367,15 @@ function parseMaxConcurrentTabs(raw?: string): number | undefined {
   if (!Number.isFinite(value) || value <= 0) {
     throw new Error(`Invalid browser max concurrent tabs: ${raw}. Expected a positive integer.`);
   }
-  return Math.trunc(value);
+  return value;
 }
 
-function parseBrowserDuration(raw: string, optionName: string, fallbackMs: number): number {
+function parseBrowserDuration(
+  raw: string | undefined,
+  optionName: string,
+  fallbackMs = 0,
+): number | undefined {
+  if (!raw) return undefined;
   const parsed = parseDuration(raw, Number.NaN);
   if (Number.isFinite(parsed)) return parsed;
   console.log(
@@ -455,11 +388,10 @@ function parseBrowserDuration(raw: string, optionName: string, fallbackMs: numbe
 
 export function mapModelToBrowserLabel(model: ModelName): string {
   const normalized = normalizeChatGptModelForBrowser(model);
-  // Iterate ordered array to find first match (most specific first)
-  for (const [key, label] of BROWSER_MODEL_LABELS) {
-    if (key === normalized) {
-      return label;
-    }
+  const label = BROWSER_MODEL_LABELS.get(normalized);
+  if (label) return label;
+  if (normalized.startsWith("gpt-") && Object.hasOwn(MODEL_CONFIGS, normalized)) {
+    throw new Error(`${normalized} has no verified ChatGPT browser label. Use --engine api.`);
   }
   return DEFAULT_MODEL_TARGET;
 }
@@ -472,8 +404,8 @@ export function resolveBrowserModelLabel(input: string | undefined, model: Model
   const normalizedInput = trimmed.toLowerCase();
   if (
     normalizedInput === model.toLowerCase() ||
-    (isGpt6Alias(normalizedInput) && (model === "gpt-6-astra" || model === "gpt-6-pro")) ||
-    (isGpt6ProAlias(normalizedInput) && model === "gpt-6-pro")
+    (normalizedInput === "latest" && model === DEFAULT_MODEL) ||
+    (isGpt6Alias(normalizedInput) && (model === "gpt-6-astra" || model === "gpt-6-pro"))
   ) {
     return mapModelToBrowserLabel(model);
   }

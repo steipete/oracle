@@ -5,14 +5,15 @@ Responses API smoke suite. Run the browser steps whenever you touch Chrome
 automation (lifecycle, cookie sync, prompt injection, Markdown capture, etc.),
 and run the live API suite before shipping major transport changes.
 
+## Model-catalog proof without signed-in browsers
+
+For catalog-only updates, run `pnpm vitest run tests/oracle/current-models.test.ts tests/cli/runOracle/runOracle.current-models.test.ts tests/browser/modelSelection.test.ts tests/browser/thinkingTime.test.ts`. These use synthetic inputs and DOM fixtures. A bounded API smoke sends one short synthetic request each to the changed OpenAI, Claude, and Gemini defaults; record only model ID, result, and token usage. Do not run the signed-in browser suite for that task.
+
 ## Prerequisites
 
-- macOS with Chrome installed (default profile signed in to ChatGPT Pro).
-- Node 24+ and `pnpm install` already completed.
-- Headful display access (no `--browser-headless`).
-- When debugging, add `--browser-keep-browser` so Chrome stays open after Oracle exits, then connect with `pnpm exec tsx scripts/browser-tools.ts ...` (screenshot, eval, DOM picker, etc.).
-- Ensure no Chrome instances are force-terminated mid-run; let Oracle clean up once you’re done capturing state.
-- Clipboard checks (`browser-tools.ts eval "navigator.clipboard.readText()"`) trigger a permission dialog in Chrome—approve it for debugging, but remember that we can’t rely on readText in unattended runs.
+Use Node 24 or 26, run `pnpm install --frozen-lockfile` and rebuild with `pnpm build` after edits. The synthetic browser checks use disposable profiles. They need Chrome or Chromium, with `CHROME_PATH` set if discovery fails.
+
+Use a signed-in test profile and a visible browser for live ChatGPT checks. Allow the browser to finish long Pro turns. Use `--browser-keep-browser` to investigate a failure in the original tab.
 
 ## Test Cases
 
@@ -88,7 +89,7 @@ Run this whenever you touch the session store, CLI session views, or TUI wiring 
 
 Run this when touching session serialization, file IO helpers, or CLI flag plumbing.
 
-1. `ORACLE_LIVE_TEST=1 OPENAI_API_KEY=<real key> pnpm vitest run tests/live/write-output-live.test.ts --runInBand`
+1. `ORACLE_LIVE_TEST=1 pnpm vitest run tests/live/write-output-live.test.ts`
    - Expect the test to create a temp `write-output-live.md` file containing `write-output e2e`.
 2. Manual spot-check: `oracle --prompt "answer file smoke" --write-output /tmp/out.md --wait`
    - Confirm `/tmp/out.md` exists with the answer text and a trailing newline.
@@ -183,16 +184,6 @@ For service admission and cancellation, run `pnpm build && node scripts/serve-qu
 
 Document results (pass/fail, session IDs) in PR descriptions so reviewers can audit real-world behavior.
 
-## Recent Smoke Runs
-
-- 2025-11-18 — API gpt-5.1 (`api-smoke-give-two-words`): returned “blue sky” in 2.5s.
-- 2025-11-18 — API gpt-5.1-pro (`api-smoke-pro-three-words`): completed in 3m08s with “Fast API verification”.
-- 2025-11-18 — Browser gpt-5.1 Instant (`browser-smoke-instant-two-words`): completed in ~10s; replied with a clarification prompt.
-- 2025-11-18 — Browser gpt-5.1-pro (`browser-smoke-pro-three-words`): completed in ~1m33s; response noted “Search tool used.”.
-- 2025-11-18 (rerun) — API gpt-5.1 (`api-smoke-give-two-words`): reconfirmed OK; same answer + cost bracket.
-- 2025-11-18 (rerun) — Browser gpt-5.1-pro (`browser-smoke-pro-three-words`): reconfirmed OK; included heartbeat progress and search tool note.
-- 2025-11-20 — Browser gpt-5.1 via `oracle serve` (remote host on same Mac): fetched https://example.com; title “Example Domain”; first sentence “This domain is for use in documentation examples without needing permission.” (ran via tmux sessions `oracle-serve` and `oracle-client`).
-
 ## Browser Regression Checklist (manual)
 
 Run these four smoke tests whenever we touch browser automation:
@@ -215,7 +206,7 @@ Confirm the logs report a verified GPT-5.5 model followed by `Thinking time: Pro
 
 2d. **GPT-6 radio with Pro effort and legacy Latest compatibility**
 `pnpm run oracle -- --engine browser --browser-manual-login --model gpt-6-pro --prompt "Reply exactly CHECK_GPT6_PRO_OK."`
-On an account whose model radio reads `GPT-6`, confirm the logs report `Model picker: GPT-6` followed by `Thinking time: Pro` before prompt submission. Before this fix, selection stops with `Unable to find model option matching "Latest"` even though `GPT-6` is listed among the available options. Exercise both an already-selected GPT-6 radio with a version-less `Pro` composer pill and a tab starting on GPT-5.6 Sol. Repeat with `--model latest --browser-thinking-time pro`: it must resolve to the same GPT-6 target. Existing `Latest`, Japanese `最新`, and Korean `최신` radios must remain supported when GPT-6 is absent. If Pro is unavailable, the run must fail before submission rather than downgrade. Never click "Answer now".
+On an account whose model radio reads `GPT-6`, confirm the logs report `Model picker: GPT-6` followed by `Thinking time: Pro` before prompt submission. Before this fix, selection stops with `Unable to find model option matching "Latest"` even though `GPT-6` is listed among the available options. Exercise both an already-selected GPT-6 radio with a version-less `Pro` composer pill and a tab starting on GPT-5.6 Sol. Repeat with `--model latest --browser-thinking-time pro`: it must reject Pro before launch. With `--model latest --browser-thinking-time high`, verify GPT-6.3 Astra, never 6.2 or a generic GPT-6 label. Existing `Latest`, Japanese `最新`, and Korean `최신` radios must remain supported when GPT-6 is absent. If Pro is unavailable, the run must fail before submission rather than downgrade. Never click "Answer now".
 
 3. **GPT-5.5 + attachment**
    Prepare `/tmp/browser-md.txt` with a short note, then run
@@ -343,27 +334,9 @@ Use this when you need to inspect the live ChatGPT composer (DOM state, markdown
 
 > **Tip:** Running `npx chrome-devtools-mcp@latest --help` lists additional switches (custom Chrome binary, headless, viewport, etc.).
 
-## Responses API Live Smoke Tests
+## Responses API live tests
 
-These Vitest cases hit the real OpenAI API to exercise both transports:
-
-1. Export a real key and explicitly opt in (default runs stay fast):
-   ```bash
-   export OPENAI_API_KEY=sk-...
-   export ORACLE_LIVE_TEST=1
-   pnpm vitest run tests/live/openai-live.test.ts
-   ```
-2. The first two tests target the standard GPT-5 (`gpt-5.1` / `gpt-5.2`) foreground
-   streaming paths. The later background tests send `gpt-5.5-pro` and GPT-5.6 Sol
-   with Pro mode and max reasoning effort prompts and expect the CLI to stay in
-   background mode until OpenAI finishes (up to 30 minutes).
-3. Watch the console for `Reconnected to OpenAI background response...` if
-   you're debugging transport flakiness; the test will fail if the response
-   status isn't `completed` or if the text doesn't contain the hard-coded
-   smoke strings.
-
-Skip these unless you're intentionally validating the production API; they are
-fully gated behind `ORACLE_LIVE_TEST=1` to avoid accidental CI runs.
+With `OPENAI_API_KEY` configured, `pnpm test:pro` runs the full OpenAI live suite. It covers foreground streaming and background Pro responses. Allow up to 30 minutes and expect real API usage. On a reconnect, check that the final status is `completed` and the response includes the expected marker.
 
 ### Opt-in background browser input
 

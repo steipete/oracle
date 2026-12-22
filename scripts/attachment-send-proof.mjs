@@ -13,10 +13,12 @@ import {
   uploadAttachmentFile,
   waitForAttachmentCompletion,
   waitForUserTurnAttachments,
+  buildUserTurnAttachmentExpressionForTest,
 } from "../dist/src/browser/actions/attachments.js";
 import { uploadAttachmentViaDataTransfer } from "../dist/src/browser/actions/remoteFileTransfer.js";
 import { buildAttachmentEvidenceExpression } from "../dist/src/browser/actions/attachmentEvidence.js";
 import {
+  clearPromptComposer,
   submitPrompt,
   buildAttachmentReadyExpressionForTest,
 } from "../dist/src/browser/actions/promptComposer.js";
@@ -66,6 +68,123 @@ try {
     );
     return response.result.value;
   };
+  const checkTurn = async (markup, expectedPromptPrefix, expected) => {
+    const html = `<article data-testid="conversation-turn-0" data-message-author-role="user">${markup}</article>`;
+    await evaluate(`document.body.innerHTML = ${JSON.stringify(html)}`);
+    const value = await evaluate(
+      buildUserTurnAttachmentExpressionForTest({ expectedPromptPrefix }),
+    );
+    assert.partialDeepStrictEqual(value, { ok: true, promptMatches: true, ...expected }, markup);
+    return value;
+  };
+  const chip = '<div data-testid="attachment-chip">report.pdf</div>';
+  const bubble = '<div data-user-message-bubble="true">Review</div>';
+  const cards = (content) => `<div data-testid="attachments">${content}</div>`;
+  const tile = (content) => `<div data-testid="file-attachment">${content}</div>`;
+  const legacy =
+    '<div class="border-token-border-default border rounded-xl"><div class="truncate font-semibold">2 files.zip</div><div>Zip Archive</div></div>';
+
+  for (const message of ["Do not build", "Build nothing", "B"]) {
+    await checkTurn(chip + message, "**Build**", { promptMatches: false });
+    await checkTurn(chip + `<div data-user-message-bubble="true">${message}</div>`, "**Build**", {
+      promptMatches: false,
+    });
+  }
+  await checkTurn(chip + bubble, "`report.pdf`", { promptMatches: false });
+  await checkTurn(
+    `<div data-user-message-bubble="true">${tile("report.pdf")}Review</div>`,
+    "Review",
+    {
+      attachmentUiCount: 1,
+      text: "report.pdf",
+    },
+  );
+  await checkTurn(chip + "Different question", "`report.pdf`", { promptMatches: false });
+  await checkTurn("Review report.pdf with 2 files", "Review **report.pdf** with 2 files", {
+    hasAttachmentUi: false,
+    text: "",
+    fileCount: 0,
+  });
+  await checkTurn(
+    'Review the <a href="https://example.org" title="File guide">guide</a>',
+    'Review the [guide](https://example.org "File guide")',
+    { hasAttachmentUi: false, attrs: [] },
+  );
+  await checkTurn(
+    '<h4 class="sr-only">あなた:</h4>' + chip + "Review <b>this</b>",
+    "Review **this**",
+    {},
+  );
+  await checkTurn(
+    'あなた:<div data-message-author-role="user">Review this</div>',
+    "Review **this**",
+    {},
+  );
+  await checkTurn(
+    chip + "<ul><li>Review</li></ul><ol><li>Build</li></ol>",
+    "- Review\n\n1. Build",
+    {},
+  );
+  await checkTurn(chip + "Check <strong>this</strong>.", "Check **this**.", {});
+  await checkTurn("Check<div>1 file</div>", "Check\n1 file", {
+    attachmentUiCount: 0,
+    fileCount: 0,
+  });
+  await checkTurn(legacy + '<div class="user-message-bubble-color">Review</div>', "Review", {
+    attachmentUiCount: 1,
+    fileCount: 0,
+    text: "2 files.zip zip archive",
+  });
+  await checkTurn('<a download href="#">2 files to review.pdf</a>Review', "Review", {
+    attachmentUiCount: 1,
+    fileCount: 0,
+  });
+  await checkTurn(
+    '<a href="#" aria-label="Download attachment report.pdf">report.pdf</a>' + bubble,
+    "Review",
+    { attachmentUiCount: 1 },
+  );
+  const namesOnly = await checkTurn(
+    cards('<span aria-label="report.pdf"></span>') + '<span title="index.ts"></span>' + bubble,
+    "Review",
+    {},
+  );
+  assert.deepEqual(namesOnly.attrs, ["report.pdf", "index.ts"]);
+  for (const button of [
+    "<button><span>3 files</span></button>",
+    '<button><span aria-label="3 files">View 3 files</span></button>',
+    '<button data-tooltip="Open 3 attachments">View</button>',
+    "<button>Download all 3 files</button>",
+  ]) {
+    await checkTurn(button + bubble, "Review", { fileCount: 3, attachmentUiCount: 0 });
+    await checkTurn(button + "Review", "Review", { fileCount: 3, attachmentUiCount: 0 });
+    await checkTurn(cards(button) + bubble, "Review", { fileCount: 3 });
+  }
+  await checkTurn(chip + "<button>1 file</button>" + bubble, "Review", {
+    fileCount: 1,
+    attachmentUiCount: 1,
+  });
+  await checkTurn("<span>3 files</span>" + bubble, "Review", { fileCount: 3 });
+  for (const item of [
+    tile('<img alt="Image">'),
+    '<div data-testid="attachment-preview"><img alt="Image"></div>',
+    chip,
+    '<button aria-label="Open attachment"></button>',
+    '<button aria-label="Open file"></button>',
+    '<button title="Open file"></button>',
+  ]) {
+    await checkTurn(cards(item + item) + bubble, "Review", { attachmentUiCount: 2 });
+  }
+  await checkTurn(
+    tile('<span title="File preview"></span><button aria-label="Download file"></button>') + bubble,
+    "Review",
+    { attachmentUiCount: 1 },
+  );
+  await checkTurn(tile(legacy + '<a download href="#">Save</a>') + bubble, "Review", {
+    attachmentUiCount: 1,
+  });
+  await checkTurn(cards("<span>3 files</span>") + bubble, "Review", { fileCount: 3 });
+
   const jpeg = await evaluate(`(() => {
     const canvas = document.createElement('canvas'); canvas.width = 1100; canvas.height = 100;
     const ctx = canvas.getContext('2d'); ctx.fillStyle = 'white'; ctx.fillRect(0, 0, 1100, 100);
@@ -100,10 +219,19 @@ try {
     if (${offscreen}) document.querySelector('#spacer').style.height = '1600px';
     const commit = () => {
       const editor = document.querySelector('#prompt-textarea'); const prompt = editor.value;
+      window.proof.sentPrompt = prompt;
       setTimeout(() => {
         const article = document.createElement('article'); article.dataset.testid = 'conversation-turn-' + (++window.proof.commits); article.dataset.messageAuthorRole = 'user'; article.dataset.messageId = 'attachment-user-' + window.proof.commits;
-        const text = document.createElement('p'); text.textContent = prompt; article.append(text);
         for (const file of window.proofFiles) { const tile = document.createElement('div'); tile.dataset.testid = 'attachment-chip'; tile.textContent = file.name; article.append(tile); }
+        const text = document.createElement('p');
+        const [before, code, after] = prompt.split('\`');
+        text.append(before);
+        if (code) {
+          const inline = document.createElement('code');
+          inline.textContent = code;
+          text.append(inline, after);
+        }
+        article.append(text);
         document.querySelector('#turns').append(article); editor.value = ''; document.querySelector('#chips').replaceChildren();
       }, 2500);
     };
@@ -178,6 +306,9 @@ try {
       /Attachments never reached the exact ready send button/,
     );
     assert.equal(await evaluate("window.proof.clicks + window.proof.enters"), 0);
+    // Match the CLI retry path. The blocked upload left an unsent draft in the editor.
+    await clearPromptComposer(Runtime, logger);
+    assert.equal(await evaluate('document.querySelector("#prompt-textarea").value'), "");
     await evaluate('document.querySelector("#upload-progress").style.opacity = "0"');
     assert.equal(await evaluate(buildAttachmentReadyExpressionForTest(names)), true);
     await evaluate('document.querySelector("#upload-progress").style.opacity = "1"');
@@ -247,7 +378,9 @@ try {
       },
     };
     const prompt =
-      "Read the three attached public synthetic fixtures. Return each test-token-not-real marker.";
+      mode === "local"
+        ? "Read the three attached public synthetic fixtures. Return each test-token-not-real marker."
+        : "Read the three attached public synthetic fixtures. Return each `test-token-not-real` marker.";
     const attachmentNavigationUrl = await evaluate("location.href");
     const started = Date.now();
     const turns = await submitPrompt(
@@ -273,6 +406,7 @@ try {
     );
     await new Promise((resolve) => setTimeout(resolve, 700));
     const state = await evaluate("window.proof");
+    assert.equal(state.sentPrompt, prompt);
     assert.deepEqual(state.assignments, names);
     assert.equal(state.clicks, 1);
     assert.equal(state.enters, 0);

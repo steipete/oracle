@@ -1,7 +1,7 @@
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import {
   appendArtifacts,
   resolveSessionArtifactsDir,
@@ -13,17 +13,21 @@ import {
   writeBinaryBrowserArtifact,
   __test__,
 } from "../../src/browser/artifacts.js";
+import { createStoredZip } from "../../src/browser/zipBundle.js";
 import { setOracleHomeDirOverrideForTest } from "../../src/oracleHome.js";
 
 describe("browser session artifacts", () => {
-  afterEach(() => {
+  let tmpHome: string;
+  beforeEach(async () => {
+    tmpHome = await fs.mkdtemp(path.join(os.tmpdir(), "oracle-artifacts-"));
+    setOracleHomeDirOverrideForTest(tmpHome);
+  });
+  afterEach(async () => {
     setOracleHomeDirOverrideForTest(null);
+    await fs.rm(tmpHome, { recursive: true, force: true });
   });
 
   test("writes Deep Research reports into the session artifacts directory", async () => {
-    const tmpHome = await fs.mkdtemp(path.join(os.tmpdir(), "oracle-artifacts-"));
-    setOracleHomeDirOverrideForTest(tmpHome);
-
     const artifact = await saveDeepResearchReportArtifact({
       sessionId: "steam-export-audit",
       reportMarkdown:
@@ -44,9 +48,6 @@ describe("browser session artifacts", () => {
   });
 
   test("does not save tool-call placeholders as Deep Research reports", async () => {
-    const tmpHome = await fs.mkdtemp(path.join(os.tmpdir(), "oracle-artifacts-"));
-    setOracleHomeDirOverrideForTest(tmpHome);
-
     await expect(
       saveDeepResearchReportArtifact({
         sessionId: "tool-placeholder",
@@ -56,9 +57,6 @@ describe("browser session artifacts", () => {
   });
 
   test("does not save Deep Research planning panels as reports", async () => {
-    const tmpHome = await fs.mkdtemp(path.join(os.tmpdir(), "oracle-artifacts-"));
-    setOracleHomeDirOverrideForTest(tmpHome);
-
     await expect(
       saveDeepResearchReportArtifact({
         sessionId: "planning-placeholder",
@@ -69,9 +67,6 @@ describe("browser session artifacts", () => {
   });
 
   test("writes a transcript with prompt, answer, conversation URL, and artifact references", async () => {
-    const tmpHome = await fs.mkdtemp(path.join(os.tmpdir(), "oracle-transcript-"));
-    setOracleHomeDirOverrideForTest(tmpHome);
-
     const transcript = await saveBrowserTranscriptArtifact({
       sessionId: "browser-answer",
       prompt: "What changed?",
@@ -97,9 +92,6 @@ describe("browser session artifacts", () => {
   });
 
   test("writes binary file artifacts into the session artifacts directory", async () => {
-    const tmpHome = await fs.mkdtemp(path.join(os.tmpdir(), "oracle-file-artifacts-"));
-    setOracleHomeDirOverrideForTest(tmpHome);
-
     const artifact = await writeBinaryBrowserArtifact({
       sessionId: "browser-files",
       kind: "file",
@@ -127,44 +119,37 @@ describe("browser session artifacts", () => {
     await expect(fs.readFile(artifact!.path)).resolves.toEqual(Buffer.from([1, 2, 3]));
   });
 
-  test("validates empty ZIP central directory metadata", () => {
-    const emptyZip = Buffer.from([
-      0x50, 0x4b, 0x05, 0x06, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-      0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    ]);
+  test("reports the same ZIP metadata errors in memory and on disk", async () => {
+    const empty = createStoredZip([]);
+    const invalidRange = Buffer.from(empty);
+    invalidRange.writeUInt32LE(1, 12);
+    const localHeader = createStoredZip([{ path: "a", content: "b" }]).subarray(0, 30);
+    const target = path.join(tmpHome, "archive.zip");
 
-    expect(validateZipBuffer(emptyZip)).toEqual({ type: "zip", ok: true });
-    expect(validateZipBuffer(Buffer.from([1, 2, 3]))).toEqual({
-      type: "zip",
-      ok: false,
-      error: "zip-too-small",
-    });
+    for (const [contents, error] of [
+      [empty, null],
+      [Buffer.alloc(3), "zip-too-small"],
+      [Buffer.alloc(22), "zip-magic-mismatch"],
+      [localHeader, "zip-central-directory-missing"],
+      [invalidRange, "zip-central-directory-out-of-range"],
+      [Buffer.concat([empty, Buffer.from("extra")]), "zip-eocd-size-mismatch"],
+    ] as const) {
+      await fs.writeFile(target, contents);
+      const expected = error ? { type: "zip", ok: false, error } : { type: "zip", ok: true };
+      expect(validateZipBuffer(contents)).toEqual(expected);
+      await expect(validateArtifactFile({ path: target })).resolves.toEqual(expected);
+    }
   });
 
-  test("validates ZIP files from bounded file windows", async () => {
-    const tmpHome = await fs.mkdtemp(path.join(os.tmpdir(), "oracle-zip-file-validation-"));
-    const emptyZip = Buffer.from([
-      0x50, 0x4b, 0x05, 0x06, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-      0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    ]);
-    const validPath = path.join(tmpHome, "valid.zip");
-    const invalidPath = path.join(tmpHome, "invalid.zip");
-    await fs.writeFile(validPath, emptyZip);
-    await fs.writeFile(invalidPath, Buffer.concat([emptyZip, Buffer.from("trailing")]));
-
-    await expect(validateArtifactFile({ path: validPath, filename: "valid.zip" })).resolves.toEqual(
-      {
-        type: "zip",
-        ok: true,
-      },
-    );
-    await expect(
-      validateArtifactFile({ path: invalidPath, filename: "invalid.zip" }),
-    ).resolves.toEqual({
-      type: "zip",
-      ok: false,
-      error: "zip-eocd-size-mismatch",
-    });
+  test("uses absolute offsets when a maximum ZIP comment fills the tail window", async () => {
+    const zip = createStoredZip([{ path: "large", content: Buffer.alloc(90_000) }]);
+    zip.writeUInt16LE(0xffff, zip.length - 2);
+    const contents = Buffer.concat([zip, Buffer.alloc(0xffff)]);
+    const target = path.join(tmpHome, "max-comment.zip");
+    await fs.writeFile(target, contents);
+    const expected = { type: "zip", ok: true };
+    expect(validateZipBuffer(contents)).toEqual(expected);
+    await expect(validateArtifactFile({ path: target })).resolves.toEqual(expected);
   });
 
   test("does not classify gzip archives as ZIP files", () => {

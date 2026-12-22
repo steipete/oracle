@@ -150,10 +150,10 @@ describe("gemini-web executor", () => {
       if (source.includes("toolbox-drawer-button")) {
         return { result: { value: "clicked" } };
       }
-      if (source.includes("includes('deep think')")) {
+      if (source.includes("not-found-or-ambiguous")) {
         return { result: { value: "clicked" } };
       }
-      if (source.includes("Deselect Deep Think")) {
+      if (source.includes("Deselect")) {
         return { result: { value: true } };
       }
       if (source.includes("document.execCommand")) {
@@ -395,6 +395,64 @@ describe("gemini-web executor", () => {
     expect(connectWithNewTab).toHaveBeenCalled();
     expect(closeTab).toHaveBeenCalled();
     expect(runGeminiWebWithFallback).not.toHaveBeenCalled();
+  });
+
+  it("rejects unknown explicit DOM models before browser or HTTP activity", async () => {
+    const { createGeminiWebExecutor } = await import("../../src/gemini-web/executor.js");
+    await expect(
+      createGeminiWebExecutor({ browserMode: "dom" })({ prompt: "hello", model: "gemini-unknown" }),
+    ).rejects.toThrow("Unsupported Gemini model for explicit DOM");
+    expect(launchChrome).not.toHaveBeenCalled();
+    expect(getCookies).not.toHaveBeenCalled();
+    expect(runGeminiWebWithFallback).not.toHaveBeenCalled();
+  });
+
+  it("opts into Extended Thinking without cookies or HTTP", async () => {
+    const { createGeminiWebExecutor } = await import("../../src/gemini-web/executor.js");
+    const result = await createGeminiWebExecutor({ browserMode: "dom" })({
+      prompt: "hello",
+      model: "gemini-3.1-pro",
+      attachments: [],
+      config: { keepBrowser: false },
+    });
+    expect(result.answerText).toBe("deep-think answer");
+    expect(getCookies).not.toHaveBeenCalled();
+    expect(runGeminiWebWithFallback).not.toHaveBeenCalled();
+    const expressions = connectWithNewTab.mock.results[0].value;
+    const { client } = await expressions;
+    expect(
+      client.Runtime.evaluate.mock.calls.some(([arg]: [{ expression: string }]) =>
+        arg.expression.includes("complex problem solving"),
+      ),
+    ).toBe(true);
+  });
+
+  it("does not retry failed DOM selection over HTTP", async () => {
+    connectWithNewTab.mockResolvedValueOnce({
+      targetId: "failure",
+      client: {
+        Runtime: {
+          enable: vi.fn(),
+          evaluate: vi.fn(async ({ expression }: { expression: string }) => ({
+            result: { value: expression.includes("requiresLogin") ? { ready: true } : "not-found" },
+          })),
+        },
+        Page: { enable: vi.fn(), navigate: vi.fn() },
+        close: vi.fn(),
+      },
+    });
+    const { createGeminiWebExecutor } = await import("../../src/gemini-web/executor.js");
+    await expect(
+      createGeminiWebExecutor({ browserMode: "dom" })({
+        prompt: "hello",
+        model: "gemini-3.1-pro",
+        attachments: [],
+        config: { keepBrowser: false },
+      }),
+    ).rejects.toThrow("Extended Thinking toggle is not accessible");
+    expect(runGeminiWebWithFallback).not.toHaveBeenCalled();
+    expect(getCookies).not.toHaveBeenCalled();
+    expect(closeTab).toHaveBeenCalled();
   });
 
   it("falls back to HTTP/header path for gemini deep-think when attachments are present", async () => {

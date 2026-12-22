@@ -14,9 +14,50 @@ import {
   shouldPreferSystemTmpDirForTest,
   shouldPreserveBrowserOnErrorForTest,
 } from "../../src/browser/index.js";
+import { buildCompletionVisibilityExpressionForTest } from "../../src/browser/actions/assistantResponse.js";
 import { resolveBrowserConfig } from "../../src/browser/config.js";
 import { redactBrowserConfigForDebugLog } from "../../src/browser/configLogging.js";
 import { BrowserAutomationError } from "../../src/oracle/errors.js";
+import { buildPromptEchoMatcher } from "../../src/browser/reattachHelpers.js";
+
+describe("prompt echo recovery", () => {
+  const prompt = "Review this change";
+  const input = {
+    answerText: prompt,
+    answerMarkdown: prompt,
+    matcher: buildPromptEchoMatcher(prompt),
+    copied: false,
+    logger: () => {},
+  };
+
+  test("waits for two repeats of the longest non-echo snapshot", async ({ onTestFinished }) => {
+    vi.useFakeTimers();
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    const readSnapshot = vi
+      .fn()
+      .mockResolvedValueOnce({ text: prompt })
+      .mockResolvedValueOnce({ text: "Part" })
+      .mockResolvedValue({ text: "Complete answer" });
+    const answer = __test__.recoverPromptEcho({ ...input, readSnapshot });
+    await vi.runAllTimersAsync();
+    expect(await answer).toEqual({
+      answerText: "Complete answer",
+      answerMarkdown: "Complete answer",
+    });
+    expect(readSnapshot).toHaveBeenCalledTimes(5);
+  });
+
+  test("surfaces a terminal UI failure during echo recovery", async () => {
+    await expect(
+      __test__.recoverPromptEcho({
+        ...input,
+        readSnapshot: async () => ({ uiError: "temporary_unavailable" }),
+      }),
+    ).rejects.toMatchObject({ details: { stage: "assistant-ui-error" } });
+  });
+});
 
 describe("generated image response failures", () => {
   test("completes image generation when a detached gallery appears without answer text", async () => {
@@ -54,6 +95,23 @@ describe("generated image response failures", () => {
       details: { stage: "assistant-ui-error", code: "chatgpt-ui-warning" },
     });
     expect(evaluate).toHaveBeenCalledOnce();
+  });
+
+  test("does not accept chrome text just because the html quotes an estuary file URL", async () => {
+    const evaluate = vi.fn(async ({ expression }: { expression: string }) => ({
+      result: {
+        value: expression.includes("const isGeneratedImage")
+          ? []
+          : {
+              text: "Edit",
+              html: "<p>See /backend-api/estuary/content?id=file_quoted</p>",
+              turnIndex: 2,
+            },
+      },
+    }));
+    await expect(
+      __test__.pollGeneratedImageOrTextAssistantResponse({ evaluate } as never, 100, 2),
+    ).resolves.toBeNull();
   });
 });
 
@@ -419,6 +477,53 @@ describe("manual-login profile setup gate", () => {
     expect(logger).toHaveBeenCalledWith(expect.stringContaining("[browser] Manual login required"));
   });
 
+  test("fails fast with a not-loaded error instead of waiting for a sign-in", async () => {
+    const evaluate = vi.fn().mockResolvedValue({
+      result: {
+        value: {
+          ok: false,
+          status: 0,
+          backendStatus: 0,
+          pageUrl: "about:blank",
+          error: "TypeError: Failed to fetch",
+        },
+      },
+    });
+    const logger = vi.fn();
+    const onLoginRequired = vi.fn(async () => {});
+    vi.useFakeTimers();
+    try {
+      const start = Date.now();
+      let settledAt = 0;
+      const outcome = __test__
+        .waitForLogin({
+          runtime: { evaluate } as never,
+          logger,
+          appliedCookies: 0,
+          manualLogin: true,
+          timeoutMs: 5000,
+          keepBrowser: false,
+          onLoginRequired,
+        })
+        .then(
+          () => "passed" as const,
+          (error: unknown) => {
+            settledAt = Date.now();
+            return error;
+          },
+        );
+      await vi.advanceTimersByTimeAsync(60_000);
+      const error = await outcome;
+      expect(error).toBeInstanceOf(Error);
+      expect((error as Error).message).toMatch(/^ChatGPT page did not load \(url=about:blank/);
+      expect(settledAt - start).toBeLessThan(1_000);
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(onLoginRequired).not.toHaveBeenCalled();
+    expect(logger).not.toHaveBeenCalledWith(expect.stringContaining("Manual login required"));
+  });
+
   test("fails fast for an uninitialized manual-login profile unless setup keeps Chrome open", async () => {
     const dir = await mkdtemp(path.join(os.tmpdir(), "oracle-empty-profile-"));
     try {
@@ -721,7 +826,7 @@ describe("ChatGPT UI warning detection", () => {
           if (expression.includes("extractAssistantTurn")) {
             return { result: { value: reloaded ? complete : partial } };
           }
-          if (expression.includes("Find the LAST assistant turn")) {
+          if (expression === buildCompletionVisibilityExpressionForTest(complete)) {
             return { result: { value: reloaded } };
           }
           return { result: { value: false } };

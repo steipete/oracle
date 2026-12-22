@@ -7,13 +7,14 @@ import {
   normalizeModelOption,
   inferModelFromLabel,
   resolveApiModel,
+  resolveEngineModel,
   normalizeBaseUrl,
 } from "./options.js";
 import { resolveGeminiModelId } from "../oracle/gemini.js";
 import { resolveBrowserProvider } from "../browser/provider.js";
 import { resolveOverriddenApiModel } from "../oracle/modelResolver.js";
 import { PromptValidationError } from "../oracle/errors.js";
-import { normalizeChatGptModelForBrowser, isGpt6ProAlias } from "./browserConfig.js";
+import { DEFAULT_BROWSER_MODEL, normalizeChatGptModelForBrowser } from "./browserConfig.js";
 import { resolveConfiguredMaxFileSizeBytes } from "./fileSize.js";
 import { isAzureOpenAICandidateModel } from "../oracle/providerRouting.js";
 
@@ -48,48 +49,34 @@ export function resolveRunOptionsFromConfig({
     env,
   });
   const envEnginePreference = (env.ORACLE_ENGINE ?? "").trim().toLowerCase();
-  const browserRequested = engine === "browser";
   const explicitApiEngineRequested = engine === "api" || (!engine && envEnginePreference === "api");
   const browserConfigured = userConfig?.engine === "browser" && !explicitApiEngineRequested;
   const envBrowserConfigured = !engine && envEnginePreference === "browser";
-  const browserEngineRequested = browserRequested || browserConfigured || envBrowserConfigured;
+  const browserEngineRequested = engine === "browser" || browserConfigured || envBrowserConfigured;
   const requestedModelList = Array.isArray(models) ? models : [];
   const normalizedRequestedModels = requestedModelList
     .map((entry) => normalizeModelOption(entry))
     .filter(Boolean);
 
-  const cliModelArg = normalizeModelOption(model ?? userConfig?.model) || DEFAULT_MODEL;
-  const isGpt6Pro = isGpt6ProAlias(cliModelArg);
-  const apiModel =
-    isGpt6Pro && (resolvedEngine === "browser" || browserEngineRequested)
-      ? ("gpt-6-pro" as ModelName)
-      : resolveApiModel(cliModelArg);
+  const uniqueMultiModels = Array.from(new Set(normalizedRequestedModels.map(resolveApiModel)));
+  const requestedModel = uniqueMultiModels[0] ?? normalizeModelOption(model ?? userConfig?.model);
+  const cliModelArg = requestedModel || DEFAULT_MODEL;
+  const singleBrowserModel = resolvedEngine === "browser" && !uniqueMultiModels.length;
+  const engineModel =
+    uniqueMultiModels[0] ??
+    (singleBrowserModel ? resolveEngineModel(cliModelArg) : resolveApiModel(cliModelArg));
   // Browser label inference is intentionally engine-scoped: API model ids such as
   // gpt-5.6-luna must remain provider values even though browser mode rejects
   // unrecognized GPT-5.6 picker variants.
-  const browserModel =
-    resolvedEngine === "browser"
-      ? normalizeChatGptModelForBrowser(inferModelFromLabel(cliModelArg))
-      : apiModel;
-  const isCodex = apiModel.startsWith("gpt-5.1-codex");
-  const isClaude = apiModel.startsWith("claude");
-  const isGrok = apiModel.startsWith("grok");
+  const browserModel = singleBrowserModel
+    ? normalizeChatGptModelForBrowser(inferModelFromLabel(cliModelArg))
+    : engineModel;
+  const isCodex = engineModel.startsWith("gpt-5.1-codex");
+  const isClaude = engineModel.startsWith("claude");
+  const isGrok = engineModel.startsWith("grok");
 
-  const engineWasBrowser = resolvedEngine === "browser";
-  const allModels: ModelName[] =
-    normalizedRequestedModels.length > 0
-      ? Array.from(
-          new Set(
-            normalizedRequestedModels.map((entry) =>
-              isGpt6ProAlias(entry) && (resolvedEngine === "browser" || browserEngineRequested)
-                ? ("gpt-6-pro" as ModelName)
-                : resolveApiModel(entry),
-            ),
-          ),
-        )
-      : [apiModel];
-  const browserCompatibilityModels: ModelName[] =
-    normalizedRequestedModels.length > 0 ? allModels : [browserModel ?? apiModel];
+  const allModels = uniqueMultiModels.length ? uniqueMultiModels : [engineModel];
+  const browserCompatibilityModels = uniqueMultiModels.length ? uniqueMultiModels : [browserModel];
   const hasNonBrowserCompatibleTarget =
     browserEngineRequested && browserCompatibilityModels.some((m) => !resolveBrowserProvider(m));
   if (hasNonBrowserCompatibleTarget) {
@@ -104,23 +91,16 @@ export function resolveRunOptionsFromConfig({
     Boolean(azure?.endpoint) &&
     !browserEngineRequested &&
     allModels.some(isAzureOpenAICandidateModel);
-  const engineCoercedToApi = engineWasBrowser && (isCodex || isClaude || isGrok || azureAutoApi);
+  const engineCoercedToApi =
+    resolvedEngine === "browser" && (isCodex || isClaude || isGrok || azureAutoApi);
   const fixedEngine: EngineMode =
-    isCodex || isClaude || isGrok || azureAutoApi || normalizedRequestedModels.length > 0
-      ? "api"
-      : resolvedEngine;
-  if (fixedEngine === "api") {
-    if (isGpt6ProAlias(cliModelArg)) {
-      resolveApiModel(cliModelArg);
-    }
-    for (const entry of normalizedRequestedModels) {
-      if (isGpt6ProAlias(entry)) {
-        resolveApiModel(entry);
-      }
-    }
-  }
-  // Browser runs use ChatGPT picker labels/aliases; API runs must keep API model ids intact.
-  const resolvedModel = fixedEngine === "browser" ? browserModel : apiModel;
+    engineCoercedToApi || uniqueMultiModels.length > 0 ? "api" : resolvedEngine;
+  const chosenModel =
+    fixedEngine === "browser"
+      ? requestedModel
+        ? browserModel
+        : DEFAULT_BROWSER_MODEL
+      : (uniqueMultiModels[0] ?? (engineCoercedToApi ? resolveApiModel(cliModelArg) : engineModel));
   const promptWithSuffix =
     userConfig?.promptSuffix && userConfig.promptSuffix.trim().length > 0
       ? `${prompt.trim()}\n${userConfig.promptSuffix}`
@@ -132,19 +112,15 @@ export function resolveRunOptionsFromConfig({
     userConfig?.heartbeatSeconds !== undefined ? userConfig.heartbeatSeconds * 1000 : 30_000;
   const maxFileSizeBytes = resolveConfiguredMaxFileSizeBytes(userConfig, env);
 
+  // Each panel member resolves its own provider environment in resolveProviderRoute.
+  const providerUrl = isClaude
+    ? env.ANTHROPIC_BASE_URL
+    : isGrok
+      ? env.XAI_BASE_URL
+      : env.OPENAI_BASE_URL;
   const baseUrl = normalizeBaseUrl(
-    userConfig?.apiBaseUrl ??
-      (isClaude ? env.ANTHROPIC_BASE_URL : isGrok ? env.XAI_BASE_URL : env.OPENAI_BASE_URL),
+    userConfig?.apiBaseUrl ?? (uniqueMultiModels.length ? undefined : providerUrl),
   );
-  const uniqueMultiModels: ModelName[] = normalizedRequestedModels.length > 0 ? allModels : [];
-  const includesCodexMultiModel = uniqueMultiModels.some((entry) =>
-    entry.startsWith("gpt-5.1-codex"),
-  );
-  if (includesCodexMultiModel && browserRequested) {
-    // Silent coerce; multi-model still forces API.
-  }
-
-  const chosenModel: ModelName = uniqueMultiModels[0] ?? resolvedModel;
   const apiModelOverrides = fixedEngine === "api" ? userConfig?.modelOverrides : undefined;
   const effectiveModelId = resolveEffectiveModelId(chosenModel, apiModelOverrides);
 

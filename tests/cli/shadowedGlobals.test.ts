@@ -295,3 +295,22 @@ test("root --path still includes files, even with a prompt named session", async
   expect(run.code).toBe(0);
   expect(run.stdout).toContain("source.txt");
 }, 30_000);
+
+test.each(["--render", "--render-markdown"])(
+  "%s accepts the message alias and prints a plain bundle",
+  async (flag) => {
+    const result = await oracle([
+      flag,
+      "--render-plain",
+      "--message",
+      "Review this file",
+      "--file",
+      sourceFile,
+    ]);
+    expect(result.code).toBe(0);
+    expect(result.stdout).toContain("Review this file");
+    expect(result.stdout).toContain("project source content");
+    expect(result.stdout).not.toContain("\u001b[");
+  },
+  30_000,
+);

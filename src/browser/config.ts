@@ -79,17 +79,12 @@ export function resolveBrowserConfig(
   const debugPortEnv = parseDebugPort(
     process.env.ORACLE_BROWSER_PORT ?? process.env.ORACLE_BROWSER_DEBUG_PORT,
   );
-  const envAllowCookieErrors =
-    (process.env.ORACLE_BROWSER_ALLOW_COOKIE_ERRORS ?? "").trim().toLowerCase() === "true" ||
-    (process.env.ORACLE_BROWSER_ALLOW_COOKIE_ERRORS ?? "").trim() === "1";
+  const allowCookieErrors = process.env.ORACLE_BROWSER_ALLOW_COOKIE_ERRORS?.trim();
   const envMaxConcurrentTabs = parseMaxConcurrentTabs(
     process.env.ORACLE_BROWSER_MAX_CONCURRENT_TABS,
   );
   const rawUrl = config?.chatgptUrl ?? config?.url ?? DEFAULT_BROWSER_CONFIG.url;
-  const normalizedUrl = normalizeChatgptUrl(
-    rawUrl ?? DEFAULT_BROWSER_CONFIG.url,
-    DEFAULT_BROWSER_CONFIG.url,
-  );
+  const normalizedUrl = normalizeChatgptUrl(rawUrl, DEFAULT_BROWSER_CONFIG.url);
   const desiredModel =
     config?.desiredModel ?? DEFAULT_BROWSER_CONFIG.desiredModel ?? DEFAULT_MODEL_TARGET;
   const modelStrategy =
@@ -150,7 +145,8 @@ export function resolveBrowserConfig(
     browserTabRef: config?.browserTabRef ?? DEFAULT_BROWSER_CONFIG.browserTabRef,
     debug: config?.debug ?? DEFAULT_BROWSER_CONFIG.debug,
     allowCookieErrors:
-      config?.allowCookieErrors ?? envAllowCookieErrors ?? DEFAULT_BROWSER_CONFIG.allowCookieErrors,
+      config?.allowCookieErrors ??
+      (allowCookieErrors?.toLowerCase() === "true" || allowCookieErrors === "1"),
     remoteChromeBrowserWSEndpoint:
       config?.remoteChromeBrowserWSEndpoint ?? DEFAULT_BROWSER_CONFIG.remoteChromeBrowserWSEndpoint,
     remoteChromeProfileRoot:
@@ -169,7 +165,7 @@ export function resolveBrowserConfig(
   };
 }
 
-function normalizeResearchMode(value: unknown): "off" | "search" | "deep" {
+export function normalizeResearchMode(value: unknown): "off" | "search" | "deep" {
   return value === "deep" || value === "search" ? value : "off";
 }
 

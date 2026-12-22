@@ -22,12 +22,16 @@ import {
   composerNavigationIdentityFromUrl,
 } from "./attachments.js";
 import { buildComposerNavigationValidationExpression } from "./attachmentContext.js";
-import { buildClickDispatcher } from "./domEvents.js";
+import { buildClickDispatcher, clickTrustedPoint } from "./domEvents.js";
 import { stageAttachmentPrompt } from "./attachmentPrompt.js";
 import { BrowserAutomationError } from "../../oracle/errors.js";
 import { buildAttachmentEvidenceExpression } from "./attachmentEvidence.js";
 import { buildAttachmentProgressExpression } from "./attachmentProgress.js";
-import { buildInstallCompletionAnnouncementExpression } from "./completionAnnouncement.js";
+import { buildActiveComposerRootExpression } from "./composerRoot.js";
+import {
+  buildArchiveDispatchExpression,
+  buildInstallCompletionAnnouncementExpression,
+} from "./completionAnnouncement.js";
 import { activateWebSearch } from "./webSearch.js";
 
 const ENTER_KEY_EVENT = {
@@ -67,6 +71,7 @@ export async function submitPrompt(
     inputTimeoutMs?: number | null;
     attachmentTimeoutMs?: number | null;
     onPromptSubmitted?: () => Promise<void> | void;
+    archiveRunId?: string;
     webSearch?: boolean;
   },
   prompt: string,
@@ -108,7 +113,7 @@ export async function submitPrompt(
         if (!node) {
           return false;
         }
-        // Learned: React/ProseMirror require a real click + focus + selection for inserts to stick.
+        // ProseMirror needs a selection in the focused editor before insertion.
         dispatchClickSequence(node);
         if (typeof node.focus === 'function') {
           node.focus();
@@ -182,6 +187,7 @@ export async function submitPrompt(
         // boundaries instead, ignoring only ProseMirror's decorative trailing break.
         const readText = node => {
           if (node.nodeType === 3) return node.nodeValue || '';
+          if (node.nodeType === 1 && node.hasAttribute('app-mention-name')) return '';
           if (node.nodeName === 'BR') return node.classList.contains('ProseMirror-trailingBreak') ? '' : '\\n';
           const children = Array.from(node.childNodes || []);
           return children.map((child, index) => {
@@ -191,8 +197,14 @@ export async function submitPrompt(
           }).join('');
         };
         const normalize = value => value.replace(/\\r\\n?/g, '\\n');
-        const landed = normalize(readText(editor));
+        // An app mention chip (such as Deep research) stays ahead of the prompt; compare the text after it.
+        const landedRaw = normalize(readText(editor));
         const expected = normalize(text);
+        const prefixLength = landedRaw.length - expected.length;
+        const landed = editor.querySelector('[app-mention-name]') && prefixLength > 0 &&
+          /^\\s+$/.test(landedRaw.slice(0, prefixLength))
+          ? landedRaw.slice(prefixLength)
+          : landedRaw;
         const convertedToFile = chips() > chipsBefore;
         return { used: true, length: landed.length, expected: expected.length, complete: landed === expected, convertedToFile };
       })()`,
@@ -226,14 +238,14 @@ export async function submitPrompt(
       await input.insertText({ text: prompt });
     }
 
-    // Some pages (notably ChatGPT when subscriptions/widgets load) need a brief settle
-    // before the send button becomes enabled; give it a short breather to avoid races.
+    // Allow the editor state to settle before checking for dropped input.
     await delay(500);
 
     const primarySelectorLiteral = JSON.stringify(PROMPT_PRIMARY_SELECTOR);
     const fallbackSelectorLiteral = JSON.stringify(PROMPT_FALLBACK_SELECTOR);
-    const verification = await runtime.evaluate({
-      expression: `(() => {
+    const readEditor = async () => {
+      const { result } = await runtime.evaluate({
+        expression: `(() => {
       const editor = document.querySelector(${primarySelectorLiteral});
       const fallback = document.querySelector(${fallbackSelectorLiteral});
       const inputSelectors = ${JSON.stringify(INPUT_SELECTORS)};
@@ -257,17 +269,15 @@ export async function submitPrompt(
         activeValue: active ? readValue(active) : '',
       };
     })()`,
-      returnByValue: true,
-    });
+        returnByValue: true,
+      });
 
-    const editorTextRaw = verification.result?.value?.editorText ?? "";
-    const fallbackValueRaw = verification.result?.value?.fallbackValue ?? "";
-    const activeValueRaw = verification.result?.value?.activeValue ?? "";
-    const editorTextTrimmed = editorTextRaw?.trim?.() ?? "";
-    const fallbackValueTrimmed = fallbackValueRaw?.trim?.() ?? "";
-    const activeValueTrimmed = activeValueRaw?.trim?.() ?? "";
-    if (!editorTextTrimmed && !fallbackValueTrimmed && !activeValueTrimmed) {
-      // Learned: occasionally Input.insertText doesn't land in the editor; force textContent/value + input events.
+      const value = result?.value as
+        | { editorText?: string; fallbackValue?: string; activeValue?: string }
+        | undefined;
+      return [value?.editorText ?? "", value?.fallbackValue ?? "", value?.activeValue ?? ""];
+    };
+    if ((await readEditor()).every((value) => !value.trim())) {
       await runtime.evaluate({
         expression: `(() => {
         const fallback = document.querySelector(${fallbackSelectorLiteral});
@@ -286,45 +296,10 @@ export async function submitPrompt(
       });
     }
 
-    const postVerification = await runtime.evaluate({
-      expression: `(() => {
-      const editor = document.querySelector(${primarySelectorLiteral});
-      const fallback = document.querySelector(${fallbackSelectorLiteral});
-      const inputSelectors = ${JSON.stringify(INPUT_SELECTORS)};
-      const readValue = (node) => {
-        if (!node) return '';
-        if (node instanceof HTMLTextAreaElement) return node.value ?? '';
-        return node.innerText ?? '';
-      };
-      const isVisible = (node) => {
-        if (!node || typeof node.getBoundingClientRect !== 'function') return false;
-        const rect = node.getBoundingClientRect();
-        return rect.width > 0 && rect.height > 0;
-      };
-      const candidates = inputSelectors
-        .map((selector) => document.querySelector(selector))
-        .filter((node) => Boolean(node));
-      const active = candidates.find((node) => isVisible(node)) || candidates[0] || null;
-      return {
-        editorText: editor?.innerText ?? '',
-        fallbackValue: fallback?.value ?? '',
-        activeValue: active ? readValue(active) : '',
-      };
-    })()`,
-      returnByValue: true,
-    });
-    const observedEditor = postVerification.result?.value?.editorText ?? "";
-    const observedFallback = postVerification.result?.value?.fallbackValue ?? "";
-    const observedActive = postVerification.result?.value?.activeValue ?? "";
-    observedLength = Math.max(
-      observedEditor.length,
-      observedFallback.length,
-      observedActive.length,
-    );
+    observedLength = Math.max(...(await readEditor()).map((value) => value.length));
   }
   const promptLength = prompt.length;
   if (promptLength >= 50_000 && observedLength > 0 && observedLength < promptLength - 2_000) {
-    // Learned: very large prompts can truncate silently; fail fast so we can fall back to file uploads.
     await logDomFailure(runtime, logger, "prompt-too-large");
     throw new BrowserAutomationError(
       "Prompt appears truncated in the composer (likely too large).",
@@ -343,7 +318,10 @@ export async function submitPrompt(
   // Install before the click: a short answer can complete while commit verification runs.
   await runtime
     .evaluate({
-      expression: buildInstallCompletionAnnouncementExpression(deps.baselineTurns),
+      expression: buildInstallCompletionAnnouncementExpression(
+        deps.baselineTurns,
+        deps.archiveRunId,
+      ),
       returnByValue: true,
     })
     .catch(() => undefined);
@@ -352,13 +330,14 @@ export async function submitPrompt(
     runtime,
     input,
     logger,
-    deps?.attachmentNames,
-    deps?.attachmentTimeoutMs,
-    deps?.activateBeforeTrustedInput === false ? undefined : deps?.page,
-    deps?.attachmentNavigationUrl,
+    deps.attachmentNames,
+    deps.attachmentTimeoutMs,
+    deps.activateBeforeTrustedInput === false ? undefined : deps.page,
+    deps.attachmentNavigationUrl,
+    deps.archiveRunId,
   );
   if (!clicked) {
-    await dispatchEnterKey(input);
+    await dispatchSend(runtime, deps.archiveRunId, () => dispatchEnterKey(input));
     logger("Submitted prompt via Enter key");
   } else {
     logger("Activated send button");
@@ -366,7 +345,7 @@ export async function submitPrompt(
   await deps.onPromptSubmitted?.();
 
   const commitTimeoutMs = Math.max(60_000, deps.inputTimeoutMs ?? 0);
-  // Learned: the send button can succeed but the turn doesn't appear immediately; verify commit via turns/stop button.
+  // A click can succeed before the submitted turn appears.
   return await verifyPromptCommitted(
     runtime,
     prompt,
@@ -374,6 +353,24 @@ export async function submitPrompt(
     logger,
     deps.baselineTurns ?? undefined,
   );
+}
+
+async function dispatchSend(
+  runtime: ChromeClient["Runtime"],
+  runId: string | undefined,
+  send: () => Promise<void>,
+) {
+  if (!runId) return send();
+  const mark = (active: boolean) =>
+    runtime
+      .evaluate({ expression: buildArchiveDispatchExpression(runId, active), returnByValue: true })
+      .catch(() => undefined);
+  await mark(true);
+  try {
+    await send();
+  } finally {
+    await mark(false);
+  }
 }
 
 async function dispatchEnterKey(Input: ChromeClient["Input"]): Promise<void> {
@@ -445,11 +442,11 @@ export async function clearPromptComposer(Runtime: ChromeClient["Runtime"], logg
       const nodes = SELECTORS
         .map((selector) => document.querySelector(selector))
         .filter((node) => Boolean(node));
-      for (const node of Array.from(new Set([fallback, editor, ...nodes])).filter(Boolean)) {
+      const editors = Array.from(new Set([fallback, editor, ...nodes])).filter(Boolean);
+    for (const node of editors) {
         cleared = clearEditable(node) || cleared;
       }
-      const remaining = Array.from(new Set([fallback, editor, ...nodes]))
-        .filter(Boolean)
+      const remaining = editors
         .map((node) => readValue(node).trim())
         .filter(Boolean);
       return { cleared, remaining };
@@ -475,14 +472,11 @@ async function waitForDomReady(
       expression: `(() => {
         const ready = document.readyState === 'complete';
         const composer = document.querySelector('[data-testid*="composer"]') || document.querySelector('form');
-        const fileInput = document.querySelector('input[type="file"]');
-        return { ready, composer: Boolean(composer), fileInput: Boolean(fileInput) };
+        return { ready, composer: Boolean(composer) };
       })()`,
       returnByValue: true,
     });
-    const value = result?.value as
-      | { ready?: boolean; composer?: boolean; fileInput?: boolean }
-      | undefined;
+    const value = result?.value as { ready?: boolean; composer?: boolean } | undefined;
     if (value?.ready && value.composer) {
       return;
     }
@@ -540,7 +534,6 @@ function buildAttachmentReadyExpression(attachmentNames: AttachmentReadyInput[])
   const namesLiteral = JSON.stringify(attachmentExpectations);
   return `(() => {
     const expected = ${namesLiteral};
-    const sendSelectors = ${JSON.stringify(SEND_BUTTON_SELECTORS)};
     const normalize = (value) => String(value || '').toLowerCase().replace(/\\s+/g, ' ').trim();
     const matchesExpected = (value, item) => {
       const text = normalize(value);
@@ -597,41 +590,9 @@ function buildAttachmentReadyExpression(attachmentNames: AttachmentReadyInput[])
       // ChatGPT also renders uploaded tiles as a bare "Remove <filename>" button.
       'button[aria-label^="Remove "]',
     ];
-    const sendButton = sendSelectors
-      .map((selector) => document.querySelector(selector))
-      .find(Boolean);
-    const isUsableComposerRoot = (node) => {
-      if (!(node instanceof HTMLElement)) return false;
-      if (String(node.tagName || '').toLowerCase() === 'button') return false;
-      const testId = String(node.getAttribute?.('data-testid') || '').toLowerCase();
-      if (!testId.includes('composer')) return false;
-      return !(
-        testId.includes('footer') ||
-        testId.includes('action') ||
-        testId.includes('plus') ||
-        testId.includes('send')
-      );
-    };
-    const closestComposerRoot = (node) => {
-      let current = node instanceof HTMLElement ? node : null;
-      while (current) {
-        if (isUsableComposerRoot(current)) return current;
-        current = current.parentElement;
-      }
-      return null;
-    };
-    const firstComposerRoot = () =>
-      Array.from(document.querySelectorAll('[data-testid*="composer"]')).find(isUsableComposerRoot) || null;
-    const composer =
-      closestComposerRoot(sendButton) ||
-      sendButton?.closest?.('form') ||
-      firstComposerRoot() ||
-      document.querySelector('form') ||
-      document.body ||
-      document;
-    // Walk node + ancestors (up to grandparent) + descendants to gather every textual hint.
-    // ChatGPT's current chip DOM nests the filename inside truncated child spans, so checking
-    // only the node's own textContent/aria/title misses the match.
+    const composer = ${buildActiveComposerRootExpression()};
+    if (!composer) return false;
+    // Labels may be on the chip or its wrapper. Exclude the editor and its ancestors.
     const collectOwnLabelHaystack = (node) => {
       if (!node) return '';
       const pieces = [];
@@ -665,24 +626,8 @@ function buildAttachmentReadyExpression(attachmentNames: AttachmentReadyInput[])
       push(grandparent);
       return pieces.join('\\n').toLowerCase();
     };
-    const attachmentRoots = Array.from(new Set([composer])).filter(Boolean);
-    const collectChipNodes = () => {
-      const seen = new Set();
-      const collected = [];
-      for (const root of attachmentRoots) {
-        for (const node of Array.from(root.querySelectorAll(attachmentSelectors.join(',')))) {
-          if (!(node instanceof HTMLElement)) continue;
-          // Skip elements clearly inside the editable input (composer textarea may contain
-          // filename text in the user's prompt — avoid mistaking that for a chip).
-          if (node.closest('textarea,[contenteditable="true"]')) continue;
-          if (seen.has(node)) continue;
-          seen.add(node);
-          collected.push(node);
-        }
-      }
-      return collected;
-    };
-    const chipNodes = collectChipNodes();
+    const chipNodes = Array.from(composer.querySelectorAll(attachmentSelectors.join(',')))
+      .filter(node => node instanceof HTMLElement && !node.closest('textarea,[contenteditable="true"]'));
     const chipLabels = chipNodes.map((node) => {
       // Bare filename labels stand alone; generic controls need the adjacent chip's text.
       const removeLabel = node.tagName?.toLowerCase() === 'button'
@@ -705,22 +650,15 @@ function buildAttachmentReadyExpression(attachmentNames: AttachmentReadyInput[])
         return true;
       });
     })();
-    const inputsReady = expected.every((item) =>
-      attachmentRoots.some((root) =>
-        Array.from(root.querySelectorAll('input[type="file"]')).some((el) =>
-          Array.from((el instanceof HTMLInputElement ? el.files : []) || []).some((file) =>
-            matchesExpected(file?.name, item),
-          ),
-        ),
-      ),
-    );
+    const inputs = Array.from(composer.querySelectorAll('input[type="file"]'));
+    const inputsReady = expected.every(item => inputs.some(el =>
+      el instanceof HTMLInputElement && Array.from(el.files || []).some(file => matchesExpected(file?.name, item))
+    ));
     return (chipsReady || inputsReady) && !${buildAttachmentProgressExpression("composer")};
   })()`;
 }
 
-export function buildAttachmentReadyExpressionForTest(attachmentNames: AttachmentReadyInput[]) {
-  return buildAttachmentReadyExpression(attachmentNames);
-}
+export { buildAttachmentReadyExpression as buildAttachmentReadyExpressionForTest };
 
 async function attemptSendButton(
   Runtime: ChromeClient["Runtime"],
@@ -730,6 +668,7 @@ async function attemptSendButton(
   attachmentTimeoutMs?: number | null,
   Page?: ChromeClient["Page"],
   attachmentNavigationUrl?: string,
+  archiveRunId?: string,
 ): Promise<boolean> {
   const needAttachment = Array.isArray(attachmentNames) && attachmentNames.length > 0;
   if (needAttachment && !attachmentNavigationUrl) {
@@ -788,15 +727,11 @@ async function attemptSendButton(
     return { status: 'clicked' };
   })()`;
 
-  // Give attachment-bearing submissions more headroom. ChatGPT's chip render can
-  // settle slowly for multi-file uploads, but plain text sends should keep the
-  // shorter historical deadline.
   const timeoutMs = sendButtonTimeoutMs(attachmentNames, attachmentTimeoutMs);
   const deadline = Date.now() + timeoutMs;
   let previousPoint: { x: number; y: number } | undefined;
   let activated = false;
   let foundButton = false;
-  let attachmentMenuChecked = !needAttachment;
   while (Date.now() < deadline) {
     if (needAttachment) {
       const ready = await Runtime.evaluate({
@@ -807,17 +742,13 @@ async function attemptSendButton(
         await delay(150);
         continue;
       }
-    }
-    if (!attachmentMenuChecked) {
-      await activatePageForTrustedInput(Page, logger);
-      activated = true;
-      await dismissOpenComposerPlusMenu(Runtime, Input, logger);
-      attachmentMenuChecked = true;
-      previousPoint = undefined;
-      await delay(150);
-      continue;
-    }
-    if (needAttachment) {
+      if (!activated) {
+        await activatePageForTrustedInput(Page, logger);
+        await dismissOpenComposerPlusMenu(Runtime, Input, logger);
+        activated = true;
+        await delay(150);
+        continue;
+      }
       if (
         await activateExactAttachmentSendButton(
           Runtime,
@@ -825,11 +756,11 @@ async function attemptSendButton(
           logger,
           attachmentNavigationUrl,
           attachmentNames,
+          archiveRunId,
         )
       ) {
         return true;
       }
-      previousPoint = undefined;
       await delay(100);
       continue;
     }
@@ -861,19 +792,17 @@ async function attemptSendButton(
         await delay(150);
         continue;
       }
-      await clickTrustedPoint(Runtime, Input, value.x, value.y);
+      const { x, y } = value;
+      await dispatchSend(Runtime, archiveRunId, () => clickTrustedPoint(Runtime, Input, x, y));
       return true;
     }
     if (status === "clicked") {
       return true;
     }
-    if (status === "missing") {
-      break;
-    }
     previousPoint = undefined;
     await delay(100);
   }
-  if (Array.isArray(attachmentNames) && attachmentNames.length > 0) {
+  if (needAttachment) {
     throw new BrowserAutomationError(
       `Attachments never reached the exact ready send button after ${Math.ceil(
         timeoutMs / 1000,
@@ -901,15 +830,21 @@ async function activateExactAttachmentSendButton(
   logger?: BrowserLogger,
   attachmentNavigationUrl?: string,
   attachmentNames: AttachmentReadyInput[] = [],
+  archiveRunId?: string,
 ): Promise<boolean> {
   const exactSendSelectors = [
     'button[data-testid="send-button"]',
     'form button[type="submit"][aria-label="Send"]',
+    'form button[type="submit"][aria-label="送信"]',
   ];
+  const findButton = `() => {
+    const root = ${buildActiveComposerRootExpression()};
+    return root ? ${JSON.stringify(exactSendSelectors)}.map(selector => root.querySelector(selector)).find(Boolean) : null;
+  }`;
   const probe = await Runtime.evaluate({
     expression: `(() => {
-      const selectors = ${JSON.stringify(exactSendSelectors)};
-      const button = selectors.map((selector) => document.querySelector(selector)).find(Boolean);
+      const findButton = ${findButton};
+      const button = findButton();
       if (!(button instanceof HTMLElement)) return { status: 'absent' };
       const rect = button.getBoundingClientRect();
       const style = window.getComputedStyle(button);
@@ -952,7 +887,8 @@ async function activateExactAttachmentSendButton(
     const boundary = await Runtime.evaluate({
       expression: `(() => {
         const selectors = ${JSON.stringify(exactSendSelectors)};
-        const button = selectors.map((selector) => document.querySelector(selector)).find(Boolean);
+        const findButton = ${findButton};
+        const button = findButton();
         const check = () => {
           const navigation = ${buildComposerNavigationValidationExpression(attachmentNavigationUrl)};
           const rect = button?.getBoundingClientRect();
@@ -960,7 +896,7 @@ async function activateExactAttachmentSendButton(
           return {
             ...navigation,
             focused: button instanceof HTMLElement && document.activeElement === button &&
-              selectors.map((selector) => document.querySelector(selector)).find(Boolean) === button &&
+              findButton() === button &&
               !button.hasAttribute('disabled') && button.getAttribute('aria-disabled') !== 'true' &&
               button.getAttribute('data-disabled') !== 'true' && rect.width > 0 && rect.height > 0 &&
               style.display !== 'none' && style.visibility !== 'hidden' && style.pointerEvents !== 'none',
@@ -1016,13 +952,7 @@ async function activateExactAttachmentSendButton(
       | undefined;
     assertComposerNavigationSnapshot(attachmentNavigationUrl, snapshot);
     if (snapshot?.focused !== true || snapshot.attachmentsReady !== true) return false;
-    await Input.dispatchKeyEvent({
-      type: "keyDown",
-      ...ENTER_KEY_EVENT,
-      text: ENTER_KEY_TEXT,
-      unmodifiedText: ENTER_KEY_TEXT,
-    });
-    await Input.dispatchKeyEvent({ type: "keyUp", ...ENTER_KEY_EVENT });
+    await dispatchSend(Runtime, archiveRunId, () => dispatchEnterKey(Input));
   } finally {
     const result = await withoutBrowserCancellation(() =>
       Runtime.evaluate({
@@ -1134,29 +1064,6 @@ async function activatePageForTrustedInput(
   await delay(150);
 }
 
-async function clickTrustedPoint(
-  Runtime: ChromeClient["Runtime"],
-  Input: ChromeClient["Input"],
-  x: number,
-  y: number,
-): Promise<void> {
-  if (Input && typeof Input.dispatchMouseEvent === "function") {
-    await Input.dispatchMouseEvent({ type: "mouseMoved", x, y });
-    await Input.dispatchMouseEvent({ type: "mousePressed", x, y, button: "left", clickCount: 1 });
-    await Input.dispatchMouseEvent({ type: "mouseReleased", x, y, button: "left", clickCount: 1 });
-    return;
-  }
-  await Runtime.evaluate({
-    expression: `(() => {
-      const el = document.elementFromPoint(${JSON.stringify(x)}, ${JSON.stringify(y)});
-      if (!(el instanceof HTMLElement)) return false;
-      el.click();
-      return true;
-    })()`,
-    returnByValue: true,
-  });
-}
-
 function sendButtonTimeoutMs(
   attachmentNames?: AttachmentReadyInput[],
   attachmentTimeoutMs?: number | null,
@@ -1202,7 +1109,7 @@ async function verifyPromptCommitted(
     }
   }
   const baselineLiteral = baseline ?? -1;
-  // Learned: ChatGPT can echo/format text; normalize markdown and use prefix matches to detect the sent prompt.
+  // Rendered turns can omit Markdown fences or truncate the prompt.
   const script = `(() => {
 		    const editor = document.querySelector(${primarySelectorLiteral});
 		    const fallback = document.querySelector(${fallbackSelectorLiteral});
@@ -1251,7 +1158,7 @@ async function verifyPromptCommitted(
 		      document.querySelector(${assistantSelectorLiteral}) ||
 		      document.querySelector('[data-testid*="assistant"]'),
 		    );
-	    // Learned: composer clearing + stop button or assistant presence is a reliable fallback signal.
+
       const editorValue = editor?.innerText ?? '';
       const fallbackValue = fallback?.value ?? '';
       const activeEmpty =
@@ -1284,18 +1191,15 @@ async function verifyPromptCommitted(
     if (info && typeof info === "object") {
       lastProbe = info;
     }
-    const turnsCount = (result.value as { turnsCount?: number } | undefined)?.turnsCount;
+    const turnsCount = info?.turnsCount;
     const matchesPrompt = Boolean(info?.lastMatched || info?.userMatched || info?.prefixMatched);
     const baselineUnknown =
       typeof info?.baseline === "number" ? info.baseline < 0 : baselineLiteral < 0;
-    if (matchesPrompt && (baselineUnknown || info?.hasNewTurn)) {
-      return typeof turnsCount === "number" && Number.isFinite(turnsCount) ? turnsCount : null;
-    }
     const fallbackCommit =
       info?.composerCleared &&
       Boolean(info?.hasNewTurn) &&
       ((info?.stopVisible ?? false) || info?.assistantVisible || info?.inConversation);
-    if (fallbackCommit) {
+    if ((matchesPrompt && (baselineUnknown || info?.hasNewTurn)) || fallbackCommit) {
       return typeof turnsCount === "number" && Number.isFinite(turnsCount) ? turnsCount : null;
     }
     await delay(100);

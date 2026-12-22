@@ -99,10 +99,8 @@ describe("oracle-mcp schemas", () => {
     // Give the transport a moment to flush handshake traffic.
     await new Promise((resolve) => setTimeout(resolve, 200));
     expect(parseErrors).toHaveLength(0);
-    if (parsedMessages.length > 0) {
-      for (const msg of parsedMessages) {
-        expect((msg as { jsonrpc?: unknown }).jsonrpc).toBe("2.0");
-      }
+    for (const msg of parsedMessages) {
+      expect((msg as { jsonrpc?: unknown }).jsonrpc).toBe("2.0");
     }
     expect(stdoutRemainder.trim()).toBe("");
   });

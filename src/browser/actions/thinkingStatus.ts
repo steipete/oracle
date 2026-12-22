@@ -38,7 +38,6 @@ export function startThinkingStatusMonitor(
   let lastChangedAt = now();
   const startedAt = now();
   const interval = setInterval(async () => {
-    // stop flag flips asynchronously
     if (stopped || pending) {
       return;
     }
@@ -55,25 +54,18 @@ export function startThinkingStatusMonitor(
           lastFingerprint = fingerprint;
           lastChangedAt = tickAt;
         }
-        if (stopped) {
-          return;
-        }
         logger(formatThinkingLog(startedAt, tickAt, snapshot, "", tickAt - lastChangedAt));
       } else {
         logger(formatThinkingWaitingLog(startedAt, tickAt));
       }
     } catch {
-      // ignore DOM polling errors
+      // Progress is advisory. A navigation may discard this sample.
     } finally {
       pending = false;
     }
   }, intervalMs);
   interval.unref?.();
   return () => {
-    // multiple callers may race to stop
-    if (stopped) {
-      return;
-    }
     stopped = true;
     clearInterval(interval);
   };
@@ -177,10 +169,7 @@ export function sanitizeThinkingText(raw: string): string {
     return "";
   }
   const trimmed = raw.replace(/\s+/g, " ").trim();
-  const prefixPattern = /^(pro thinking)\s*[•:\-–—]*\s*/i;
-  const normalized = prefixPattern.test(trimmed)
-    ? trimmed.replace(prefixPattern, "").trim()
-    : trimmed;
+  const normalized = trimmed.replace(/^(pro thinking)\s*[•:\-–—]*\s*/i, "").trim();
   if (!normalized) {
     return "";
   }
@@ -429,11 +418,7 @@ function buildThinkingStatusExpression(): string {
         };
       }
     }
-    // Last-resort liveness fallback: selector drift can hide every thinking
-    // indicator while a response is still generating, and returning null here
-    // reads as "dead" downstream. The stop/interrupt control is a stable,
-    // language-independent signal that generation is active; it lives in the
-    // composer, so isComposerAdjacent must not filter it.
+    // Stop can be the only streaming signal and usually lives inside the composer.
     const stopVisible = Array.from(document.querySelectorAll(stopSelector)).some((node) =>
       isVisible(node),
     );
@@ -447,13 +432,7 @@ function buildThinkingStatusExpression(): string {
   })()`;
 }
 
-// Present-tense/gerund status labels that mean the model is ACTIVELY working. The
-// past-tense "thought for Xs" summary is deliberately excluded: it persists in the DOM
-// on every completed reasoning turn (and on reattach), so treating its mere presence as
-// "still thinking" would veto completion forever and hang the call. Kept in sync with
-// THINKING_STATUS_LABELS in assistantResponse.ts (the connector phases "searching the
-// web"/"reading"/"finalizing answer" are exactly the GPT-5.5 Pro gaps that produce the
-// preamble->answer window this predicate must cover).
+// Exclude persistent past-tense summaries such as "thought for 12s".
 const ACTIVE_THINKING_LABELS = [
   "thinking",
   "pro thinking",
@@ -471,14 +450,7 @@ const ACTIVE_THINKING_LABELS = [
   "reading",
 ];
 
-// buildThinkingActivePredicateJs: a SIDE-EFFECT-FREE injected predicate `${fnName}()` that
-// returns true iff the model is ACTIVELY generating/thinking right now. Unlike
-// buildThinkingStatusExpression it never clicks a disclosure and never keys on the mere
-// PRESENCE of a reasoning container ([data-testid*="reasoning"] persists after completion);
-// it keys only on ACTIVITY signals: a visible stop/interrupt control, a visible animated
-// loading-shimmer skeleton, aria-busy, a visible thinking sidecar panel with live progress,
-// or a visible ACTIVE (present-tense) thinking status label. Used as a completion VETO so a
-// settled preamble is never finalized while the reasoning/tool phase is still running.
+// Completion checks must be passive. Only the progress monitor opens disclosures.
 function buildThinkingActivityPredicateJs(fnName: string, detailed: boolean): string {
   const stopLiteral = JSON.stringify(STOP_BUTTON_SELECTORS.join(", "));
   const activeLabelsLiteral = JSON.stringify(ACTIVE_THINKING_LABELS);
@@ -509,10 +481,8 @@ function buildThinkingActivityPredicateJs(fnName: string, detailed: boolean): st
       try { nodes = document.querySelectorAll(selector); } catch { return false; }
       return Array.from(nodes).some((node) => pred(node));
     };
-    // 1) Stop/interrupt control visible -> generation is active (language-independent).
     if (some(STOP_SELECTOR, isVisible)) return ${strong};
-    // 2-3) Shimmer/aria-busy are checked only inside the current turn or verified thinking
-    // panel below. Page-global busy UI (history/sidebar/upload) is not model activity.
+    // Busy history, upload and sidebar controls say nothing about this turn.
     const hasBusyIndicator = (scope) => {
       let nodes;
       try {
@@ -522,7 +492,6 @@ function buildThinkingActivityPredicateJs(fnName: string, detailed: boolean): st
       } catch { return false; }
       return Array.from(nodes).some((node) => isVisible(node));
     };
-    // 4) Active (present-tense) thinking status label near a status/reasoning node.
     const norm = (value) =>
       String(value || '')
         .normalize('NFD')
@@ -530,9 +499,7 @@ function buildThinkingActivityPredicateJs(fnName: string, detailed: boolean): st
         .toLowerCase()
         .replace(/\\s+/g, ' ')
         .trim();
-    // Completed reasoning summary: the whole visible label must be a duration summary. Anchoring
-    // prevents an early live trace such as "Thought for 2s: Searching the web" from being
-    // mistaken for completion before the trace grows beyond an arbitrary length threshold.
+    // A live trace can start with "Thought for 2s" followed by more activity.
     const isCompletedSummary = (text) =>
       /^(?:(?:reasoning|pro thinking)\\s*)?thought for (?:\\d+(?:\\.\\d+)?\\s*(?:s|sec|secs|second|seconds|m|min|mins|minute|minutes|h|hr|hrs|hour|hours)(?:\\s+\\d+(?:\\.\\d+)?\\s*(?:s|sec|secs|second|seconds|m|min|mins|minute|minutes|h|hr|hrs|hour|hours))*|(?:a|an) [a-z]+(?: [a-z]+){0,2})(?: edit)?$/.test(text);
     const isActiveLabel = (raw) => {
@@ -561,12 +528,9 @@ function buildThinkingActivityPredicateJs(fnName: string, detailed: boolean): st
         (isActiveLabel(node.textContent) || isActiveLabel(node.getAttribute('aria-label')));
       if (matches) return ${strong};
     }
-    // 5) A live progress bar (determinate or indeterminate) is active generation, even when no
-    //    label or shimmer is present (some connector/tool phases surface only a progress bar).
     const hasLiveProgress = (scope) => {
       let nodes;
-      // Only genuine progress indicators — NOT generic [aria-valuenow] range widgets (sliders,
-      // spinbuttons), which are not liveness signals and would falsely veto completion forever.
+      // Sliders have aria-valuenow too.
       try {
         nodes = scope.querySelectorAll('progress, [role="progressbar"]');
       } catch { return false; }
@@ -587,25 +551,14 @@ function buildThinkingActivityPredicateJs(fnName: string, detailed: boolean): st
         return true; // role=progressbar with no value -> indeterminate -> active
       });
     };
-    // Scoped to the CURRENT assistant turn, not the whole document: unrelated page UI can keep
-    // a visible progress bar mounted indefinitely (review P1), and a document-wide veto would
-    // then hold thinkingActive true until the watchdog timeout on a completed response. The
-    // sidecar check below covers verified reasoning panels; here only the latest turn counts.
     const turns = ${buildConversationTurnListExpression()};
     const lastTurn = turns.length ? turns[turns.length - 1] : null;
     if (
       lastTurn instanceof HTMLElement &&
       (hasBusyIndicator(lastTurn) || hasLiveProgress(lastTurn))
     ) return ${strong};
-    // 6) A visible thinking/reasoning sidecar panel (the connector/reasoning phase is often
-    //    exposed ONLY through a right-side panel with no inline label). Match the existing
-    //    thinking-monitor heuristic: a right-side panel that looks like thinking, or any such
-    //    container that carries a live progress bar. Presence alone is NOT enough (a collapsed
-    //    reasoning summary persists post-completion); require the thinking cue or live progress.
     const looksLikeThinking = (node) => {
-      // Judge completion on the panel's VISIBLE text only: data-testid values like
-      // "reasoning-panel" would otherwise taint the completed-summary check, and a live trace
-      // is judged by its full rendered length, not by fragments of it.
+      // Exclude the test ID when recognizing completed summaries.
       const visible = norm(node.textContent) || norm(node.getAttribute?.('aria-label'));
       if (isCompletedSummary(visible)) return false;
       if (visible.includes('thought for ')) return true;
@@ -636,9 +589,7 @@ function buildThinkingActivityPredicateJs(fnName: string, detailed: boolean): st
         panelLabel.includes('reasoning') ||
         panelLabel.includes('sidecar');
       if ((hasBusyIndicator(node) || hasLiveProgress(node)) && verifiedThinkingPanel) return ${strong};
-      // A text-only sidecar match is intentionally weak: completed turns can retain a mounted
-      // reasoning panel whose shape/text heuristics still look active. The terminal gate may
-      // override only this weak evidence after a stable, debounced finished-action bar.
+      // A completed answer can leave this panel mounted.
       if (rightSide && looksLikeThinking(node)) return ${weak};
     }
     return ${idle};
@@ -652,6 +603,8 @@ export function buildThinkingActivePredicateJs(fnName: string): string {
 export interface ThinkingActivity {
   active: boolean;
   strong: boolean;
+  // False when this read failed. That is not a successful idle read.
+  known: boolean;
 }
 
 export function buildThinkingActivityDetailsPredicateJs(fnName: string): string {
@@ -662,28 +615,35 @@ export async function readThinkingActivity(
   Runtime: ChromeClient["Runtime"],
 ): Promise<ThinkingActivity> {
   try {
-    const { result } = await Runtime.evaluate({
+    const { result, exceptionDetails } = await Runtime.evaluate({
       expression: `(() => {
         ${buildThinkingActivityDetailsPredicateJs("readThinkingActivity")}
         return readThinkingActivity();
       })()`,
       returnByValue: true,
     });
-    const value = result?.value as Partial<ThinkingActivity> | undefined;
-    return { active: Boolean(value?.active), strong: Boolean(value?.strong) };
+    // A throw, an exception, or a missing value did not tell us whether thinking
+    // is running. A boolean or null still means the page check finished.
+    if (exceptionDetails || result?.value === undefined) {
+      return { active: false, strong: false, known: false };
+    }
+    const value = result.value as Partial<ThinkingActivity> | null;
+    if (value && typeof value === "object") {
+      return {
+        active: Boolean(value.active),
+        strong: Boolean(value.strong),
+        known: true,
+      };
+    }
+    return { active: false, strong: false, known: true };
   } catch {
-    return { active: false, strong: false };
+    return { active: false, strong: false, known: false };
   }
 }
 
-export async function isThinkingActive(Runtime: ChromeClient["Runtime"]): Promise<boolean> {
-  return (await readThinkingActivity(Runtime)).active;
-}
-
-export const startThinkingStatusMonitorForTest = startThinkingStatusMonitor;
-export const readThinkingStatusForTest = readThinkingStatus;
-export const buildThinkingStatusExpressionForTest = buildThinkingStatusExpression;
-export const buildThinkingActivePredicateJsForTest = buildThinkingActivePredicateJs;
-export const buildThinkingActivityDetailsPredicateJsForTest =
-  buildThinkingActivityDetailsPredicateJs;
-export { ACTIVE_THINKING_LABELS };
+export {
+  ACTIVE_THINKING_LABELS,
+  startThinkingStatusMonitor as startThinkingStatusMonitorForTest,
+  readThinkingStatus as readThinkingStatusForTest,
+  buildThinkingStatusExpression as buildThinkingStatusExpressionForTest,
+};

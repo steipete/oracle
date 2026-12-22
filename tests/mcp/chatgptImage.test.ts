@@ -9,26 +9,10 @@ import {
 } from "../../src/mcp/tools/chatgptImage.ts";
 import { setOracleHomeDirOverrideForTest } from "../../src/oracleHome.js";
 
-function registerHandler(): (input: unknown) => Promise<unknown> {
-  const handlers: Array<(input: unknown) => Promise<unknown>> = [];
-  registerChatGptImageTool({
-    registerTool: (
-      _name: string,
-      _def: unknown,
-      fn: (input: unknown, context: unknown) => Promise<unknown>,
-    ) => {
-      handlers.push((input) => fn(input, { mcpReq: { log: async () => undefined } }));
-    },
-    server: {
-      sendLoggingMessage: async () => undefined,
-    },
-  } as unknown as Parameters<typeof registerChatGptImageTool>[0]);
-  const handler = handlers[0];
-  if (!handler) throw new Error("handler not registered");
-  return handler;
-}
+import { registeredTool } from "./registeredTool.js";
 
 describe("chatgpt_image MCP tool", () => {
+  const { inputSchema, call: handler } = registeredTool(registerChatGptImageTool);
   afterEach(() => {
     setOracleHomeDirOverrideForTest(null);
   });
@@ -53,25 +37,10 @@ describe("chatgpt_image MCP tool", () => {
   });
 
   test("keeps the registered input schema discoverable and normalizes thinking aliases", async () => {
-    let inputSchema: z.ZodType | undefined;
-    let handler: ((input: unknown) => Promise<unknown>) | undefined;
-    registerChatGptImageTool({
-      registerTool: (
-        _name: string,
-        def: unknown,
-        registeredHandler: (input: unknown, context: unknown) => Promise<unknown>,
-      ) => {
-        inputSchema = (def as { inputSchema: z.ZodType }).inputSchema;
-        handler = (input) => registeredHandler(input, { mcpReq: { log: async () => undefined } });
-      },
-      server: {
-        sendLoggingMessage: async () => undefined,
-      },
-    } as unknown as Parameters<typeof registerChatGptImageTool>[0]);
-
-    expect(inputSchema).toBeDefined();
-    expect(() => z.toJSONSchema(inputSchema!)).not.toThrow();
-    const result = (await handler?.({
+    expect(z.toJSONSchema(inputSchema)).toMatchObject({
+      required: expect.arrayContaining(["prompt"]),
+    });
+    const result = (await handler({
       dryRun: true,
       prompt: "Create a small product mockup.",
       browserThinkingTime: "xhigh",
@@ -101,7 +70,6 @@ describe("chatgpt_image MCP tool", () => {
     const home = mkdtempSync(path.join(tmpdir(), "oracle-home-"));
     setOracleHomeDirOverrideForTest(home);
     try {
-      const handler = registerHandler();
       const target = path.join(home, "generated", "product-mockup.png");
       const result = (await handler({
         dryRun: true,
@@ -128,7 +96,6 @@ describe("chatgpt_image MCP tool", () => {
     const home = mkdtempSync(path.join(tmpdir(), "oracle-home-"));
     setOracleHomeDirOverrideForTest(home);
     try {
-      const handler = registerHandler();
       const result = (await handler({
         dryRun: true,
         prompt: "Create a small product mockup.",
@@ -143,7 +110,6 @@ describe("chatgpt_image MCP tool", () => {
   });
 
   test("rejects non-ChatGPT model families", async () => {
-    const handler = registerHandler();
     const result = (await handler({
       dryRun: true,
       prompt: "Create a small product mockup.",

@@ -43,12 +43,25 @@ describe("provider failure classification", () => {
     ).toBeNull();
   });
 
+  const azure = { endpoint: "https://example.openai.azure.com" };
+  test.each([
+    [{ baseUrl: "https://OPENROUTER.ai/api/v1", azure }, "openrouter", "OPENROUTER_API_KEY"],
+    [{ azure }, "azure", "AZURE_OPENAI_API_KEY"],
+    [{ azure, providerMode: "openai" }, "openai", "OPENAI_API_KEY"],
+    [{}, "openai", "OPENAI_API_KEY"],
+  ] as const)("classifies a failure before model selection for %j", (context, provider, keyEnv) => {
+    expect(classifyProviderFailure(new Error("401 invalid api key"), context)).toMatchObject({
+      provider,
+      keyEnv,
+    });
+  });
+
   test("uses Azure route context for OpenAI model auth hints", () => {
     expect(
       classifyProviderFailure(new Error("401 invalid api key"), {
         model: "gpt-5.1",
         providerMode: "auto",
-        azure: { endpoint: "https://example.openai.azure.com" },
+        azure,
         env: { AZURE_OPENAI_API_KEY: "az-secret123456789" },
       }),
     ).toMatchObject({
@@ -142,7 +155,7 @@ describe("provider failure classification", () => {
     expect(
       classifyProviderFailure(new Error("401 invalid api key"), {
         model: "gpt-5.1",
-        azure: { endpoint: "https://example.openai.azure.com" },
+        azure,
         env: { OPENAI_API_KEY: "sk-fallback-secret123456789" },
       }),
     ).toMatchObject({

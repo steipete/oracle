@@ -1,6 +1,6 @@
 ---
 title: Sessions
-description: "Every Oracle run is a stored session you can list, replay, follow up on, or prune. Background API runs detach by default; reattach later."
+description: "List, replay, continue, or prune stored sessions and reattach to a running command."
 ---
 
 Every Oracle run gets an id, a slug, and a folder. You can list runs, render the prompts you sent, replay the answer, and continue from any of them. This page is the lifecycle reference.
@@ -52,7 +52,7 @@ Use the slug or a unique id prefix; Oracle resolves both. `session` and `status`
 
 ## Reattach
 
-GPT-5.x Pro answers can take 10–60 minutes. API runs detach by default — Oracle returns the session id, you reattach later:
+For a single API model, the CLI detaches by default for Pro models and `--reasoning-mode pro`. Other API requests normally wait for completion. Use the printed session ID to check on a detached run.
 
 ```bash
 oracle status                  # find the running one
@@ -140,6 +140,8 @@ oracle status --clear --hours 168   # delete sessions older than a week
 
 - `--zombie-timeout <ms|s|m|h>` — cutoff for "stale."
 - `--zombie-last-activity` — use last log entry instead of session start.
+
+New foreground CLI sessions record their worker process. If that worker exits before saving a terminal result, Oracle marks the session as an incomplete-capture error immediately, without waiting for the zombie timeout. Browser conversation metadata remains available for recovery. Older sessions without a recorded worker retain their existing stale-session behavior.
 
 ## Slugs
 

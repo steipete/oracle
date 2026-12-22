@@ -20,11 +20,16 @@ import {
   buildWelcomeBackAccountPickerExpressionForTest,
   buildChatModeProbeExpressionForTest,
 } from "../../src/browser/actions/navigation.js";
+import {
+  buildAssistantSnapshotExpressionForTest,
+  buildCompletionVisibilityExpressionForTest,
+} from "../../src/browser/actions/assistantResponse.js";
 import * as attachments from "../../src/browser/actions/attachments.js";
 import * as attachmentDataTransfer from "../../src/browser/actions/attachmentDataTransfer.js";
 import type { ChromeClient } from "../../src/browser/types.js";
 import { BrowserAutomationError } from "../../src/oracle/errors.js";
 import { FakeDocument, FakeElement, FakeInputElement } from "./domFixture.js";
+import { formatUserErrorMetadata } from "../../src/cli/sessionDisplay.js";
 
 const logger = vi.fn();
 
@@ -92,22 +97,290 @@ describe("ensureModelSelection", () => {
 });
 
 describe("navigateToChatGPT", () => {
-  test("navigates and waits for ready state", async () => {
-    const navigate = vi.fn().mockResolvedValue(undefined);
-    const runtime = {
-      evaluate: vi
-        .fn()
-        .mockResolvedValueOnce({ result: { value: "loading" } })
-        .mockResolvedValueOnce({ result: { value: "complete" } }),
-    } as unknown as ChromeClient["Runtime"];
-    await navigateToChatGPT(
-      { navigate } as unknown as ChromeClient["Page"],
-      runtime,
-      "https://chat.openai.com",
-      logger,
+  type TabState = { readyState: string; href: string };
+  type NavigationStep = TabState & { errorText?: string };
+
+  // A tab whose document changes on each Page.navigate. Runtime.evaluate runs the real readiness
+  // expression against that document, so the test checks what Oracle actually reads.
+  function fakeTab(
+    steps: NavigationStep[],
+    initial: TabState = { readyState: "complete", href: "about:blank" },
+  ) {
+    let current: TabState = initial;
+    let index = 0;
+    const navigate = vi.fn(async () => {
+      const step = steps[Math.min(index, steps.length - 1)];
+      index += 1;
+      current = { readyState: step.readyState, href: step.href };
+      return step.errorText
+        ? { frameId: "frame", errorText: step.errorText }
+        : { frameId: "frame" };
+    });
+    const evaluate = vi.fn(async ({ expression }: { expression: string }) => {
+      const value = new Function("document", "location", `return ${expression};`)(
+        { readyState: current.readyState },
+        { href: current.href },
+      );
+      return { result: { value } };
+    });
+    return {
+      Page: { navigate } as unknown as ChromeClient["Page"],
+      Runtime: { evaluate } as unknown as ChromeClient["Runtime"],
+      navigate,
+      settle: (state: TabState) => {
+        current = state;
+      },
+    };
+  }
+
+  async function navigateWithFakeTimers(tab: ReturnType<typeof fakeTab>, url: string) {
+    vi.useFakeTimers();
+    try {
+      const outcome = navigateToChatGPT(tab.Page, tab.Runtime, url, logger).then(
+        () => "loaded" as const,
+        (error: unknown) => error,
+      );
+      await vi.advanceTimersByTimeAsync(120_000);
+      return await outcome;
+    } finally {
+      vi.useRealTimers();
+    }
+  }
+
+  test("navigates once and waits for the document to become ready", async () => {
+    const tab = fakeTab([{ readyState: "loading", href: "https://chatgpt.com/" }]);
+    vi.useFakeTimers();
+    try {
+      const outcome = navigateToChatGPT(tab.Page, tab.Runtime, "https://chatgpt.com/", logger);
+      await vi.advanceTimersByTimeAsync(300);
+      tab.settle({ readyState: "complete", href: "https://chatgpt.com/" });
+      await vi.advanceTimersByTimeAsync(300);
+      await expect(outcome).resolves.toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(tab.navigate).toHaveBeenCalledTimes(1);
+    expect(tab.navigate).toHaveBeenCalledWith({ url: "https://chatgpt.com/" });
+  });
+
+  test("does not accept a tab left on about:blank as the loaded page, and retries once", async () => {
+    const tab = fakeTab([
+      { readyState: "complete", href: "about:blank" },
+      { readyState: "complete", href: "https://chatgpt.com/" },
+    ]);
+    await expect(navigateWithFakeTimers(tab, "https://chatgpt.com/")).resolves.toBe("loaded");
+    expect(tab.navigate).toHaveBeenCalledTimes(2);
+    expect(logger).toHaveBeenCalledWith(
+      expect.stringMatching(/^\[browser\] Page did not load \(.*url=about:blank\); retrying/),
     );
-    expect(navigate).toHaveBeenCalledWith({ url: "https://chat.openai.com" });
-    expect(runtime.evaluate).toHaveBeenCalledTimes(2);
+  });
+
+  test("retries once when Page.navigate reports a navigation error", async () => {
+    const tab = fakeTab([
+      {
+        errorText: "net::ERR_CONNECTION_RESET",
+        readyState: "complete",
+        href: "chrome-error://chromewebdata/",
+      },
+      { readyState: "complete", href: "https://chatgpt.com/" },
+    ]);
+    await expect(navigateWithFakeTimers(tab, "https://chatgpt.com/")).resolves.toBe("loaded");
+    expect(tab.navigate).toHaveBeenCalledTimes(2);
+    expect(logger).toHaveBeenCalledWith(
+      expect.stringContaining("navigation failed: net::ERR_CONNECTION_RESET"),
+    );
+  });
+
+  test("fails with a next step when both navigations report an error", async () => {
+    const tab = fakeTab([
+      {
+        errorText: "net::ERR_NAME_NOT_RESOLVED",
+        readyState: "complete",
+        href: "chrome-error://chromewebdata/",
+      },
+    ]);
+    const outcome = await navigateWithFakeTimers(tab, "https://chatgpt.com/?state=SENTINEL");
+    expect(outcome).toBeInstanceOf(BrowserAutomationError);
+    expect((outcome as Error).message).toBe(
+      "Page did not load (navigation failed: net::ERR_NAME_NOT_RESOLVED), including one navigation retry. Check that https://chatgpt.com/ opens in that Chrome window, then rerun.",
+    );
+    expect(tab.navigate).toHaveBeenCalledTimes(2);
+  });
+
+  test("retries once when the document stays loading", async () => {
+    const tab = fakeTab([
+      { readyState: "loading", href: "https://chatgpt.com/" },
+      { readyState: "interactive", href: "https://chatgpt.com/" },
+    ]);
+    await expect(navigateWithFakeTimers(tab, "https://chatgpt.com/")).resolves.toBe("loaded");
+    expect(tab.navigate).toHaveBeenCalledTimes(2);
+  });
+
+  test("fails after a single retry when the page never loads", async () => {
+    const tab = fakeTab([{ readyState: "complete", href: "about:blank" }]);
+    const outcome = await navigateWithFakeTimers(tab, "https://chatgpt.com/");
+    expect(outcome).toBeInstanceOf(BrowserAutomationError);
+    expect((outcome as Error).message).toMatch(
+      /Page did not reach ready state in time \(readyState=complete, url=about:blank\), including one navigation retry\. Check that https:\/\/chatgpt\.com\/ opens in that Chrome window, then rerun\.$/,
+    );
+    expect(tab.navigate).toHaveBeenCalledTimes(2);
+  });
+
+  test("still treats about:blank as loaded when it is the requested URL", async () => {
+    const tab = fakeTab([{ readyState: "complete", href: "about:blank" }]);
+    await expect(navigateWithFakeTimers(tab, "about:blank")).resolves.toBe("loaded");
+    expect(tab.navigate).toHaveBeenCalledTimes(1);
+  });
+
+  test.each(["Execution context was destroyed.", "Inspected target navigated or closed"])(
+    "keeps polling through a navigation interruption (%s)",
+    async (message) => {
+      const tab = fakeTab([{ readyState: "complete", href: "https://chatgpt.com/" }]);
+      const evaluate = tab.Runtime.evaluate as unknown as ReturnType<typeof vi.fn>;
+      evaluate.mockRejectedValueOnce(new Error(message));
+      await expect(navigateWithFakeTimers(tab, "https://chatgpt.com/")).resolves.toBe("loaded");
+      expect(tab.navigate).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  test("fails at once when the DevTools connection drops", async () => {
+    const tab = fakeTab([{ readyState: "loading", href: "https://chatgpt.com/" }]);
+    const evaluate = tab.Runtime.evaluate as unknown as ReturnType<typeof vi.fn>;
+    evaluate.mockRejectedValueOnce(new Error("WebSocket connection closed"));
+    vi.useFakeTimers();
+    try {
+      const start = Date.now();
+      let settledAt = 0;
+      const outcome = navigateToChatGPT(tab.Page, tab.Runtime, "https://chatgpt.com/", logger).then(
+        () => "loaded",
+        (error: unknown) => {
+          settledAt = Date.now();
+          return error;
+        },
+      );
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(((await outcome) as Error).message).toBe("WebSocket connection closed");
+      expect(settledAt - start).toBeLessThan(1_000);
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(tab.navigate).toHaveBeenCalledTimes(1);
+  });
+
+  test("waits for the successor page instead of re-navigating on ERR_ABORTED", async () => {
+    const tab = fakeTab([
+      {
+        errorText: "net::ERR_ABORTED",
+        readyState: "loading",
+        href: "https://auth.openai.com/log-in",
+      },
+    ]);
+    vi.useFakeTimers();
+    try {
+      const outcome = navigateToChatGPT(tab.Page, tab.Runtime, "https://chatgpt.com/", logger);
+      await vi.advanceTimersByTimeAsync(2_000);
+      tab.settle({ readyState: "complete", href: "https://chatgpt.com/" });
+      await vi.advanceTimersByTimeAsync(300);
+      await expect(outcome).resolves.toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(tab.navigate).toHaveBeenCalledTimes(1);
+    expect(logger).not.toHaveBeenCalledWith(expect.stringContaining("retrying navigation"));
+  });
+
+  test("re-navigates after ERR_ABORTED only once the readiness window has passed", async () => {
+    const tab = fakeTab([
+      { errorText: "net::ERR_ABORTED", readyState: "complete", href: "about:blank" },
+      { readyState: "complete", href: "https://chatgpt.com/" },
+    ]);
+    vi.useFakeTimers();
+    try {
+      const outcome = navigateToChatGPT(tab.Page, tab.Runtime, "https://chatgpt.com/", logger);
+      await vi.advanceTimersByTimeAsync(44_000);
+      expect(tab.navigate).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(2_000);
+      await expect(outcome).resolves.toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(tab.navigate).toHaveBeenCalledTimes(2);
+    expect(logger).toHaveBeenCalledWith(
+      expect.stringContaining(
+        "Page did not load (navigation aborted (net::ERR_ABORTED); readyState=complete, url=about:blank)",
+      ),
+    );
+  });
+
+  test("retries after the first 45 s readiness window and fails after the second", async () => {
+    const tab = fakeTab([{ readyState: "loading", href: "https://chatgpt.com/" }]);
+    vi.useFakeTimers();
+    try {
+      let settled = false;
+      const outcome = navigateToChatGPT(tab.Page, tab.Runtime, "https://chatgpt.com/", logger).then(
+        () => "loaded",
+        (error: unknown) => {
+          settled = true;
+          return error;
+        },
+      );
+      await vi.advanceTimersByTimeAsync(44_500);
+      expect(tab.navigate).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(tab.navigate).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(43_500);
+      expect(settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(settled).toBe(true);
+      expect(((await outcome) as Error).message).toMatch(
+        /^Page did not reach ready state in time \(readyState=loading/,
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test("prints observed and requested URLs without userinfo, query or fragment", async () => {
+    const tab = fakeTab([
+      {
+        readyState: "loading",
+        href: "https://user:SECRET_PASS@chatgpt.com/auth/x?state=STATE_SENTINEL#frag=FRAG_SENTINEL",
+      },
+    ]);
+    const outcome = await navigateWithFakeTimers(tab, "https://chatgpt.com/g/p?q=REQ_SENTINEL#R");
+    // Lines with the [browser] prefix and the error are what prints without --verbose.
+    const printed = [
+      ...logger.mock.calls
+        .map((call) => String(call[0]))
+        .filter((line) => line.startsWith("[browser] ")),
+      (outcome as Error).message,
+    ].join("\n");
+    expect(printed).toContain("url=https://chatgpt.com/auth/x)");
+    expect(printed).toContain("retrying navigation to https://chatgpt.com/g/p once");
+    expect(printed).not.toMatch(/SENTINEL|SECRET_PASS|#R/);
+  });
+
+  test("keeps the requested URL's userinfo, query and fragment out of session error metadata", async () => {
+    const tab = fakeTab([
+      {
+        errorText: "net::ERR_NAME_NOT_RESOLVED",
+        readyState: "complete",
+        href: "chrome-error://chromewebdata/",
+      },
+    ]);
+    const outcome = await navigateWithFakeTimers(
+      tab,
+      "https://user:SECRET_PASS@chatgpt.com/g/p/project?state=STATE_SENTINEL#FRAG_SENTINEL",
+    );
+    const error = outcome as BrowserAutomationError;
+    // What `oracle session <id>` prints for a stored user error.
+    const metadata = formatUserErrorMetadata({
+      category: error.category,
+      message: error.message,
+      details: error.details,
+    });
+    expect(metadata).toContain('"url":"https://chatgpt.com/g/p/project"');
+    expect(metadata).not.toMatch(/SENTINEL|SECRET_PASS/);
   });
 });
 
@@ -284,6 +557,80 @@ describe("ensurePromptReady", () => {
     const runtime = runtimeOver([preHydrationShell, preHydrationShell, hydratedComposer]);
     await expect(ensurePromptReady(runtime, 5_000, logger)).resolves.toBeUndefined();
     expect(runtime.evaluate).toHaveBeenCalledTimes(3);
+  });
+
+  const manualLoginLog = "Auth login page detected; waiting for manual login to complete...";
+
+  const locationRuntime = (href: string) => {
+    const evaluate = vi.fn(async ({ expression }: { expression: string }) => {
+      if (expression.includes("location.href")) {
+        return { result: { value: href } };
+      }
+      return { result: { value: false } };
+    });
+    return { evaluate } as unknown as ChromeClient["Runtime"];
+  };
+
+  const finishPromptWait = async (href: string) => {
+    vi.useFakeTimers();
+    try {
+      const pending = ensurePromptReady(locationRuntime(href), 0, logger);
+      const result = pending.then(
+        () => "resolved" as const,
+        (error: unknown) => error,
+      );
+      await vi.advanceTimersByTimeAsync(60_000);
+      return await result;
+    } finally {
+      vi.useRealTimers();
+    }
+  };
+
+  test.each([
+    "https://notauth.openai.com/",
+    "https://auth.openai.com.evil.test/",
+    "https://foo.auth.openai.com.evil.test/",
+    "https://evilauth.openai.com/session",
+    "https://auth.openai.com@notauth.openai.com/authorize",
+    "https://notauth.openai.com:8443/authorize",
+  ])("does not extend the prompt wait for lookalike auth host %s", async (href) => {
+    const outcome = await finishPromptWait(href);
+    expect(outcome).toBeInstanceOf(Error);
+    expect((outcome as Error).message).toMatch(/textarea did not appear/i);
+    expect(logger).not.toHaveBeenCalledWith(manualLoginLog);
+  });
+
+  test.each([
+    "https://auth.openai.com/authorize",
+    "https://login.auth.openai.com/authorize",
+    "https://Auth.OpenAI.com./authorize",
+    "https://chatgpt.com/log-in",
+    "https://notauth.openai.com@auth.openai.com/authorize",
+  ])("still waits for manual login on %s", async (href) => {
+    vi.useFakeTimers();
+    try {
+      const pending = ensurePromptReady(locationRuntime(href), 0, logger);
+      let settled = false;
+      const result = pending.then(
+        () => {
+          settled = true;
+          return "resolved" as const;
+        },
+        (error: unknown) => {
+          settled = true;
+          return error;
+        },
+      );
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(logger).toHaveBeenCalledWith(manualLoginLog);
+      expect(settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(59_000);
+      const outcome = await result;
+      expect(outcome).toBeInstanceOf(Error);
+      expect((outcome as Error).message).toMatch(/textarea did not appear/i);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 
@@ -1327,7 +1674,26 @@ describe("ensureLoggedIn", () => {
     }
   });
 
-  test("keeps auth pages and visible login CTAs authoritative", async () => {
+  test.each(["profile", "history"] as const)(
+    "accepts a confirmed session with a %s affordance despite an unrelated login CTA",
+    async (appSignal) => {
+      await expect(
+        runLoginProbeForLabels(["Log in"], {
+          composerVisible: true,
+          appSignal,
+        }),
+      ).resolves.toMatchObject({
+        ok: true,
+        status: 200,
+        sessionAuthenticated: true,
+        sessionResolved: true,
+        domLoginCta: true,
+        appAuthenticated: true,
+      });
+    },
+  );
+
+  test("keeps auth pages authoritative even with a confirmed session and app DOM", async () => {
     await expect(
       runLoginProbeForLabels([], {
         pathname: "/auth/login",
@@ -1339,9 +1705,16 @@ describe("ensureLoggedIn", () => {
       onAuthPage: true,
       appAuthenticated: true,
     });
+  });
 
+  test.each([
+    { sessionBody: {} },
+    { sessionStatus: 503, backendStatus: 200 },
+    { sessionStatus: 503, backendStatus: 401 },
+  ])("keeps a login CTA authoritative without a confirmed session: %j", async (auth) => {
     await expect(
       runLoginProbeForLabels(["Log in"], {
+        ...auth,
         composerVisible: true,
         appSignal: "history",
       }),
@@ -1530,6 +1903,237 @@ describe("ensureLoggedIn", () => {
     );
   });
 
+  // A rendered page for the real login probe and Welcome-back expressions. Its visible buttons
+  // carry `labels`; `click` (a saved-account chip) can move the tab and change what fetches return.
+  type PageState = {
+    href: string;
+    fetchFails: boolean;
+    sessionStatus?: number;
+    signedIn?: boolean;
+    labels?: readonly string[];
+    readyState?: string;
+    // A visible composer and profile button: the authenticated-app signal.
+    app?: boolean;
+  };
+  async function runLoginOnPage(page: PageState & { afterClick?: PageState }) {
+    const state: PageState = { ...page };
+    const location = { href: state.href, pathname: new URL(state.href).pathname };
+    class FakeHTMLElement {
+      constructor(public textContent: string) {}
+      getAttribute() {
+        return "";
+      }
+      getBoundingClientRect() {
+        return { width: 120, height: 32 };
+      }
+      click() {
+        if (!page.afterClick) return;
+        Object.assign(state, page.afterClick);
+        location.href = state.href;
+        location.pathname = new URL(state.href).pathname;
+      }
+    }
+    const document = {
+      querySelectorAll: vi.fn(() =>
+        (state.labels ?? []).map((label) => new FakeHTMLElement(label)),
+      ),
+      querySelector: vi.fn((selector: string) =>
+        state.app &&
+        (selector === "#prompt-textarea" || selector === '[data-testid="accounts-profile-button"]')
+          ? new FakeHTMLElement("")
+          : null,
+      ),
+      get readyState() {
+        return state.readyState ?? "complete";
+      },
+    };
+    const window = {
+      getComputedStyle: vi.fn(() => ({ display: "block", visibility: "visible" })),
+    };
+    const fetch = vi.fn(async (url: string) => {
+      if (state.fetchFails) throw new TypeError("Failed to fetch");
+      const status = url === "/api/auth/session" ? (state.sessionStatus ?? 200) : 401;
+      const body = state.signedIn ? { user: { id: "test-user" } } : {};
+      return { status, json: async () => body, clone: () => ({ text: async () => "" }) };
+    });
+    const evaluate = vi.fn(async ({ expression }: { expression: string }) => {
+      const value = await new Function(
+        "document",
+        "window",
+        "HTMLElement",
+        "fetch",
+        "location",
+        `return ${expression};`,
+      )(document, window, FakeHTMLElement, fetch, location);
+      return { result: { value } };
+    });
+    vi.useFakeTimers();
+    try {
+      const outcome = ensureLoggedIn({ evaluate } as unknown as ChromeClient["Runtime"], logger, {
+        appliedCookies: 0,
+      }).then(
+        () => "passed" as const,
+        (error: unknown) => error,
+      );
+      await vi.advanceTimersByTimeAsync(60_000);
+      return await outcome;
+    } finally {
+      vi.useRealTimers();
+    }
+  }
+
+  test("reports a tab that never reached ChatGPT as not loaded instead of signed out", async () => {
+    const error = await runLoginOnPage({ href: "about:blank", fetchFails: true });
+    expect(error).toBeInstanceOf(BrowserAutomationError);
+    expect((error as Error).message).toMatch(
+      /^ChatGPT page did not load \(url=about:blank, error=TypeError: Failed to fetch\)/,
+    );
+    expect((error as Error).message).not.toMatch(/session not detected|cookies|not a sign-out/i);
+    expect(logger).toHaveBeenCalledWith(
+      expect.stringMatching(
+        /^\[browser\] Login probe failed \(sessionStatus=0, .*url=about:blank, readyState=/,
+      ),
+    );
+    expect(logger).not.toHaveBeenCalledWith(
+      "Welcome back modal not detected after login probe failure.",
+    );
+  });
+
+  test("keeps a rendered sign-in page on the sign-in path when its fetches fail", async () => {
+    // The CTA detector matches English labels only, so a localized login button is invisible to
+    // it; failed fetches on a web page must still not be read as an unloaded page.
+    const error = await runLoginOnPage({
+      href: "https://chatgpt.com/",
+      fetchFails: true,
+      labels: ["登录"],
+    });
+    expect((error as Error).message).toMatch(/^ChatGPT session not detected\./);
+    expect(logger).toHaveBeenCalledWith(
+      "Welcome back modal not detected after login probe failure.",
+    );
+    expect(logger).toHaveBeenCalledWith(
+      expect.stringMatching(
+        /^\[browser\] Login probe failed \(sessionStatus=0, .*url=https:\/\/chatgpt\.com\//,
+      ),
+    );
+  });
+
+  test("still clicks the saved account when the picker's page fetches fail until then", async () => {
+    const outcome = await runLoginOnPage({
+      href: "https://chatgpt.com/",
+      fetchFails: true,
+      labels: ["only@example.test"],
+      afterClick: { href: "https://chatgpt.com/", fetchFails: false, signedIn: true },
+    });
+    expect(outcome).toBe("passed");
+    expect(logger).toHaveBeenCalledWith("Login restored via Welcome back account picker");
+  });
+
+  test("reports the Welcome-back redirect as not loaded when it leaves the tab off ChatGPT", async () => {
+    const error = await runLoginOnPage({
+      href: "https://chatgpt.com/",
+      fetchFails: false,
+      sessionStatus: 401,
+      labels: ["only@example.test"],
+      afterClick: { href: "about:blank", fetchFails: true },
+    });
+    expect(error).toBeInstanceOf(BrowserAutomationError);
+    expect((error as Error).message).toMatch(
+      /^ChatGPT page did not load after Welcome back \(url=about:blank, error=TypeError: Failed to fetch\)/,
+    );
+    expect(logger).toHaveBeenCalledWith(
+      expect.stringMatching(
+        /^\[browser\] Login probe failed after Welcome back \(sessionStatus=0, .*url=about:blank/,
+      ),
+    );
+  });
+
+  test.each([
+    [
+      "signed out",
+      { href: "https://chatgpt.com/", fetchFails: false },
+      /^ChatGPT session not detected\./,
+    ],
+    ["signed in", { href: "https://chatgpt.com/", fetchFails: false, signedIn: true }, "passed"],
+    [
+      "on a saved-account picker",
+      {
+        href: "https://chatgpt.com/",
+        fetchFails: true,
+        labels: ["only@example.test"],
+        afterClick: { href: "https://chatgpt.com/", fetchFails: false, signedIn: true },
+      },
+      "passed",
+    ],
+  ] as const)(
+    "treats a web page that is still loading as loaded when %s",
+    async (_label, page, expected) => {
+      const outcome = await runLoginOnPage({ ...page, readyState: "loading" });
+      if (expected === "passed") {
+        expect(outcome).toBe("passed");
+      } else {
+        expect((outcome as Error).message).toMatch(expected);
+      }
+      expect(String((outcome as Error)?.message ?? "")).not.toMatch(/did not load/);
+    },
+  );
+
+  test("restores the login after Welcome back when only a stray login control remains", async () => {
+    const outcome = await runLoginOnPage({
+      href: "https://chatgpt.com/",
+      fetchFails: false,
+      sessionStatus: 401,
+      labels: ["only@example.test"],
+      afterClick: {
+        href: "https://chatgpt.com/",
+        fetchFails: false,
+        sessionStatus: 200,
+        signedIn: true,
+        app: true,
+        labels: ["Log in"],
+      },
+    });
+    expect(outcome).toBe("passed");
+    expect(logger).toHaveBeenCalledWith("Login restored via Welcome back account picker");
+  });
+
+  test("names a login button from the latest probe in the final error", async () => {
+    const error = await runLoginOnPage({
+      href: "https://chatgpt.com/",
+      fetchFails: false,
+      sessionStatus: 401,
+      labels: ["only@example.test"],
+      afterClick: {
+        href: "https://chatgpt.com/",
+        fetchFails: false,
+        sessionStatus: 200,
+        labels: ["Log in"],
+      },
+    });
+    expect((error as Error).message).toMatch(
+      /^ChatGPT session not detected\. Login button detected on page\./,
+    );
+  });
+
+  test("prints the latest failed probe after a Welcome-back retry", async () => {
+    const error = await runLoginOnPage({
+      href: "https://chatgpt.com/",
+      fetchFails: false,
+      sessionStatus: 401,
+      labels: ["only@example.test"],
+      afterClick: { href: "https://chatgpt.com/", fetchFails: false, sessionStatus: 200 },
+    });
+    expect((error as Error).message).toMatch(/^ChatGPT session not detected\./);
+    const detail = logger.mock.calls
+      .map((call) => String(call[0]))
+      .filter((line) => line.startsWith("[browser] Login probe failed"));
+    expect(detail).toEqual([
+      expect.stringMatching(
+        /^\[browser\] Login probe failed after Welcome back \(sessionStatus=200, .*sessionResolved=true/,
+      ),
+    ]);
+  });
+
   test("treats welcome-back navigation during account click as login progress", async () => {
     const runtime = {
       evaluate: vi
@@ -1550,6 +2154,35 @@ describe("ensureLoggedIn", () => {
 });
 
 describe("waitForAssistantResponse", () => {
+  test("stops the observer promptly on a connection banner without an assistant turn", async () => {
+    const evaluate = vi.fn().mockImplementation(({ expression }) => {
+      if (expression.includes("const warningPattern")) {
+        return Promise.resolve({
+          result: {
+            value: [{ text: "No response from ChatGPT. Check your connection.", role: "alert" }],
+          },
+        });
+      }
+      if (expression.includes("new MutationObserver")) return new Promise(() => {});
+      return Promise.resolve({ result: { value: null } });
+    });
+    const terminateExecution = vi.fn().mockResolvedValue(undefined);
+    await expect(
+      waitForAssistantResponse(
+        { evaluate, terminateExecution } as unknown as ChromeClient["Runtime"],
+        100,
+        logger,
+      ),
+    ).rejects.toMatchObject({
+      details: {
+        stage: "assistant-wait",
+        code: "chatgpt-ui-warning",
+        uiWarning: { type: "temporary_unavailable" },
+      },
+    });
+    expect(terminateExecution).toHaveBeenCalledOnce();
+  });
+
   test("fails promptly when the submitted assistant turn offers Retry", async () => {
     const payload = {
       text: "Something went wrong while generating the response.",
@@ -1599,49 +2232,16 @@ describe("waitForAssistantResponse", () => {
     expect(terminateExecution).toHaveBeenCalledOnce();
   });
 
-  test("returns captured assistant payload", async () => {
-    vi.useFakeTimers();
-    try {
-      const payload = {
-        text: "Answer to the question.",
-        html: "<p>Answer to the question.</p>",
-        messageId: "mid",
-        turnId: "tid",
-      };
-      const evaluate = vi
-        .fn()
-        .mockImplementation(async (params: { expression?: string; awaitPromise?: boolean }) => {
-          if (params?.awaitPromise) {
-            return { result: { type: "object", value: payload } };
-          }
-          const expression = String(params?.expression ?? "");
-          if (expression.includes("extractAssistantTurn")) {
-            return { result: { value: payload } };
-          }
-          // A finished turn's action bar is present -> the terminal gate proves completion (proofA).
-          if (expression.includes("Find the LAST assistant turn")) {
-            return { result: { value: true } };
-          }
-          return { result: { value: false } };
-        });
-      const runtime = { evaluate } as unknown as ChromeClient["Runtime"];
-      const promise = waitForAssistantResponse(runtime, 30_000, logger);
-      await vi.advanceTimersByTimeAsync(4_000);
-      const result = await promise;
-      expect(result.text).toBe("Answer to the question.");
-      expect(result.meta).toEqual({ messageId: "mid", turnId: "tid" });
-    } finally {
-      vi.useRealTimers();
-    }
+  const completionProbe = buildCompletionVisibilityExpressionForTest({
+    messageId: "mid",
+    turnId: "tid",
   });
+  const snapshotProbe = buildAssistantSnapshotExpressionForTest();
 
-  test("aborts poller when evaluation wins (no background polling)", async () => {
+  test("returns the captured answer and stops polling when the observer wins", async () => {
     vi.useFakeTimers();
     try {
       let snapshotCalls = 0;
-      // Use a confident-length answer so the fast path returns directly; a
-      // sub-16-char capture would (intentionally) trigger the short-response
-      // confirmation watchdog, which this test is not exercising.
       const answerText = "Answer to the question.";
       const payload = {
         text: answerText,
@@ -1656,7 +2256,7 @@ describe("waitForAssistantResponse", () => {
             return { result: { type: "object", value: payload } };
           }
           const expression = String(params?.expression ?? "");
-          if (expression.includes("extractAssistantTurn")) {
+          if (expression === snapshotProbe) {
             snapshotCalls += 1;
             // First snapshot call is the watchdog poller; keep it slow so the evaluation wins the race.
             if (snapshotCalls === 1) {
@@ -1664,8 +2264,8 @@ describe("waitForAssistantResponse", () => {
             }
             return { result: { value: payload } };
           }
-          if (expression.includes("Find the LAST assistant turn")) {
-            return { result: { value: true } }; // action bar present -> proofA
+          if (expression === completionProbe) {
+            return { result: { value: true } };
           }
           return { result: { value: false } };
         });
@@ -1676,8 +2276,7 @@ describe("waitForAssistantResponse", () => {
       const result = await promise;
       expect(result.text).toBe(answerText);
 
-      // The confirm re-poll is FOREGROUND; once the promise resolves there must be no further
-      // (background) polling — the poller is aborted when the evaluation path wins.
+      expect(result.meta).toEqual({ messageId: "mid", turnId: "tid" });
       const callsAtReturn = evaluate.mock.calls.length;
       await vi.advanceTimersByTimeAsync(5_000);
       expect(evaluate.mock.calls.length).toBe(callsAtReturn);
@@ -1706,14 +2305,14 @@ describe("waitForAssistantResponse", () => {
           const expression = String(params.expression ?? "");
           // The stub "I" is captured mid-stream; the full answer and its action bar arrive at 3.5s.
           const done = Date.now() - startedAt >= 3_500;
-          if (expression.includes("extractAssistantTurn")) {
+          if (expression === snapshotProbe) {
             snapshotCalls += 1;
             if (snapshotCalls === 1) {
               await new Promise((resolve) => setTimeout(resolve, 50));
             }
             return { result: { value: done ? complete : partial } };
           }
-          if (expression.includes("Find the LAST assistant turn")) {
+          if (expression === completionProbe) {
             return { result: { value: done } }; // action bar only once the turn finishes
           }
           return { result: { value: false } };
@@ -1744,7 +2343,7 @@ describe("waitForAssistantResponse", () => {
             return { result: { type: "object", value: partial } };
           }
           const expression = String(params.expression ?? "");
-          if (expression.includes("extractAssistantTurn")) {
+          if (expression === snapshotProbe) {
             return { result: { value: partial } };
           }
           return { result: { value: false } };
@@ -1774,7 +2373,7 @@ describe("waitForAssistantResponse", () => {
             return new Promise(() => undefined);
           }
           const expression = String(params.expression ?? "");
-          if (expression.includes("extractAssistantTurn")) {
+          if (expression === snapshotProbe) {
             return { result: { value: partial } };
           }
           return { result: { value: false } };
@@ -1814,7 +2413,7 @@ describe("waitForAssistantResponse", () => {
             return { result: { type: "object", value: partial } };
           }
           const expression = String(params.expression ?? "");
-          if (expression.includes("extractAssistantTurn")) {
+          if (expression === snapshotProbe) {
             snapshotCalls += 1;
             if (snapshotCalls === 1) {
               await new Promise((resolve) => setTimeout(resolve, 50));
@@ -1822,7 +2421,7 @@ describe("waitForAssistantResponse", () => {
             return { result: { value: snapshotCalls <= 5 ? partial : complete } };
           }
           // Still rendering while the first paragraph shows: no action bar until the turn finishes.
-          if (expression.includes("Find the LAST assistant turn")) {
+          if (expression === completionProbe) {
             return { result: { value: snapshotCalls > 5 } };
           }
           return { result: { value: false } };
@@ -1842,6 +2441,47 @@ describe("waitForAssistantResponse", () => {
     }
   });
 
+  test("does not finish a stable action bar when the thinking read fails", async () => {
+    vi.useFakeTimers();
+    try {
+      const answer = {
+        text: "The answer is still being reasoned about in the sidecar.",
+        html: "<p>The answer is still being reasoned about in the sidecar.</p>",
+        messageId: "mid",
+        turnId: "tid",
+      };
+      const evaluate = vi
+        .fn()
+        .mockImplementation(async (params: { expression?: string; awaitPromise?: boolean }) => {
+          if (params.awaitPromise) {
+            return { result: { type: "object", value: answer } };
+          }
+          const expression = String(params.expression ?? "");
+          if (expression === snapshotProbe) {
+            return { result: { value: answer } };
+          }
+          if (expression.includes("return readThinkingActivity()")) {
+            throw new Error("thinking evaluate failed");
+          }
+          if (expression === completionProbe) {
+            return { result: { value: true } };
+          }
+          return { result: { value: false } };
+        });
+
+      const promise = waitForAssistantResponse(
+        { evaluate } as unknown as ChromeClient["Runtime"],
+        6_000,
+        logger,
+      );
+      const assertion = expect(promise).rejects.toThrow(/refusing to finalize/i);
+      await vi.advanceTimersByTimeAsync(7_000);
+      await assertion;
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   test("keeps a legitimate short completion after watchdog confirmation", async () => {
     vi.useFakeTimers();
     try {
@@ -1853,10 +2493,10 @@ describe("waitForAssistantResponse", () => {
             return { result: { type: "object", value: answer } };
           }
           const expression = String(params.expression ?? "");
-          if (expression.includes("extractAssistantTurn")) {
+          if (expression === snapshotProbe) {
             return { result: { value: answer } };
           }
-          if (expression.includes("Find the LAST assistant turn")) {
+          if (expression === completionProbe) {
             return { result: { value: true } };
           }
           return { result: { value: false } };
@@ -1909,7 +2549,7 @@ describe("waitForAssistantResponse", () => {
           throw new Error("observer failed");
         }
         const expression = typeof params?.expression === "string" ? params.expression : "";
-        if (expression.includes("extractAssistantTurn")) {
+        if (expression === snapshotProbe) {
           return {
             result: {
               value: {
@@ -1922,7 +2562,7 @@ describe("waitForAssistantResponse", () => {
           };
         }
         // Recovered turn is finished (action bar present) -> the terminal gate confirms it.
-        if (expression.includes("Find the LAST assistant turn")) {
+        if (expression === completionProbe) {
           return { result: { value: true } };
         }
         return { result: { value: null } };
@@ -1932,6 +2572,124 @@ describe("waitForAssistantResponse", () => {
     expect(result.text).toBe("Recovered assistant response.");
     expect(evaluate).toHaveBeenCalled();
   });
+
+  test("does not spend a second full timeout after the response observer times out", async () => {
+    vi.useFakeTimers();
+    try {
+      const evaluate = vi.fn().mockImplementation((params: { awaitPromise?: boolean }) => {
+        if (params?.awaitPromise) {
+          return new Promise((_resolve, reject) => {
+            setTimeout(() => reject(new Error("Response timeout")), 1_500);
+          });
+        }
+        return Promise.resolve({ result: { value: null } });
+      });
+      let outcome:
+        | { status: "pending" }
+        | { status: "rejected"; message: string }
+        | { status: "resolved" } = { status: "pending" };
+      const tracked = waitForAssistantResponse(
+        { evaluate } as unknown as ChromeClient["Runtime"],
+        2_000,
+        logger,
+      ).then(
+        () => {
+          outcome = { status: "resolved" };
+        },
+        (error: unknown) => {
+          outcome = {
+            status: "rejected",
+            message: error instanceof Error ? error.message : String(error),
+          };
+        },
+      );
+      await vi.advanceTimersByTimeAsync(2_600);
+      expect(outcome).toEqual({ status: "rejected", message: "Response timeout" });
+      await tracked;
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test("does not finish a streaming answer just because its html contains an estuary file URL", async () => {
+    vi.useFakeTimers();
+    try {
+      const streaming = {
+        text: "Here is the chart so far.",
+        html: '<p>Here is the chart so far.</p><img src="https://chatgpt.com/backend-api/estuary/content?id=file_abc">',
+        messageId: "mid",
+        turnId: "tid",
+      };
+      const evaluate = vi
+        .fn()
+        .mockImplementation(async (params: { expression?: string; awaitPromise?: boolean }) => {
+          if (params.awaitPromise) {
+            return { result: { type: "object", value: streaming } };
+          }
+          const expression = String(params.expression ?? "");
+          if (expression === snapshotProbe) {
+            return { result: { value: streaming } };
+          }
+          return { result: { value: false } };
+        });
+      let outcome: "pending" | "resolved" | "rejected" = "pending";
+      const tracked = waitForAssistantResponse(
+        { evaluate } as unknown as ChromeClient["Runtime"],
+        2_000,
+        logger,
+      ).then(
+        () => {
+          outcome = "resolved";
+        },
+        () => {
+          outcome = "rejected";
+        },
+      );
+      await vi.advanceTimersByTimeAsync(500);
+      expect(outcome).toBe("pending");
+      await vi.advanceTimersByTimeAsync(3_000);
+      expect(outcome).toBe("rejected");
+      await tracked;
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test.each(["Generated image.", "Generated 3 images."])(
+    "still accepts an image-only extractor result %j without an action bar",
+    async (text) => {
+      vi.useFakeTimers();
+      try {
+        const imageOnly = {
+          text,
+          html: '<img src="https://chatgpt.com/backend-api/estuary/content?id=file_abc">',
+          messageId: "mid",
+          turnId: "tid",
+        };
+        const evaluate = vi
+          .fn()
+          .mockImplementation(async (params: { expression?: string; awaitPromise?: boolean }) => {
+            if (params.awaitPromise) {
+              return { result: { type: "object", value: imageOnly } };
+            }
+            const expression = String(params.expression ?? "");
+            if (expression === snapshotProbe) {
+              return { result: { value: imageOnly } };
+            }
+            return { result: { value: false } };
+          });
+        const promise = waitForAssistantResponse(
+          { evaluate } as unknown as ChromeClient["Runtime"],
+          5_000,
+          logger,
+        );
+        await vi.advanceTimersByTimeAsync(2_000);
+        await expect(promise).resolves.toMatchObject({ text });
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
 });
 
 describe("composer attachment menu safety", () => {
@@ -1999,7 +2757,10 @@ describe("composer attachment menu safety", () => {
 
     const expression = String(evaluate.mock.calls[0]?.[0]?.expression ?? "");
     expect(expression).toContain("#composer-plus-btn");
-    expect(expression).toContain('button[data-testid="composer-plus-btn"]');
+    expect(expression).toContain(JSON.stringify('button[data-testid="composer-plus-btn"]'));
+    expect(expression).toContain(
+      JSON.stringify('button[data-composer-navigation-target="add-context"]'),
+    );
     expect(expression).not.toContain('[data-testid*="plus"]');
     expect(expression).not.toContain('button[aria-label^="add" i]');
     expect(expression).not.toContain("getBoundingClientRect().left");
@@ -2453,22 +3214,8 @@ describe("uploadAttachmentFile", () => {
             },
           };
         }
-        if (
-          expr.includes("chipCount") &&
-          expr.includes("composerText") &&
-          expr.includes("uploading")
-        ) {
-          return {
-            result: {
-              value: {
-                chipCount: 1,
-                chips: [],
-                inputNames: ["oracle-browser-smoke.txt"],
-                composerText: "",
-                uploading: true,
-              },
-            },
-          };
+        if (expr.includes("return { inputNames }")) {
+          return { result: { value: { inputNames: ["oracle-browser-smoke.txt"] } } };
         }
         if (expr.includes("attachmentSelectors") && expr.includes("found")) {
           return { result: { value: { found: true } } };
@@ -2546,22 +3293,8 @@ describe("uploadAttachmentFile", () => {
             },
           };
         }
-        if (
-          expr.includes("chipCount") &&
-          expr.includes("composerText") &&
-          expr.includes("uploading")
-        ) {
-          return {
-            result: {
-              value: {
-                chipCount: 0,
-                chips: [],
-                inputNames: [],
-                composerText: "",
-                uploading: false,
-              },
-            },
-          };
+        if (expr.includes("return { inputNames }")) {
+          return { result: { value: { inputNames: [] } } };
         }
         if (expr.includes("const matchesExpected =") && expr.includes("const selectors =")) {
           return { result: { value: { found: false } } };
@@ -2632,25 +3365,8 @@ describe("uploadAttachmentFile", () => {
             },
           };
         }
-        if (
-          expr.includes("chipCount") &&
-          expr.includes("composerText") &&
-          expr.includes("uploading")
-        ) {
-          return {
-            result: {
-              value: {
-                local: true,
-                chipCount: inputSet ? 3 : 2,
-                chips: inputSet
-                  ? [{ text: "chip-a" }, { text: "chip-b" }, { testid: "image-preview" }]
-                  : [{ text: "chip-a" }, { text: "chip-b" }],
-                inputNames: [],
-                composerText: "",
-                uploading: false,
-              },
-            },
-          };
+        if (expr.includes("return { inputNames }")) {
+          return { result: { value: { inputNames: [] } } };
         }
         if (expr.includes("return { names: [], value: '', count: 0 }")) {
           return { result: { value: { names: [], value: "", count: 0 } } };
@@ -2733,23 +3449,8 @@ describe("uploadAttachmentFile", () => {
             },
           };
         }
-        if (
-          expr.includes("chipCount") &&
-          expr.includes("composerText") &&
-          expr.includes("uploading")
-        ) {
-          return {
-            result: {
-              value: {
-                local: true,
-                chipCount: 3,
-                chips: [{ text: "chip-a" }, { text: "chip-b" }, { testid: "unrelated" }],
-                inputNames: [],
-                composerText: "",
-                uploading: false,
-              },
-            },
-          };
+        if (expr.includes("return { inputNames }")) {
+          return { result: { value: { inputNames: [] } } };
         }
         if (expr.includes("return { names: [], value: '', count: 0 }")) {
           return { result: { value: { names: [], value: "", count: 0 } } };
@@ -2829,22 +3530,8 @@ describe("uploadAttachmentFile", () => {
         if (expr.includes('input[type="file"][data-oracle-upload-idx') && expr.includes("names")) {
           return { result: { value: { names: [], value: "", count: 0 } } };
         }
-        if (
-          expr.includes("chipCount") &&
-          expr.includes("composerText") &&
-          expr.includes("uploading")
-        ) {
-          return {
-            result: {
-              value: {
-                chipCount: 0,
-                chips: [],
-                inputNames: [],
-                composerText: "",
-                uploading: false,
-              },
-            },
-          };
+        if (expr.includes("return { inputNames }")) {
+          return { result: { value: { inputNames: [] } } };
         }
         if (expr.includes("attachmentSelectors") && expr.includes("attachment-cards")) {
           return { result: { value: { found: false } } };
@@ -2927,22 +3614,8 @@ describe("uploadAttachmentFile", () => {
             },
           };
         }
-        if (
-          expr.includes("chipCount") &&
-          expr.includes("composerText") &&
-          expr.includes("uploading")
-        ) {
-          return {
-            result: {
-              value: {
-                chipCount: 0,
-                chips: [],
-                inputNames: [],
-                composerText: "",
-                uploading: false,
-              },
-            },
-          };
+        if (expr.includes("return { inputNames }")) {
+          return { result: { value: { inputNames: [] } } };
         }
         if (expr.includes("attachmentSelectors") && expr.includes("attachment-cards")) {
           return { result: { value: { found: false } } };
@@ -2969,25 +3642,7 @@ describe("uploadAttachmentFile", () => {
     expect(dom.querySelector).toHaveBeenCalledTimes(2);
     expect(dom.setFileInputFiles).toHaveBeenCalled();
 
-    const fileCountExpressions = (
-      runtime.evaluate as unknown as { mock: { calls: Array<Array<{ expression?: string }>> } }
-    ).mock.calls
-      .map(([params]) => String(params?.expression ?? ""))
-      .filter((expression) => expression.includes("fileCountSelectors"));
-    expect(fileCountExpressions.length).toBeGreaterThan(1);
-    expect(
-      fileCountExpressions.some((expression) => expression.includes("baselineFileCount")),
-    ).toBe(true);
-    expect(
-      fileCountExpressions.every(
-        (expression) =>
-          expression.includes("scope && scope !== document.body") &&
-          expression.includes("root && root !== document.body"),
-      ),
-    ).toBe(true);
-    for (const expression of fileCountExpressions) {
-      expect(expression).not.toContain("document.querySelectorAll(fileCountSelectors)");
-    }
+    expect(readSignalCalls).toBeGreaterThan(3);
   });
 });
 

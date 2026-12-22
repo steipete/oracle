@@ -1,19 +1,10 @@
-import type { OracleResponse, PreviewMode } from "./types.js";
+import type { OracleResponse, PreviewMode, UsageSummary } from "./types.js";
 
 export function resolvePreviewMode(value: boolean | string | undefined): PreviewMode | undefined {
-  const allowed = new Set<PreviewMode>(["summary", "json", "full"]);
-  if (typeof value === "string" && value.length > 0) {
-    return allowed.has(value as PreviewMode) ? (value as PreviewMode) : "summary";
-  }
-  if (value) {
-    return "summary";
-  }
-  return undefined;
+  if (value === "json" || value === "full") return value;
+  return value ? "summary" : undefined;
 }
 
-/**
- * Format a token count, abbreviating thousands as e.g. 11.38k and trimming trailing zeros.
- */
 export function formatTokenCount(value: number): string {
   if (Math.abs(value) >= 1000) {
     const abbreviated = (value / 1000)
@@ -25,23 +16,17 @@ export function formatTokenCount(value: number): string {
   return value.toLocaleString();
 }
 
-export function formatTokenEstimate(
-  value: number,
-  format: (text: string) => string = (text) => text,
+/** An asterisk marks each counter missing from the provider report or saved session. */
+export function formatTokenSummary(
+  usage: Partial<UsageSummary>,
+  reported?: OracleResponse["usage"],
 ): string {
-  return format(formatTokenCount(value));
-}
-
-export function formatTokenValue(
-  value: number,
-  usage: OracleResponse["usage"],
-  index: number,
-): string {
-  const estimatedFlag =
-    (index === 0 && usage?.input_tokens == null) ||
-    (index === 1 && usage?.output_tokens == null) ||
-    (index === 2 && usage?.reasoning_tokens == null) ||
-    (index === 3 && usage?.total_tokens == null);
-  const text = formatTokenCount(value);
-  return estimatedFlag ? `${text}*` : text;
+  const count = (value: number | undefined, actual: number | undefined) =>
+    formatTokenCount(value ?? 0) + ((reported ? actual : value) == null ? "*" : "");
+  return [
+    "↑" + count(usage.inputTokens, reported?.input_tokens),
+    "↓" + count(usage.outputTokens, reported?.output_tokens),
+    "↻" + count(usage.reasoningTokens, reported?.reasoning_tokens),
+    "Δ" + count(usage.totalTokens, reported?.total_tokens),
+  ].join(" ");
 }

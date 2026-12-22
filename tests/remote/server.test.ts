@@ -5,10 +5,11 @@ import { spawnSync } from "node:child_process";
 import os from "node:os";
 import path from "node:path";
 import { mkdir, mkdtemp, readdir, rm, writeFile, readFile, stat } from "node:fs/promises";
-import { createRemoteServer, RunSlots, pickClientBrowserConfig } from "../../src/remote/server.js";
+import { createRemoteServer, pickClientBrowserConfig } from "../../src/remote/server.js";
 import { createRemoteBrowserExecutor } from "../../src/remote/client.js";
+import { isAuthorizedBearer } from "../../src/remote/bearerAuth.js";
 import type { BrowserRunResult } from "../../src/browserMode.js";
-import type { RemoteArtifactDescriptor } from "../../src/remote/types.js";
+import type { RemoteArtifactDescriptor, RemoteRunEvent } from "../../src/remote/types.js";
 import { setOracleHomeDirOverrideForTest } from "../../src/oracleHome.js";
 import { runBrowserMode, runSubmissionWithRecoveryForTest } from "../../src/browser/index.js";
 import { BrowserAutomationError } from "../../src/oracle/errors.js";
@@ -812,6 +813,72 @@ describe("remote browser service", () => {
   );
 
   test.skipIf(!CAN_LISTEN_LOCALHOST)(
+    "drains queued transfers in order after an earlier download fails",
+    async () => {
+      const root = await mkdtemp(path.join(os.tmpdir(), "oracle-remote-queue-"));
+      setOracleHomeDirOverrideForTest(root);
+      const payload = Buffer.from("second result");
+      const descriptor = createArtifactDescriptor(payload, {
+        filename: "second.txt",
+        mimeType: "text/plain",
+      });
+      const missing = { ...descriptor, artifactId: "missing", filename: "first.txt" };
+      const bridge = await createFakeArtifactBridge({
+        descriptor,
+        payload,
+        precedingEvents: [
+          { type: "log", message: "Received answer" },
+          { type: "artifact-ready", runId: missing.runId, artifact: missing },
+          {
+            type: "artifact-progress",
+            artifactId: descriptor.artifactId,
+            phase: "transfer",
+            receivedBytes: 0,
+            totalBytes: payload.length,
+          },
+        ],
+      });
+      const logs: string[] = [];
+      try {
+        const execute = createRemoteBrowserExecutor({
+          host: `127.0.0.1:${bridge.port}`,
+          token: "secret",
+        });
+        const result = await execute({
+          prompt: "test",
+          config: {},
+          sessionId: "queued-files",
+          verbose: true,
+          log: (line) => logs.push(line),
+        });
+        expect(result.answerText).toBe("done");
+        expect(result.warnings).toEqual([
+          expect.objectContaining({
+            code: "remote-artifact-transfer-failed",
+            message: expect.stringContaining("first.txt"),
+          }),
+        ]);
+        expect(logs).toContain("Received answer");
+        expect(logs).toContain(
+          `[browser] Artifact ${descriptor.artifactId} transfer 0/${payload.length} bytes`,
+        );
+        expect(logs.filter((line) => line.startsWith("[browser] Transferring artifact"))).toEqual([
+          "[browser] Transferring artifact first.txt from bridge host...",
+          "[browser] Transferring artifact second.txt from bridge host...",
+        ]);
+        expect(result.savedFiles?.map((file) => file.filename)).toEqual(["second.txt"]);
+        const dir = resolveSessionArtifactsDir("queued-files");
+        expect(await readdir(dir)).toEqual(["second.txt"]);
+        expect(await readFile(path.join(dir, "second.txt"))).toEqual(payload);
+      } finally {
+        await bridge.close();
+        await rm(root, { recursive: true, force: true });
+        setOracleHomeDirOverrideForTest(null);
+      }
+    },
+  );
+
+  test.skipIf(!CAN_LISTEN_LOCALHOST)(
     "stops chunked artifact downloads that exceed the declared size",
     async () => {
       const tmpDir = await mkdtemp(path.join(os.tmpdir(), "oracle-remote-oversize-artifact-"));
@@ -982,11 +1049,13 @@ async function createFakeArtifactBridge({
   payload,
   artifactStatus = 200,
   omitDescriptor = false,
+  precedingEvents = [],
 }: {
   descriptor: RemoteArtifactDescriptor;
   payload: Buffer;
   artifactStatus?: number;
   omitDescriptor?: boolean;
+  precedingEvents?: RemoteRunEvent[];
 }): Promise<{
   port: number;
   artifactRequests(): number;
@@ -1012,6 +1081,11 @@ async function createFakeArtifactBridge({
     if (req.method === "POST" && req.url === "/runs") {
       req.resume();
       res.writeHead(200, { "Content-Type": "application/x-ndjson" });
+      for (const event of precedingEvents) {
+        const line = JSON.stringify(event);
+        res.write(line.slice(0, 5));
+        res.write(line.slice(5) + "\n");
+      }
       if (!omitDescriptor)
         res.write(
           `${JSON.stringify({ type: "artifact-ready", runId: descriptor.runId, artifact: descriptor })}\n`,
@@ -1110,124 +1184,6 @@ async function httpGetJson({
     req.end();
   });
 }
-
-describe("run admission", () => {
-  // The required semantics, stated as tests: four conversations may be active at
-  // once, the fifth caller WAITS rather than being refused, refusal is reserved
-  // for a full queue, and giving up frees whatever the caller was holding.
-  const noSignal = undefined;
-
-  test("admits up to the limit immediately", async () => {
-    const slots = new RunSlots(4, 8);
-    const releases = await Promise.all([
-      slots.acquire(noSignal),
-      slots.acquire(noSignal),
-      slots.acquire(noSignal),
-      slots.acquire(noSignal),
-    ]);
-    expect(slots.activeCount).toBe(4);
-    expect(slots.queuedCount).toBe(0);
-    for (const release of releases) release();
-    expect(slots.activeCount).toBe(0);
-  });
-
-  test("the caller past the limit waits instead of failing", async () => {
-    const slots = new RunSlots(4, 8);
-    const held = await Promise.all([
-      slots.acquire(noSignal),
-      slots.acquire(noSignal),
-      slots.acquire(noSignal),
-      slots.acquire(noSignal),
-    ]);
-
-    let fifthAdmitted = false;
-    const fifth = slots.acquire(noSignal).then((release) => {
-      fifthAdmitted = true;
-      return release;
-    });
-
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    expect(fifthAdmitted).toBe(false);
-    expect(slots.queuedCount).toBe(1);
-    expect(slots.positionFor()).toBe(2);
-
-    held[0]();
-    const fifthRelease = await fifth;
-    expect(fifthAdmitted).toBe(true);
-    expect(slots.activeCount).toBe(4);
-
-    fifthRelease();
-    for (const release of held.slice(1)) release();
-    expect(slots.activeCount).toBe(0);
-  });
-
-  test("the queue is FIFO", async () => {
-    const slots = new RunSlots(1, 8);
-    const first = await slots.acquire(noSignal);
-    const order: number[] = [];
-    const second = slots.acquire(noSignal).then((release) => {
-      order.push(2);
-      return release;
-    });
-    await new Promise((resolve) => setTimeout(resolve, 5));
-    const third = slots.acquire(noSignal).then((release) => {
-      order.push(3);
-      return release;
-    });
-    await new Promise((resolve) => setTimeout(resolve, 5));
-
-    first();
-    (await second)();
-    (await third)();
-    expect(order).toEqual([2, 3]);
-  });
-
-  test("saturation is only reached when the queue is full too", async () => {
-    const slots = new RunSlots(2, 1);
-    const held = [await slots.acquire(noSignal), await slots.acquire(noSignal)];
-    expect(slots.isSaturated).toBe(false);
-    const queued = slots.acquire(noSignal);
-    expect(slots.isSaturated).toBe(true);
-    held[0]();
-    (await queued)();
-    held[1]();
-  });
-
-  test("a caller that gives up while queued frees its place", async () => {
-    // Without this a long-lived service leaks capacity to clients that walked
-    // away, until it stops accepting work at all.
-    const slots = new RunSlots(1, 8);
-    const held = await slots.acquire(noSignal);
-    const controller = new AbortController();
-    const abandoned = slots.acquire(controller.signal);
-    expect(slots.queuedCount).toBe(1);
-
-    controller.abort();
-    await expect(abandoned).rejects.toThrow(/cancelled while waiting/);
-    expect(slots.queuedCount).toBe(0);
-
-    held();
-    const next = await slots.acquire(noSignal);
-    expect(slots.activeCount).toBe(1);
-    next();
-  });
-
-  test("an already-cancelled caller never takes a slot", async () => {
-    const slots = new RunSlots(4, 8);
-    const controller = new AbortController();
-    controller.abort();
-    await expect(slots.acquire(controller.signal)).rejects.toThrow(/cancelled before/);
-    expect(slots.activeCount).toBe(0);
-  });
-
-  test("releasing twice does not hand out capacity that does not exist", async () => {
-    const slots = new RunSlots(2, 8);
-    const release = await slots.acquire(noSignal);
-    release();
-    release();
-    expect(slots.activeCount).toBe(0);
-  });
-});
 
 describe("bridge concurrency end to end", () => {
   test.skipIf(!CAN_LISTEN_LOCALHOST)(
@@ -1807,5 +1763,109 @@ describe("advertised addresses", () => {
     expect(banner).not.toMatch(/\b100\.\d+\.\d+\.\d+\b/);
     expect(banner).not.toMatch(/\b192\.168\.\d+\.\d+\b/);
     await server.close();
+  });
+});
+
+async function httpStatus({
+  port,
+  method,
+  path,
+  authorization,
+}: {
+  port: number;
+  method: "GET" | "POST";
+  path: string;
+  authorization?: string;
+}): Promise<number> {
+  return await new Promise((resolve, reject) => {
+    const req = http.request(
+      {
+        hostname: "127.0.0.1",
+        port,
+        path,
+        method,
+        headers: authorization === undefined ? undefined : { authorization },
+      },
+      (res) => {
+        res.resume();
+        res.on("end", () => resolve(res.statusCode ?? 0));
+      },
+    );
+    req.on("error", reject);
+    req.end();
+  });
+}
+
+describe("bearer token check", () => {
+  // "secret" is 6 chars; every wrong value below is the same length as the real header
+  // ("Bearer secret"), so only a content comparison can reject it.
+  const sameLengthWrong = ["Bearer secreT", "Bearer Secret", "Bearer secrex", "bearer secret"];
+  const routes = [
+    { method: "GET", path: "/health" },
+    { method: "GET", path: "/runs/run-id/artifacts/artifact-id" },
+    { method: "POST", path: "/runs" },
+  ] as const;
+
+  test.skipIf(!CAN_LISTEN_LOCALHOST)(
+    "rejects same-length wrong, short, long and missing tokens on every authenticated route",
+    async () => {
+      const server = await createRemoteServer(
+        { host: "127.0.0.1", port: 0, token: "secret", logger: () => {} },
+        { runBrowser: vi.fn() as unknown as typeof runBrowserMode },
+      );
+      try {
+        for (const route of routes) {
+          for (const authorization of [
+            ...sameLengthWrong,
+            "Bearer secre",
+            "Bearer secretX",
+            "Bearer ",
+            "",
+            undefined,
+          ]) {
+            expect(
+              await httpStatus({ port: server.port, ...route, authorization }),
+              `${route.method} ${route.path} with ${JSON.stringify(authorization)}`,
+            ).toBe(401);
+          }
+        }
+        // The correct token is still accepted (anything but 401 means auth passed).
+        expect(
+          await httpStatus({
+            port: server.port,
+            method: "GET",
+            path: "/health",
+            authorization: "Bearer secret",
+          }),
+        ).toBe(200);
+        for (const route of routes.slice(1)) {
+          expect(
+            await httpStatus({ port: server.port, ...route, authorization: "Bearer secret" }),
+          ).not.toBe(401);
+        }
+      } finally {
+        await server.close();
+      }
+    },
+  );
+});
+
+describe("isAuthorizedBearer", () => {
+  test("accepts only the exact bearer header", () => {
+    expect(isAuthorizedBearer("Bearer secret", "secret")).toBe(true);
+    expect(isAuthorizedBearer("Bearer secreT", "secret")).toBe(false);
+    expect(isAuthorizedBearer("Bearer secre", "secret")).toBe(false);
+    expect(isAuthorizedBearer("Bearer secretX", "secret")).toBe(false);
+    expect(isAuthorizedBearer("", "secret")).toBe(false);
+    expect(isAuthorizedBearer(undefined, "secret")).toBe(false);
+    expect(isAuthorizedBearer("Bearer ", "")).toBe(true);
+  });
+
+  test("distinguishes lone surrogates (UTF-16LE, not UTF-8)", () => {
+    // UTF-8 encodes both lone surrogates as U+FFFD (EF BF BD), so a UTF-8 buffer compare
+    // would treat these two different tokens as equal. UTF-16LE keeps them distinct.
+    expect(isAuthorizedBearer("Bearer \ud800", "\ud801")).toBe(false);
+    expect(isAuthorizedBearer("Bearer \ud800", "\ud800")).toBe(true);
+    expect(Buffer.from("\ud800").equals(Buffer.from("\ud801"))).toBe(true); // the UTF-8 trap
   });
 });

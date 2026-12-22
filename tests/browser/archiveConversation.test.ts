@@ -2,11 +2,361 @@ import vm from "node:vm";
 import { describe, expect, test, vi } from "vitest";
 import {
   archiveChatGptConversation,
+  identifyCreatedConversation,
+  readCreatedConversation,
   buildArchiveConversationExpressionForTest,
   isProjectChatgptUrl,
   isTemporaryChatgptUrl,
   resolveBrowserArchiveDecision,
 } from "../../src/browser/actions/archiveConversation.js";
+
+import { FakeDocument, FakeElement } from "./domFixture.js";
+import {
+  buildArchiveDispatchExpression,
+  buildInstallCompletionAnnouncementExpression,
+} from "../../src/browser/actions/completionAnnouncement.js";
+
+const createdConversation = { path: "https://chatgpt.com/c/current", messageId: "initial-user" };
+
+type Case =
+  | "navigate"
+  | "homepage-only"
+  | "localized-undo"
+  | "other-chat"
+  | "other-message"
+  | "other-menu"
+  | "unarchive"
+  | "both"
+  | "page-restore"
+  | "restore-notice"
+  | "failed-notice"
+  | "removed-notice"
+  | "restore-menu"
+  | "still-offers-archive"
+  | "stale"
+  | "toast"
+  | "switch-before-item"
+  | "switch-before-confirm"
+  | "switch-after-item"
+  | "confirmed"
+  | "no-menu"
+  | "reopen";
+
+async function runArchiveMenuFixture(headerLabel?: string, scenario: Case = "navigate") {
+  const clicks: string[] = [];
+  const location = {
+    href: scenario === "other-chat" ? "https://chatgpt.com/c/other" : createdConversation.path,
+  };
+  class Element extends FakeElement {
+    onClick?: () => void;
+    get id() {
+      return this.getAttribute("id");
+    }
+    override getBoundingClientRect() {
+      return { top: 8, right: 1314, left: 1284, width: 30, height: 30 };
+    }
+    dispatchEvent(event: Event) {
+      if (event.type === "click") {
+        clicks.push(this.textContent);
+        this.onClick?.();
+      }
+      return true;
+    }
+  }
+  const header = new Element("button", { id: "actions", "aria-controls": "menu" }, [], headerLabel);
+  const sidebar = new Element("button", {}, [], "More");
+  const user = new Element("div", {
+    "data-message-author-role": "user",
+    "data-message-id": scenario === "other-message" ? "foreign" : createdConversation.messageId,
+  });
+  const document = new FakeDocument([
+    new Element("aside", {}, [sidebar]),
+    new Element("button", {}, [], "Add files and more"),
+    new Element("header", {}, headerLabel ? [header] : []),
+    user,
+  ]);
+  const showNotice = (text: string) =>
+    document.body.append(new Element("div", { role: "status" }, [], text));
+  if (scenario === "stale") showNotice("Chat archived");
+  const switchChat = () => {
+    location.href = "https://chatgpt.com/c/other";
+  };
+  let attempted = false;
+  header.onClick = () => {
+    if (scenario === "switch-before-item") switchChat();
+    if (scenario === "no-menu") {
+      document.body.append(new Element("button", {}, [], "Archive"));
+      return;
+    }
+    if (attempted && scenario === "page-restore") return;
+    const item = new Element(
+      "div",
+      { role: "menuitem" },
+      [],
+      attempted && scenario === "reopen"
+        ? "Unarchive"
+        : attempted && scenario === "restore-menu"
+          ? "Restore chat history"
+          : "Archive",
+    );
+    const menu = new Element(
+      "div",
+      {
+        role: "menu",
+        id: scenario === "other-menu" ? "foreign" : "menu",
+        "aria-labelledby": "actions",
+      },
+      [item],
+    );
+    if (attempted && scenario === "still-offers-archive")
+      menu.append(new Element("button", { role: "menuitem" }, [], "Unarchive"));
+    document.body.append(menu);
+    item.onClick = () => {
+      attempted = true;
+      menu.remove();
+      if (scenario === "navigate" || scenario === "homepage-only")
+        location.href = "https://chatgpt.com/";
+      if (scenario === "navigate") showNotice("Chat archived");
+      if (scenario === "localized-undo") {
+        location.href = "https://chatgpt.com/";
+        document.body.append(
+          new Element(
+            "div",
+            { role: "status" },
+            [new Element("button", {}, [], "元に戻す")],
+            "チャットをアーカイブしました。",
+          ),
+        );
+      }
+      if (scenario === "switch-after-item") switchChat();
+      if (scenario === "page-restore")
+        document.body.append(new Element("button", {}, [], "Restore"));
+      if (scenario === "unarchive" || scenario === "both") showNotice("Chat unarchived");
+      if (scenario === "restore-notice") showNotice("Przywrócono czat z archiwum");
+      if (scenario === "failed-notice") showNotice("Chat could not be archived");
+      if (scenario === "removed-notice") showNotice("Chat removed from archived chats");
+      if (scenario === "toast" || scenario === "both") showNotice("Chat archived");
+      if (scenario === "confirmed" || scenario === "switch-before-confirm") {
+        const confirm = new Element("button", {}, [], "Archive conversation");
+        confirm.onClick = () => showNotice("Chat archived");
+        document.body.append(new Element("div", { role: "dialog" }, [confirm]));
+        if (scenario === "switch-before-confirm") switchChat();
+      }
+    };
+  };
+  let now = 0;
+  const result = await vm.runInNewContext(
+    buildArchiveConversationExpressionForTest(createdConversation),
+    {
+      document: Object.assign(document, { dispatchEvent: () => true }),
+      location,
+      URL,
+      Date: { now: () => now },
+      window: { innerWidth: 1366 },
+      HTMLElement: Element,
+      MouseEvent: Event,
+      KeyboardEvent: Event,
+      getComputedStyle: () => ({ visibility: "visible", display: "block" }),
+      setTimeout: (callback: () => void, ms: number) => {
+        now += ms;
+        callback();
+      },
+    },
+  );
+  return { result, clicks };
+}
+
+describe("archive menu ownership", () => {
+  test.each(["Chat actions", "More"])("archives through the header %s control", async (label) => {
+    const { result, clicks } = await runArchiveMenuFixture(label);
+    expect(result.status).toBe("archived");
+    expect(clicks).toEqual([label, "Archive"]);
+  });
+  test("does not open composer or sidebar menus when the header control is absent", async () => {
+    const { result, clicks } = await runArchiveMenuFixture();
+    expect(result).toMatchObject({ status: "skipped", reason: "conversation-menu-not-found" });
+    expect(clicks).toEqual([]);
+  });
+  test.each([
+    "other-chat",
+    "other-message",
+    "other-menu",
+    "switch-before-item",
+    "no-menu",
+  ] as const)("never clicks Archive for %s", async (scenario) => {
+    const { result, clicks } = await runArchiveMenuFixture("More", scenario);
+    expect(result.status).toBe("skipped");
+    expect(clicks).toEqual(["other-chat", "other-message"].includes(scenario) ? [] : ["More"]);
+  });
+  test.each(["switch-before-confirm", "switch-after-item"] as const)(
+    "stops after a navigation to another chat (%s)",
+    async (scenario) => {
+      const { result, clicks } = await runArchiveMenuFixture("Chat actions", scenario);
+      expect(result.status).toBe("skipped");
+      expect(clicks).toEqual(["Chat actions", "Archive"]);
+    },
+  );
+  test.each([
+    "unarchive",
+    "page-restore",
+    "stale",
+    "restore-notice",
+    "homepage-only",
+    "failed-notice",
+    "removed-notice",
+    "restore-menu",
+    "still-offers-archive",
+  ] as const)("rejects unrelated confirmation from %s", async (scenario) => {
+    const { result } = await runArchiveMenuFixture("More", scenario);
+    expect(result).toMatchObject({ status: "skipped", reason: "archive-not-confirmed" });
+  });
+  test.each(["toast", "both", "confirmed", "reopen", "localized-undo"] as const)(
+    "confirms archiving via %s",
+    async (scenario) => {
+      const { result, clicks } = await runArchiveMenuFixture("Chat actions", scenario);
+      expect(result.status).toBe("archived");
+      expect(clicks.slice(0, 2)).toEqual(["Chat actions", "Archive"]);
+      if (scenario === "confirmed") expect(clicks[2]).toBe("Archive conversation");
+    },
+  );
+});
+
+describe("new conversation evidence", () => {
+  test.each(["click", "keydown", "no-send", "existing-chat", "manual", "late-id"] as const)(
+    "binds only a new first user message observed during submission (%s)",
+    async (scenario) => {
+      const document = new FakeDocument([]);
+      const location = new URL("https://chatgpt.com/");
+      let notify = () => {};
+      class MutationObserver {
+        constructor(callback: () => void) {
+          notify = callback;
+        }
+        observe() {}
+        disconnect() {}
+      }
+      const events = new Map<string, (event: unknown) => void>();
+      const page = vm.createContext({
+        document: Object.assign(document, {
+          addEventListener: (name: string, cb: (event: unknown) => void) => events.set(name, cb),
+        }),
+        window: {},
+        location,
+        MutationObserver,
+        AbortSignal,
+      });
+      const runtime = {
+        evaluate: async ({ expression }: { expression: string }) => ({
+          result: { value: vm.runInContext(expression, page) },
+        }),
+      };
+      vm.runInContext(buildInstallCompletionAnnouncementExpression(0, "current-run"), page);
+      if (scenario !== "manual")
+        vm.runInContext(buildArchiveDispatchExpression("current-run", true), page);
+      if (scenario === "keydown") {
+        events.get("keydown")?.({
+          type: "keydown",
+          isTrusted: true,
+          key: "Enter",
+          target: new FakeElement("div", { id: "prompt-textarea" }),
+        });
+      } else if (scenario !== "no-send") {
+        events.get("click")?.({
+          type: "click",
+          isTrusted: true,
+          target: new FakeElement("button", { "data-testid": "send-button" }),
+        });
+      }
+      vm.runInContext(buildArchiveDispatchExpression("current-run", false), page);
+      if (scenario === "existing-chat") {
+        location.href = createdConversation.path;
+        document.body.append(new FakeElement("button", { "data-testid": "stop-button" }));
+      }
+      const user = new FakeElement("div", { "data-message-author-role": "user" }, [
+        new FakeElement("div", { "data-testid": "file-attachment" }, [], "summary.txt"),
+        new FakeElement("div", { class: "user-message-bubble-color" }, [], "Sent prompt"),
+      ]);
+      document.body.append(user);
+      notify();
+      if (scenario === "late-id") location.href = createdConversation.path;
+      user.setAttribute("data-message-id", "initial-user");
+      notify();
+      location.href = createdConversation.path;
+      const read = (run = "current-run") =>
+        readCreatedConversation(runtime as never, run, "https://chatgpt.com/", "Sent prompt");
+      expect(await read()).toEqual(
+        scenario === "click" || scenario === "keydown" ? createdConversation : undefined,
+      );
+      expect(await read("another-run")).toBeUndefined();
+      user.setAttribute("data-message-id", "different-user");
+      location.href = "https://chatgpt.com/c/another";
+      notify();
+      expect(await read()).toBeUndefined();
+    },
+  );
+  const submitted = {
+    text: "Sent prompt",
+    url: createdConversation.path,
+    messageId: createdConversation.messageId,
+  };
+  test("binds the first newly submitted message, including rendered Markdown", () => {
+    expect(
+      identifyCreatedConversation("https://chatgpt.com/", "First\n\nSecond", {
+        ...submitted,
+        text: "First\nSecond",
+      }),
+    ).toEqual(createdConversation);
+    expect(
+      identifyCreatedConversation("https://chatgpt.com/", "**Sent prompt**", submitted),
+    ).toEqual(createdConversation);
+  });
+  test("rejects existing conversations, missing routes and unrelated submissions", () => {
+    expect(
+      identifyCreatedConversation(createdConversation.path, submitted.text, submitted),
+    ).toBeUndefined();
+    expect(identifyCreatedConversation(null, submitted.text, submitted)).toBeUndefined();
+    expect(
+      identifyCreatedConversation("https://chatgpt.com/", "Other prompt", submitted),
+    ).toBeUndefined();
+  });
+  test.each(["https://chatgpt.com/", "https://chatgpt.com/c/WEB:temp"])(
+    "pins the original message when the durable URL arrives after %s",
+    async (url) => {
+      const owner = identifyCreatedConversation("https://chatgpt.com/", submitted.text, {
+        ...submitted,
+        url,
+      });
+      expect(owner).toEqual({ path: undefined, messageId: createdConversation.messageId });
+      const evaluate = vi.fn().mockResolvedValue({
+        result: { value: { status: "skipped", reason: "conversation-not-owned" } },
+      });
+      await archiveChatGptConversation({ evaluate } as never, vi.fn() as never, {
+        mode: "auto",
+        conversationUrl: createdConversation.path,
+        createdConversation: owner,
+      });
+      expect(evaluate).toHaveBeenCalledWith(
+        expect.objectContaining({
+          expression: buildArchiveConversationExpressionForTest(createdConversation),
+        }),
+      );
+    },
+  );
+  test.each([undefined, { ...createdConversation, path: "https://chatgpt.com/c/other" }])(
+    "even always needs matching ownership %j",
+    async (owner) => {
+      const runtime = { evaluate: vi.fn() };
+      expect(
+        await archiveChatGptConversation(runtime as never, vi.fn() as never, {
+          mode: "always",
+          conversationUrl: createdConversation.path,
+          createdConversation: owner,
+        }),
+      ).toMatchObject({ archived: false, attempted: false, reason: "conversation-not-owned" });
+      expect(runtime.evaluate).not.toHaveBeenCalled();
+    },
+  );
+});
 
 describe("browser conversation archive policy", () => {
   test("archives successful non-project one-shots in auto mode", () => {
@@ -107,6 +457,7 @@ describe("archiveChatGptConversation", () => {
 
     await expect(
       archiveChatGptConversation(runtime as never, logger as never, {
+        createdConversation: { ...createdConversation, path: "https://chatgpt.com/c/abc" },
         mode: "auto",
         conversationUrl: "https://chatgpt.com/c/abc",
       }),
@@ -136,6 +487,7 @@ describe("archiveChatGptConversation", () => {
 
     await expect(
       archiveChatGptConversation(runtime as never, vi.fn() as never, {
+        createdConversation: { ...createdConversation, path: "https://chatgpt.com/c/abc" },
         mode: "always",
         conversationUrl: "https://chatgpt.com/c/abc",
       }),
@@ -149,7 +501,7 @@ describe("archiveChatGptConversation", () => {
   });
 
   test("keeps the archive expression scoped to Archive actions", () => {
-    const expression = buildArchiveConversationExpressionForTest();
+    const expression = buildArchiveConversationExpressionForTest(createdConversation);
     expect(expression).toContain("findConversationMenuButton");
     expect(expression).toContain("visibleMenuCandidates");
     expect(expression).toContain("findArchiveMenuItem");
@@ -163,7 +515,7 @@ describe("archiveChatGptConversation", () => {
   });
 
   test("recognizes Japanese ChatGPT archive controls", () => {
-    const expression = buildArchiveConversationExpressionForTest();
+    const expression = buildArchiveConversationExpressionForTest(createdConversation);
     expect(expression).toContain("その他");
     expect(expression).toContain("会話オプション");
     expect(expression).toContain("アーカイブ");
@@ -184,7 +536,7 @@ describe("archiveChatGptConversation", () => {
 // showing up as a live-account regression report — see docs/browser-mode.md's "self check"
 // ask and the localized-controls history in #407/#405.
 describe("archive expression locale label inventory", () => {
-  const expression = buildArchiveConversationExpressionForTest();
+  const expression = buildArchiveConversationExpressionForTest(createdConversation);
   const quoted = (label: string) => `'${label}'`;
 
   // Slice out one matcher function's own source, bounded by the next function's start,
@@ -213,6 +565,7 @@ describe("archive expression locale label inventory", () => {
   test("conversation menu ('more options') labels are present", () => {
     for (const label of [
       "more",
+      "chat actions",
       "conversation options",
       "open menu",
       "więcej",
@@ -246,11 +599,16 @@ describe("archive expression locale label inventory", () => {
     for (const label of ["unarchive", "restore", "アーカイブを解除"]) {
       expect(archiveItemSlice).toContain(quoted(label));
       expect(confirmButtonSlice).toContain(quoted(label));
-      expect(unarchiveMenuSlice).toContain(quoted(label));
+      if (label !== "restore") expect(unarchiveMenuSlice).toContain(quoted(label));
       expect(confirmationToastSlice).toContain(quoted(label));
     }
     // Polish restore/unarchive words only appear in the standalone unarchive-detection matcher.
-    for (const label of ["przywróć", "przywroc"]) {
+    for (const label of [
+      "restore chat",
+      "restore conversation",
+      "przywróć czat",
+      "przywroc czat",
+    ]) {
       expect(unarchiveMenuSlice).toContain(quoted(label));
     }
   });
@@ -261,215 +619,10 @@ describe("archive expression locale label inventory", () => {
       "conversation archived",
       "chat archived",
       "zarchiwizowano",
-      "archiwum",
       "アーカイブしました",
       "アーカイブされました",
     ]) {
       expect(confirmationToastSlice).toContain(quoted(label));
     }
-  });
-});
-
-// The expression sleeps on real timers. This clock advances on each sleep so a
-// rejected archive finishes without waiting out the three-second confirmation.
-const ARCHIVE_PAGE_HARNESS = `
-class HTMLElement {
-  constructor(tag, attrs, rect, text, children) {
-    this.tag = tag;
-    this.attrs = attrs || {};
-    this.rect = rect;
-    this.ownText = text || "";
-    this.children = children || [];
-    for (const child of this.children) child.parent = this;
-  }
-  get textContent() {
-    return [this.ownText].concat(this.children.map((child) => child.textContent)).join(" ").trim();
-  }
-  getAttribute(name) {
-    return Object.prototype.hasOwnProperty.call(this.attrs, name) ? this.attrs[name] : null;
-  }
-  getBoundingClientRect() {
-    return this.rect;
-  }
-  querySelectorAll(selector) {
-    return queryAll(this, selector);
-  }
-  dispatchEvent(event) {
-    if (!event || event.type !== "click") return;
-    globalThis.clicks.push(this.attrs["data-id"] || this.ownText || this.tag);
-    if (this.attrs["data-nav"]) globalThis.location.href = "https://chatgpt.com/";
-  }
-}
-function splitSelectors(selector) {
-  return selector.split(",").map((part) => part.trim()).filter(Boolean);
-}
-function matchesAttr(element, spec) {
-  if (!spec.startsWith("[") || !spec.endsWith("]")) return false;
-  const body = spec.slice(1, -1);
-  const containsAt = body.indexOf("*=");
-  if (containsAt !== -1) {
-    const name = body.slice(0, containsAt);
-    const value = body.slice(containsAt + 2).replace(/^"/, "").replace(/"$/, "");
-    return (element.attrs[name] || "").includes(value);
-  }
-  const equalsAt = body.indexOf("=");
-  if (equalsAt !== -1) {
-    const name = body.slice(0, equalsAt);
-    const value = body.slice(equalsAt + 1).replace(/^"/, "").replace(/"$/, "");
-    return (element.attrs[name] || "") === value;
-  }
-  return Object.prototype.hasOwnProperty.call(element.attrs, body);
-}
-function matchesSimple(element, spec) {
-  if (spec.startsWith("[")) return matchesAttr(element, spec);
-  const bracket = spec.indexOf("[");
-  const tag = bracket === -1 ? spec : spec.slice(0, bracket);
-  if (element.tag !== tag) return false;
-  return bracket === -1 ? true : matchesAttr(element, spec.slice(bracket));
-}
-function matchesSelector(element, selector) {
-  return splitSelectors(selector).some((alternative) => {
-    const parts = alternative.split(" ").filter(Boolean);
-    const last = parts[parts.length - 1];
-    if (!matchesSimple(element, last)) return false;
-    if (parts.length === 1) return true;
-    const ancestor = parts.slice(0, -1).join(" ");
-    let parent = element.parent;
-    while (parent) {
-      if (matchesSelector(parent, ancestor)) return true;
-      parent = parent.parent;
-    }
-    return false;
-  });
-}
-function queryAll(root, selector) {
-  const found = [];
-  const walk = (node) => {
-    for (const child of node.children || []) {
-      if (matchesSelector(child, selector)) found.push(child);
-      walk(child);
-    }
-  };
-  walk(root);
-  return found;
-}
-function box(top, left, width, height) {
-  return { top, left, right: left + width, bottom: top + height, width, height };
-}
-function el(tag, attrs, rect, text, children) {
-  return new HTMLElement(tag, attrs, rect, text, children);
-}
-function buildPage(kind) {
-  const header = box(24, 1124, 36, 36);
-  const side = box(400, 16, 36, 36);
-  const item = box(70, 1000, 160, 28);
-  const toast = box(700, 400, 240, 32);
-  const menuBox = box(60, 980, 200, 80);
-  const archiveItem = (nav) => el("div", nav ? { role: "menuitem", "data-nav": "1" } : { role: "menuitem" }, item, "Archive");
-  const menu = (nav) => el("div", { role: "menu" }, menuBox, "", [archiveItem(nav)]);
-  const headerMore = () => el("button", { "aria-label": "More" }, header, "More");
-  let children = [];
-  if (kind === "unarchive-toast") {
-    children = [headerMore(), menu(false), el("div", { role: "status" }, toast, "Chat unarchived")];
-  } else if (kind === "both-toasts") {
-    children = [
-      headerMore(),
-      menu(false),
-      el("div", { role: "status" }, toast, "Chat unarchived"),
-      el("div", { role: "status" }, box(740, 400, 240, 32), "Chat archived"),
-    ];
-  } else if (kind === "page-restore") {
-    children = [
-      headerMore(),
-      el("button", { "data-id": "archive-button" }, box(120, 400, 90, 28), "Archive"),
-      el("button", { "data-id": "restore-button" }, box(160, 400, 90, 28), "Restore"),
-    ];
-  } else if (kind === "sidebar-more") {
-    children = [
-      el("button", { "aria-label": "More", "data-id": "sidebar-more" }, side, "More"),
-      menu(false),
-      el("div", { role: "status" }, toast, "Chat archived"),
-    ];
-  } else if (kind === "header-archived") {
-    children = [headerMore(), menu(false), el("div", { role: "status" }, toast, "Chat archived")];
-  } else if (kind === "url-change") {
-    children = [headerMore(), menu(true)];
-  } else {
-    throw new Error("unknown archive page " + kind);
-  }
-  globalThis.clicks = [];
-  globalThis.window = { innerWidth: 1200 };
-  globalThis.location = { href: "https://chatgpt.com/c/open-chat" };
-  globalThis.getComputedStyle = () => ({ visibility: "visible", display: "block" });
-  globalThis.MouseEvent = class MouseEvent {
-    constructor(type) { this.type = type; }
-  };
-  globalThis.KeyboardEvent = class KeyboardEvent {
-    constructor(type) { this.type = type; }
-  };
-  globalThis.document = el("div", {}, box(0, 0, 1200, 800), "", children);
-}
-`;
-
-async function runArchivePage(kind: string): Promise<{
-  result: { status: string; reason?: string; conversationUrl?: string | null };
-  clicks: string[];
-}> {
-  const expression = buildArchiveConversationExpressionForTest();
-  let now = 1_000_000;
-  let sleeps = 0;
-  const sandbox: {
-    clicks?: string[];
-    Date: { now: () => number };
-    setTimeout: (fn: () => void, ms?: number) => number;
-  } = {
-    Date: {
-      now: () => now,
-    },
-    setTimeout: (fn, ms) => {
-      sleeps += 1;
-      if (sleeps > 80) throw new Error("archive expression slept too many times");
-      now += typeof ms === "number" ? ms : 0;
-      fn();
-      return 0;
-    },
-  };
-  const result = (await vm.runInNewContext(
-    `${ARCHIVE_PAGE_HARNESS}\nbuildPage(${JSON.stringify(kind)});\n${expression}`,
-    sandbox,
-  )) as { status: string; reason?: string; conversationUrl?: string | null };
-  return { result, clicks: sandbox.clicks ?? [] };
-}
-
-describe("archive expression page behavior", () => {
-  test("does not treat an unarchive toast as a finished archive", async () => {
-    const { result } = await runArchivePage("unarchive-toast");
-    expect(result).toMatchObject({ status: "skipped", reason: "archive-not-confirmed" });
-  });
-
-  test("keeps a real archived toast when another toast says the chat was unarchived", async () => {
-    const { result } = await runArchivePage("both-toasts");
-    expect(result).toMatchObject({ status: "archived" });
-  });
-
-  test("does not treat a page-wide Restore control as this chat's archive", async () => {
-    const { result } = await runArchivePage("page-restore");
-    expect(result).toMatchObject({ status: "skipped", reason: "archive-not-confirmed" });
-  });
-
-  test("does not archive through a More button outside the header", async () => {
-    const { result, clicks } = await runArchivePage("sidebar-more");
-    expect(result).toMatchObject({ status: "skipped", reason: "conversation-menu-not-found" });
-    expect(clicks).toEqual([]);
-  });
-
-  test("accepts a header Archive click when the toast says the chat was archived", async () => {
-    const { result } = await runArchivePage("header-archived");
-    expect(result).toMatchObject({ status: "archived" });
-  });
-
-  test("accepts a conversation URL change as archive confirmation", async () => {
-    const { result } = await runArchivePage("url-change");
-    expect(result).toMatchObject({ status: "archived" });
   });
 });

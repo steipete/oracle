@@ -296,9 +296,10 @@ module.exports = () => ({
   );
 
   test(
-    "stores session metadata using stubbed client factory",
-    async () => {
+    "persists the foreground lifecycle on both a new session and its restart",
+    async ({ onTestFinished }) => {
       const oracleHome = await mkdtemp(path.join(os.tmpdir(), "oracle-home-"));
+      onTestFinished(() => rm(oracleHome, { recursive: true, force: true }));
       const testFile = path.join(oracleHome, "notes.md");
       await writeFile(testFile, "Integration dry run content", "utf8");
 
@@ -341,8 +342,32 @@ module.exports = () => ({
       expect(metadata.response?.requestId).toBe("mock-req");
       expect(metadata.usage?.totalTokens).toBe(20);
       expect(metadata.options?.effectiveModelId).toBe("gpt-5.1");
+      expect(metadata.lifecycle).toMatchObject({
+        engine: "api",
+        execution: "foreground",
+        detached: false,
+      });
 
-      await rm(oracleHome, { recursive: true, force: true });
+      const restart = await execCli(["restart", sessionIds[0]], {
+        env,
+        timeout: INTEGRATION_TIMEOUT,
+      });
+      expect(restart.code, restart.stderr).toBe(0);
+      const ids = await readdir(sessionsDir);
+      expect(ids).toHaveLength(2);
+      const id = ids.find((candidate) => candidate !== sessionIds[0]);
+      if (!id) throw new Error("Missing restarted session");
+      expect(restart.stdout).toContain(`Reattach: oracle session ${id}`);
+      const restarted = JSON.parse(await readFile(path.join(sessionsDir, id, "meta.json"), "utf8"));
+      expect(restarted.status).toBe("completed");
+      expect(restarted.lifecycle).toMatchObject({
+        engine: "api",
+        execution: "foreground",
+        detached: false,
+        reattachCommand: `oracle session ${id}`,
+      });
+      expect(restarted.options.waitPreference).toBe(metadata.options.waitPreference);
+      expect(restarted.response.requestId).toBe("mock-req");
     },
     INTEGRATION_TIMEOUT,
   );
@@ -2001,7 +2026,7 @@ module.exports = () => ({
         (m: { model: string }) => m.model,
       );
       expect(selectedModels).toEqual(
-        expect.arrayContaining(["gpt-5.1", "gemini-3-pro", "claude-4.6-sonnet"]),
+        expect.arrayContaining(["gpt-5.1", "gemini-4-carbon", "claude-sonnet-5-5"]),
       );
       expect(metadata.status).toBe("completed");
 

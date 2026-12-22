@@ -1,9 +1,5 @@
 import { describe, expect, it } from "vitest";
-import {
-  formatTokenEstimate,
-  formatTokenValue,
-  resolvePreviewMode,
-} from "../../src/oracle/runUtils.js";
+import { formatTokenSummary, resolvePreviewMode } from "../../src/oracle/runUtils.js";
 
 describe("runUtils #resolvePreviewMode", () => {
   it("returns undefined for falsy input", () => {
@@ -25,36 +21,22 @@ describe("runUtils #resolvePreviewMode", () => {
   });
 });
 
-describe("runUtils #formatTokenEstimate", () => {
-  it("returns plain number strings under 1000", () => {
-    expect(formatTokenEstimate(999)).toBe("999");
+describe("token summaries", () => {
+  const usage = { inputTokens: 999, outputTokens: 4252, reasoningTokens: 0, totalTokens: 5251 };
+
+  it("keeps the counter order and abbreviates thousands", () => {
+    expect(formatTokenSummary(usage)).toBe("↑999 ↓4.25k ↻0 Δ5.25k");
+    expect(formatTokenSummary({ ...usage, inputTokens: 4000 })).toContain("↑4k ");
   });
 
-  it("abbreviates thousands with k and rounds to two decimals", () => {
-    expect(formatTokenEstimate(4252)).toBe("4.25k");
-    expect(formatTokenEstimate(4000)).toBe("4k");
+  it("distinguishes zero from a missing counter in saved sessions", () => {
+    expect(formatTokenSummary({ outputTokens: 1500, reasoningTokens: 0 })).toBe("↑0* ↓1.5k ↻0 Δ0*");
   });
 
-  it("applies formatter callback when provided", () => {
-    expect(formatTokenEstimate(1500, (text) => `*${text}*`)).toBe("*1.5k*");
-  });
-});
-
-describe("runUtils #formatTokenValue", () => {
-  const usageWithActuals = {
-    input_tokens: 10,
-    output_tokens: 20,
-    reasoning_tokens: 5,
-    total_tokens: 35,
-  };
-
-  it("marks values as estimated when usage fields are missing", () => {
-    const result = formatTokenValue(1234, {}, 0);
-    expect(result.endsWith("*")).toBe(true);
-  });
-
-  it("returns clean numbers when values are present", () => {
-    const result = formatTokenValue(10, usageWithActuals, 0);
-    expect(result).toBe("10");
+  it("marks estimates when the API omits a counter even if a total was calculated", () => {
+    expect(formatTokenSummary(usage, { output_tokens: 4252, reasoning_tokens: 0 })).toBe(
+      "↑999* ↓4.25k ↻0 Δ5.25k*",
+    );
+    expect(formatTokenSummary(usage, {})).toBe("↑999* ↓4.25k* ↻0* Δ5.25k*");
   });
 });

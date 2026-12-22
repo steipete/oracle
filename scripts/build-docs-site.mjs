@@ -15,9 +15,9 @@ const cname = readCname();
 const siteBase = cname ? `https://${cname}` : "";
 
 const productName = "oracle";
-const productTagline = "Whisper your prompt to a mythical pro agent";
+const productTagline = "Review code from your terminal";
 const productDescription =
-  "Oracle bundles your prompt and files so a Pro AI — GPT-5.5 Pro, Gemini 3 Pro, Claude Opus, and friends — can answer with real repository context. CLI, MCP, browser, and API in one tool.";
+  "Oracle bundles a prompt with project files, sends it through an API or browser, and saves the answer for review.";
 const brewInstall = "brew install steipete/tap/oracle";
 const codeTheme = "github-dark-dimmed";
 const highlighter = await createHighlighter({
@@ -28,9 +28,10 @@ const highlighter = await createHighlighter({
 const sections = [
   ["Start", ["index.md", "install.md", "quickstart.md", "configuration.md"]],
   [
-    "Mythical Pro Agents",
+    "Models and providers",
     [
       "mythical-pro-agents.md",
+      "models.md",
       "openai-endpoints.md",
       "anthropic.md",
       "gemini.md",
@@ -70,13 +71,13 @@ const buildExcludes = [/^debug\//, /^testing\//];
 fs.rmSync(outDir, { recursive: true, force: true });
 fs.mkdirSync(outDir, { recursive: true });
 
-const allPages = allMarkdown(docsDir).map((file) => {
+const allPages = filesWithExtension(docsDir, ".md").map((file) => {
   const rel = path.relative(docsDir, file).replaceAll(path.sep, "/");
   const raw = fs.readFileSync(file, "utf8");
   const { frontmatter, body } = parseFrontmatter(raw);
   const cleaned = stripStrayDirectives(body);
   const title = frontmatter.title || firstHeading(cleaned) || titleize(path.basename(rel, ".md"));
-  return { file, rel, title, outRel: outPath(rel, frontmatter), markdown: cleaned, frontmatter };
+  return { rel, title, outRel: outPath(rel, frontmatter), markdown: cleaned, frontmatter };
 });
 
 const pages = allPages.filter((page) => !buildExcludes.some((re) => re.test(page.rel)));
@@ -122,22 +123,15 @@ fs.writeFileSync(path.join(outDir, "llms.txt"), llmsTxt(), "utf8");
 console.log(`built docs site: ${path.relative(root, outDir)}`);
 
 function llmsTxt() {
-  const origin = docsOrigin();
-  const source = docsSourceUrl();
-  const name = typeof productName !== "undefined" ? productName : path.basename(root);
-  const description =
-    typeof productDescription !== "undefined" ? productDescription : `${name} documentation index.`;
-  const install = docsInstallHint();
-  const docPages = docsLlmsPages().map(
-    (page) => `- ${page.title}: ${pageUrl(origin, page.outRel)}`,
-  );
-  const lines = [`# ${name}`, "", description, "", "Canonical documentation:", ...docPages];
-  if (install) {
-    lines.push("", "Install:", `- ${install}`);
+  const origin = siteBase.replace(/\/$/, "");
+  const seen = new Set();
+  const lines = [`# ${productName}`, "", productDescription, "", "Canonical documentation:"];
+  for (const page of [...orderedPages, ...pages]) {
+    if (!page.outRel || seen.has(page.outRel)) continue;
+    seen.add(page.outRel);
+    lines.push(`- ${page.title}: ${pageUrl(origin, page.outRel)}`);
   }
-  if (source) {
-    lines.push("", `Source: ${source}`);
-  }
+  lines.push("", "Install:", `- ${brewInstall}`, "", `Source: ${repoBase}`);
   lines.push(
     "",
     "Guidance for agents:",
@@ -145,39 +139,6 @@ function llmsTxt() {
     "- Fetch only the pages needed for the current task; this is an index, not a full-site corpus.",
   );
   return `${lines.join("\n")}\n`;
-}
-
-function docsLlmsPages() {
-  const seen = new Set();
-  const ordered = typeof orderedPages !== "undefined" ? orderedPages : [];
-  return [...ordered, ...pages].filter(
-    (page) => page.outRel && !seen.has(page.outRel) && seen.add(page.outRel),
-  );
-}
-
-function docsOrigin() {
-  const value =
-    (typeof siteBase !== "undefined" && siteBase) ||
-    (typeof siteUrl !== "undefined" && siteUrl) ||
-    (typeof customDomain !== "undefined" && customDomain ? `https://${customDomain}` : "");
-  return value.replace(/\/$/, "");
-}
-
-function docsSourceUrl() {
-  if (typeof repoBase !== "undefined") return repoBase;
-  if (typeof repoUrl !== "undefined") return repoUrl;
-  if (typeof repoEditBase !== "undefined")
-    return repoEditBase.replace(/\/edit\/main\/docs\/?$/, "");
-  return "";
-}
-
-function docsInstallHint() {
-  if (typeof installCommand !== "undefined") return installCommand;
-  if (typeof installLine !== "undefined") return installLine;
-  if (typeof installCmd !== "undefined") return installCmd;
-  if (typeof installSnippet !== "undefined") return installSnippet;
-  if (typeof brewInstall !== "undefined") return brewInstall;
-  return "";
 }
 
 function pageUrl(origin, outRel) {
@@ -237,13 +198,13 @@ function normalizePermalink(value) {
   return v;
 }
 
-function allMarkdown(dir) {
+function filesWithExtension(dir, extension) {
   return fs
     .readdirSync(dir, { withFileTypes: true })
     .flatMap((entry) => {
       const full = path.join(dir, entry.name);
-      if (entry.isDirectory()) return allMarkdown(full);
-      return entry.name.endsWith(".md") ? [full] : [];
+      if (entry.isDirectory()) return filesWithExtension(full, extension);
+      return entry.name.endsWith(extension) ? [full] : [];
     })
     .sort();
 }
@@ -432,10 +393,9 @@ function renderCodeBlock(lang, code) {
   return highlighted
     .replace(
       /<pre class="shiki ([^"]+)" style="[^"]*" tabindex="0">/,
-      `<pre class="shiki $1" style="background-color:var(--code-bg);color:var(--code-fg)" tabindex="0"><code class="language-${escapeAttr(normalizedLang)}">`,
+      `<pre class="shiki $1" style="background-color:var(--code-bg);color:var(--code-fg)" tabindex="0"><code class="language-${escapeHtml(normalizedLang)}">`,
     )
-    .replace("<code>", "")
-    .replace("</code></pre>", "</code></pre>");
+    .replace("<code>", "");
 }
 
 function normalizeCodeLang(lang) {
@@ -458,7 +418,7 @@ function inline(text, currentRel) {
     .replace(/(^|[^_])_([^_\s][^_]*?)_(?!_)/g, "$1<em>$2</em>")
     .replace(
       /\[([^\]]+)\]\(([^)]+)\)/g,
-      (_, label, href) => `<a href="${escapeAttr(rewriteHref(href, currentRel))}">${label}</a>`,
+      (_, label, href) => `<a href="${escapeHtml(rewriteHref(href, currentRel))}">${label}</a>`,
     )
     .replace(/&lt;(https?:\/\/[^\s<>]+)&gt;/g, '<a href="$1">$1</a>');
   out = out.replace(/\\\|/g, "|");
@@ -520,18 +480,16 @@ function homeHero(page) {
     ? hrefToOutRel(pageMap.get("quickstart.md").outRel, page.outRel)
     : "quickstart.html";
   const services = [
-    { name: "GPT-5.5 Pro", pro: true },
-    { name: "Gemini 3 Pro", pro: true },
-    { name: "Claude Opus 4.1", pro: true },
+    { name: "ChatGPT", pro: true },
+    { name: "Gemini", pro: true },
+    { name: "Claude", pro: true },
     { name: "Deep Research", pro: true },
-    { name: "GPT-5.x" },
-    { name: "Gemini 3.1 Pro" },
-    { name: "Claude Sonnet 4.6" },
+    { name: "Grok" },
     { name: "OpenRouter" },
     { name: "Azure OpenAI" },
   ];
   return `<header class="home-hero">
-        <p class="eyebrow">One CLI · Every Pro agent</p>
+        <p class="eyebrow">Oracle CLI and MCP server</p>
         <h1>${escapeHtml(productTagline)}</h1>
         <p class="lede">${escapeHtml(description)}</p>
         <div class="home-cta">
@@ -546,7 +504,6 @@ function homeHero(page) {
           ${services.map((s) => `<span${s.pro ? ' class="pill-pro"' : ""}>${escapeHtml(s.name)}</span>`).join("")}
         </div>
         <p class="muted"><a href="${installRel}">Other install options →</a></p>
-        <img class="home-visual" src="social-card.png" width="1200" height="630" alt="oracle command-line preview">
       </header>`;
 }
 
@@ -558,7 +515,7 @@ function standardHero(page, sectionName, editUrl) {
         </div>
         <div class="hero-meta">
           <a class="repo" href="${repoBase}" rel="noopener">GitHub</a>
-          <a class="edit" href="${escapeAttr(editUrl)}" rel="noopener">Edit page</a>
+          <a class="edit" href="${escapeHtml(editUrl)}" rel="noopener">Edit page</a>
         </div>
       </header>`;
 }
@@ -603,7 +560,7 @@ function layout({ page, html, toc, prev, next, sectionName }) {
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>${escapeHtml(titleSuffix)}</title>
-  <meta name="description" content="${escapeAttr(description)}">
+  <meta name="description" content="${escapeHtml(description)}">
   ${socialMeta}
   <link rel="icon" href="${rootPrefix}favicon.svg" type="image/svg+xml">
   <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -652,8 +609,8 @@ function pageCanonicalUrl(page) {
 
 function tagHtml([tag, k1, v1, k2, v2]) {
   return tag === "link"
-    ? `<link ${k1}="${v1}" ${k2}="${escapeAttr(v2)}">`
-    : `<meta ${k1}="${v1}" ${k2}="${escapeAttr(v2)}">`;
+    ? `<link ${k1}="${v1}" ${k2}="${escapeHtml(v2)}">`
+    : `<meta ${k1}="${v1}" ${k2}="${escapeHtml(v2)}">`;
 }
 
 function pageNavHtml(prev, next, currentOutRel) {
@@ -713,14 +670,10 @@ function escapeHtml(value) {
   );
 }
 
-function escapeAttr(value) {
-  return escapeHtml(value);
-}
-
 function validateLinks(outputDir) {
   const failures = [];
   const placeholderHrefs = /^(url|path|file|dir|name)$/i;
-  for (const file of allHtml(outputDir)) {
+  for (const file of filesWithExtension(outputDir, ".html")) {
     const html = fs.readFileSync(file, "utf8");
     for (const match of html.matchAll(/href="([^"]+)"/g)) {
       const href = match[1];
@@ -749,15 +702,4 @@ function validateLinks(outputDir) {
   if (failures.length) {
     throw new Error(`broken docs links:\n${failures.join("\n")}`);
   }
-}
-
-function allHtml(dir) {
-  return fs
-    .readdirSync(dir, { withFileTypes: true })
-    .flatMap((entry) => {
-      const full = path.join(dir, entry.name);
-      if (entry.isDirectory()) return allHtml(full);
-      return entry.name.endsWith(".html") ? [full] : [];
-    })
-    .sort();
 }

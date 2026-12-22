@@ -21,8 +21,6 @@ export interface ProjectSourcesCliOptions extends Partial<BrowserFlagOptions> {
   paths?: string[];
   dryRun?: boolean;
   json?: boolean;
-  verbose?: boolean;
-  chatgptUrl?: string;
   maxFileSizeBytes?: number;
 }
 
@@ -123,13 +121,8 @@ export async function buildProjectSourcesBrowserConfig({
   const manualLoginCookieSync =
     flagConfig.manualLoginCookieSync ?? configuredBrowser.manualLoginCookieSync;
   const cookieSync =
-    flagConfig.cookieSync === false
-      ? false
-      : flagConfig.cookieSync === true
-        ? true
-        : manualLogin
-          ? manualLoginCookieSync === true
-          : configuredBrowser.cookieSync === true;
+    flagConfig.cookieSync ??
+    (manualLogin ? manualLoginCookieSync === true : configuredBrowser.cookieSync === true);
   return {
     ...configuredBrowser,
     ...flagConfig,
@@ -147,7 +140,7 @@ export async function buildProjectSourcesBrowserConfig({
 
 function removeUndefined<T extends object>(value: T): Partial<T> {
   return Object.fromEntries(
-    Object.entries(value as Record<string, unknown>).filter(([, entry]) => entry !== undefined),
+    Object.entries(value).filter(([, entry]) => entry !== undefined),
   ) as Partial<T>;
 }
 

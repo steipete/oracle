@@ -3,9 +3,9 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, expect, test, vi } from "vitest";
 import { z } from "zod";
+import { registeredTool } from "./registeredTool.js";
 import { sessionStore, type SessionModelRun } from "../../src/sessionStore.js";
-import { applyConsultPreset } from "../../src/mcp/consultPresets.ts";
-import { consultInputSchema } from "../../src/mcp/types.ts";
+import { applyConsultPreset, consultInputSchema } from "../../src/mcp/types.ts";
 import { setOracleHomeDirOverrideForTest } from "../../src/oracleHome.js";
 import {
   buildConsultBrowserConfig,
@@ -18,7 +18,16 @@ import {
   summarizeModelRunsForConsult,
 } from "../../src/mcp/tools/consult.ts";
 
-describe("summarizeModelRunsForConsult", () => {
+describe("MCP consult", () => {
+  const { inputSchema, call: handler } = registeredTool(registerConsultTool);
+
+  test("advertises every accepted field and rejects unrecognized input before scheduling", () => {
+    expect(Object.keys(consultInputSchema.shape)).toEqual(
+      Object.keys(z.toJSONSchema(inputSchema).properties ?? {}),
+    );
+    expect(consultInputSchema.safeParse({ prompt: "test", unsupported: true }).success).toBe(false);
+  });
+
   test("starts a detached consult and returns a durable session id", async () => {
     const home = mkdtempSync(path.join(tmpdir(), "oracle-home-"));
     setOracleHomeDirOverrideForTest(home);
@@ -41,7 +50,7 @@ describe("summarizeModelRunsForConsult", () => {
         },
         {
           log: vi.fn(async () => undefined),
-          launchDetached: launchDetached as never,
+          launchDetached,
         },
       );
       const structured = result.structuredContent as {
@@ -52,10 +61,10 @@ describe("summarizeModelRunsForConsult", () => {
 
       expect(result.isError).not.toBe(true);
       expect(structured).toMatchObject({ status: "running", detached: true });
-      expect(structured.sessionId).toBeTruthy();
+      if (!structured.sessionId) throw new Error("Detached consult returned no session id");
       expect(launchDetached).toHaveBeenCalledTimes(1);
 
-      const stored = await sessionStore.readSession(structured.sessionId!);
+      const stored = await sessionStore.readSession(structured.sessionId);
       expect(stored).toMatchObject({
         status: "running",
         lifecycle: {
@@ -90,7 +99,7 @@ describe("summarizeModelRunsForConsult", () => {
         },
         {
           log: vi.fn(async () => undefined),
-          launchDetached: launchDetached as never,
+          launchDetached,
         },
       );
 
@@ -155,15 +164,10 @@ describe("summarizeModelRunsForConsult", () => {
   });
 
   test("keeps the registered MCP input schema JSON-schema compatible", () => {
-    let inputSchema: z.ZodType | undefined;
-    registerConsultTool({
-      registerTool: (_name: string, def: unknown) => {
-        inputSchema = (def as { inputSchema: z.ZodType }).inputSchema;
-      },
-    } as unknown as Parameters<typeof registerConsultTool>[0]);
-
-    expect(inputSchema).toBeDefined();
-    expect(() => z.toJSONSchema(inputSchema!)).not.toThrow();
+    expect(z.toJSONSchema(inputSchema)).toMatchObject({
+      required: expect.arrayContaining(["prompt"]),
+      properties: expect.objectContaining({ browserThinkingTime: expect.any(Object) }),
+    });
   });
 
   test("maps per-model metadata into consult summaries", () => {
@@ -247,7 +251,7 @@ describe("summarizeModelRunsForConsult", () => {
     expect(summarizedImages?.[0]).not.toHaveProperty("finalUrl");
   });
 
-  test.each(["current", "ignore"] as const)(
+  test.each(["strict", "current", "ignore"] as const)(
     "preserves Astra browser strategy %s from saved config or input",
     (modelStrategy) => {
       for (const explicit of [false, true]) {
@@ -414,6 +418,51 @@ describe("summarizeModelRunsForConsult", () => {
     });
   });
 
+  test.each(["current", "ignore"] as const)(
+    "keeps saved and per-call effort for the active picker with %s",
+    (modelStrategy) => {
+      const request = {
+        userConfig: { browser: { thinkingTime: "heavy" as const, modelStrategy } },
+        env: {},
+        runModel: "gpt-6.3-astra" as const,
+        inputModel: "latest",
+      };
+      expect(buildConsultBrowserConfig(request).thinkingTime).toBe("heavy");
+      expect(
+        buildConsultBrowserConfig({ ...request, browserThinkingTime: "pro" }).thinkingTime,
+      ).toBe("pro");
+      expect(() =>
+        buildConsultBrowserConfig({ ...request, browserModelStrategy: "strict" }),
+      ).toThrow(/GPT-6\.3 Astra does not support/);
+    },
+  );
+
+  test("validates the resolved picker label for custom models", () => {
+    const request = {
+      userConfig: {},
+      env: {},
+      runModel: "custom",
+      browserThinkingTime: "heavy" as const,
+    };
+    expect(() =>
+      buildConsultBrowserConfig({ ...request, browserModelLabel: "GPT-6.3 Astra" }),
+    ).toThrow(/GPT-6\.3 Astra does not support heavy/);
+    expect(buildConsultBrowserConfig({ ...request, browserModelLabel: "GPT-6" })).toMatchObject({
+      desiredModel: "GPT-6",
+      thinkingTime: "heavy",
+    });
+  });
+
+  test.each(["pro", "heavy"] as const)("rejects saved %s on GPT-6.3 Astra", (thinkingTime) => {
+    expect(() =>
+      buildConsultBrowserConfig({
+        userConfig: { browser: { thinkingTime } },
+        env: {},
+        runModel: "gpt-6.3-astra",
+      }),
+    ).toThrow(/GPT-6\.3 Astra does not support/);
+  });
+
   test("supports gpt-6-pro through MCP browser consult config", () => {
     const config = buildConsultBrowserConfig({
       userConfig: {},
@@ -427,6 +476,69 @@ describe("summarizeModelRunsForConsult", () => {
       thinkingTime: "pro",
     });
   });
+
+  test.each(["standard", "extended"] as const)(
+    "keeps explicit MCP GPT-6 Pro above saved %s effort",
+    (thinkingTime) => {
+      const config = buildConsultBrowserConfig({
+        userConfig: { browser: { thinkingTime } },
+        env: {},
+        runModel: "gpt-6-pro",
+        inputModel: "gpt-6-pro",
+        browserModelStrategy: "select",
+      });
+
+      expect(config).toMatchObject({
+        desiredModel: "GPT-6",
+        thinkingTime: "pro",
+        modelStrategy: "select",
+      });
+    },
+  );
+
+  test("lets explicit MCP effort override GPT-6 Pro and saved effort", () => {
+    const config = buildConsultBrowserConfig({
+      userConfig: { browser: { thinkingTime: "extended" } },
+      env: {},
+      runModel: "gpt-6-pro",
+      inputModel: "gpt-6-pro",
+      browserThinkingTime: "standard",
+      browserModelStrategy: "select",
+    });
+
+    expect(config).toMatchObject({ desiredModel: "GPT-6", thinkingTime: "standard" });
+  });
+
+  test("preserves saved effort when the MCP GPT-6 Pro model is omitted", () => {
+    const config = buildConsultBrowserConfig({
+      userConfig: { model: "gpt-6-pro", browser: { thinkingTime: "standard" } },
+      env: {},
+      runModel: "gpt-6-pro",
+      browserModelStrategy: "select",
+    });
+
+    expect(config).toMatchObject({ desiredModel: "GPT-6", thinkingTime: "standard" });
+  });
+
+  test.each(["current", "ignore"] as const)(
+    "preserves saved effort for explicit MCP GPT-6 Pro with strategy %s",
+    (browserModelStrategy) => {
+      const base = {
+        env: {},
+        runModel: "gpt-6-pro",
+        inputModel: "gpt-6-pro",
+        browserModelStrategy,
+      };
+
+      expect(buildConsultBrowserConfig({ ...base, userConfig: {} }).thinkingTime).toBeUndefined();
+      expect(
+        buildConsultBrowserConfig({
+          ...base,
+          userConfig: { browser: { thinkingTime: "standard" } },
+        }),
+      ).toMatchObject({ thinkingTime: "standard", modelStrategy: browserModelStrategy });
+    },
+  );
 
   test("lets configured effort override the current Pro alias default", () => {
     const config = buildConsultBrowserConfig({
@@ -559,24 +671,32 @@ describe("summarizeModelRunsForConsult", () => {
     );
   });
 
+  test.each(["gemini-3-deep-think", "gemini-3-pro-deep-think"])(
+    "previews browser-only %s without API validation",
+    async (model) => {
+      const home = mkdtempSync(path.join(tmpdir(), "oracle-home-"));
+      setOracleHomeDirOverrideForTest(home);
+      try {
+        const result = await runConsultTool(
+          { dryRun: true, engine: "browser", model, prompt: "review this", files: [] },
+          { log: vi.fn(async () => undefined) },
+        );
+        expect(result.structuredContent).toMatchObject({
+          status: "dry-run",
+          resolved: { resolvedEngine: "browser", model: "gemini-3-pro-deep-think" },
+        });
+      } finally {
+        setOracleHomeDirOverrideForTest(null);
+        rmSync(home, { recursive: true, force: true });
+      }
+    },
+  );
+
   test("returns resolved dry-run details from the registered MCP consult tool", async () => {
     const home = mkdtempSync(path.join(tmpdir(), "oracle-home-"));
     setOracleHomeDirOverrideForTest(home);
     const imagePath = path.join(home, "generated", "from-mcp.png");
     try {
-      const handlers: Array<(input: unknown) => Promise<unknown>> = [];
-      registerConsultTool({
-        registerTool: (
-          _name: string,
-          _def: unknown,
-          fn: (input: unknown, context: unknown) => Promise<unknown>,
-        ) => {
-          handlers.push((input) => fn(input, { mcpReq: { log: async () => undefined } }));
-        },
-      } as unknown as Parameters<typeof registerConsultTool>[0]);
-      const handler = handlers[0];
-      if (!handler) throw new Error("handler not registered");
-
       const result = (await handler({
         dryRun: true,
         engine: "browser",
@@ -620,19 +740,6 @@ describe("summarizeModelRunsForConsult", () => {
     const home = mkdtempSync(path.join(tmpdir(), "oracle-home-"));
     setOracleHomeDirOverrideForTest(home);
     try {
-      const handlers: Array<(input: unknown) => Promise<unknown>> = [];
-      registerConsultTool({
-        registerTool: (
-          _name: string,
-          _def: unknown,
-          fn: (input: unknown, context: unknown) => Promise<unknown>,
-        ) => {
-          handlers.push((input) => fn(input, { mcpReq: { log: async () => undefined } }));
-        },
-      } as unknown as Parameters<typeof registerConsultTool>[0]);
-      const handler = handlers[0];
-      if (!handler) throw new Error("handler not registered");
-
       const result = (await handler({
         dryRun: true,
         engine: "browser",
@@ -658,19 +765,6 @@ describe("summarizeModelRunsForConsult", () => {
     process.env.ORACLE_REMOTE_HOST = "remote.example:8080";
     process.env.ORACLE_REMOTE_TOKEN = "remote-token";
     try {
-      const handlers: Array<(input: unknown) => Promise<unknown>> = [];
-      registerConsultTool({
-        registerTool: (
-          _name: string,
-          _def: unknown,
-          fn: (input: unknown, context: unknown) => Promise<unknown>,
-        ) => {
-          handlers.push((input) => fn(input, { mcpReq: { log: async () => undefined } }));
-        },
-      } as unknown as Parameters<typeof registerConsultTool>[0]);
-      const handler = handlers[0];
-      if (!handler) throw new Error("handler not registered");
-
       const result = (await handler({
         dryRun: true,
         engine: "browser",
@@ -696,19 +790,6 @@ describe("summarizeModelRunsForConsult", () => {
     const home = mkdtempSync(path.join(tmpdir(), "oracle-home-"));
     setOracleHomeDirOverrideForTest(home);
     try {
-      const handlers: Array<(input: unknown) => Promise<unknown>> = [];
-      registerConsultTool({
-        registerTool: (
-          _name: string,
-          _def: unknown,
-          fn: (input: unknown, context: unknown) => Promise<unknown>,
-        ) => {
-          handlers.push((input) => fn(input, { mcpReq: { log: async () => undefined } }));
-        },
-      } as unknown as Parameters<typeof registerConsultTool>[0]);
-      const handler = handlers[0];
-      if (!handler) throw new Error("handler not registered");
-
       const result = (await handler({
         dryRun: true,
         engine: "api",
@@ -727,19 +808,6 @@ describe("summarizeModelRunsForConsult", () => {
   });
 
   test("rejects unsupported consult fields instead of silently ignoring them", async () => {
-    const handlers: Array<(input: unknown) => Promise<unknown>> = [];
-    registerConsultTool({
-      registerTool: (
-        _name: string,
-        _def: unknown,
-        fn: (input: unknown, context: unknown) => Promise<unknown>,
-      ) => {
-        handlers.push((input) => fn(input, { mcpReq: { log: async () => undefined } }));
-      },
-    } as unknown as Parameters<typeof registerConsultTool>[0]);
-    const handler = handlers[0];
-    if (!handler) throw new Error("handler not registered");
-
     const result = (await handler({
       dryRun: true,
       engine: "browser",

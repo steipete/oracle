@@ -45,6 +45,28 @@ describe("claude client", () => {
     expect(resp.usage?.total_tokens).toBe(3);
   });
 
+  test("returns one buffered delta and final usage without making a second request", async () => {
+    const request = vi.fn(async () =>
+      Response.json({
+        id: "fixture",
+        content: [{ text: "one" }, { text: " two" }],
+        usage: { input_tokens: 2, output_tokens: 3 },
+      }),
+    );
+    vi.stubGlobal("fetch", request);
+    const client = createClaudeClient("fixture", "claude-4.6-sonnet");
+    const stream = await client.responses.stream(mockBody);
+    const events = [];
+    for await (const event of stream) events.push(event);
+    expect(events).toEqual([{ type: "response.output_text.delta", delta: "one two" }]);
+    expect(await stream.finalResponse()).toMatchObject({
+      id: "fixture",
+      output_text: ["one two"],
+      usage: { total_tokens: 5 },
+    });
+    expect(request).toHaveBeenCalledTimes(1);
+  });
+
   test("createClaudeClient reports empty responses clearly", async () => {
     vi.stubGlobal(
       "fetch",

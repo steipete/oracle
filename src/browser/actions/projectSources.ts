@@ -1,3 +1,4 @@
+import { clickTrustedPoint } from "./domEvents.js";
 import path from "node:path";
 import type { BrowserAttachment, BrowserLogger, ChromeClient } from "../types.js";
 import type { ProjectSourceEntry } from "../../projectSources/types.js";
@@ -55,7 +56,7 @@ export async function openProjectSourcesTab(
       return;
     }
     if (point?.ok && typeof point.x === "number" && typeof point.y === "number") {
-      await clickPoint(runtime, input, point.x, point.y);
+      await clickTrustedPoint(runtime, input, point.x, point.y);
       await delay(500);
       return;
     }
@@ -206,7 +207,7 @@ export async function openProjectSourcesAddDialog(runtime: Runtime, input?: Inpu
   if (typeof point.x !== "number" || typeof point.y !== "number") {
     throw new Error("Unable to locate the Project Sources Add control.");
   }
-  await clickPoint(runtime, input, point.x, point.y);
+  await clickTrustedPoint(runtime, input, point.x, point.y);
 
   const deadline = Date.now() + 10_000;
   while (Date.now() < deadline) {
@@ -255,11 +256,11 @@ async function waitForUploadedProjectSources(
   timeoutMs: number,
 ): Promise<ProjectSourceEntry[]> {
   const deadline = Date.now() + Math.max(timeoutMs, 30_000);
-  const beforeCounts = countSourceNames(beforeBatch);
+  const beforeCounts = countSourceNames(beforeBatch.map((source) => source.name));
   let latestSources = beforeBatch;
   while (Date.now() < deadline) {
     latestSources = await listProjectSources(runtime);
-    const currentCounts = countSourceNames(latestSources);
+    const currentCounts = countSourceNames(latestSources.map((source) => source.name));
     const ready = hasUploadedProjectSourceBatch(beforeCounts, currentCounts, expectedNames);
     if (ready) {
       return latestSources;
@@ -281,38 +282,13 @@ async function clickProjectSourcesUploadConfirmation(
   if (!point?.ok || typeof point.x !== "number" || typeof point.y !== "number") {
     return false;
   }
-  await clickPoint(runtime, input, point.x, point.y);
+  await clickTrustedPoint(runtime, input, point.x, point.y);
   return true;
 }
 
-async function clickPoint(
-  runtime: Runtime,
-  input: Input | undefined,
-  x: number,
-  y: number,
-): Promise<void> {
-  if (input && typeof input.dispatchMouseEvent === "function") {
-    await input.dispatchMouseEvent({ type: "mouseMoved", x, y });
-    await input.dispatchMouseEvent({ type: "mousePressed", x, y, button: "left", clickCount: 1 });
-    await input.dispatchMouseEvent({ type: "mouseReleased", x, y, button: "left", clickCount: 1 });
-    return;
-  }
-  await runtime.evaluate({
-    expression: `(() => {
-      const el = document.elementFromPoint(${JSON.stringify(x)}, ${JSON.stringify(y)});
-      if (!(el instanceof HTMLElement)) return false;
-      el.click();
-      return true;
-    })()`,
-    returnByValue: true,
-  });
-}
-
-function countSourceNames(sources: ProjectSourceEntry[]): Map<string, number> {
+function countSourceNames(names: string[]): Map<string, number> {
   const counts = new Map<string, number>();
-  for (const source of sources) {
-    counts.set(source.name, (counts.get(source.name) ?? 0) + 1);
-  }
+  for (const name of names) counts.set(name, (counts.get(name) ?? 0) + 1);
   return counts;
 }
 
@@ -321,10 +297,7 @@ function hasUploadedProjectSourceBatch(
   currentCounts: Map<string, number>,
   expectedNames: string[],
 ): boolean {
-  const expectedCounts = new Map<string, number>();
-  for (const name of expectedNames) {
-    expectedCounts.set(name, (expectedCounts.get(name) ?? 0) + 1);
-  }
+  const expectedCounts = countSourceNames(expectedNames);
   for (const [name, expectedCount] of expectedCounts) {
     const before = beforeCounts.get(name) ?? 0;
     const current = currentCounts.get(name) ?? 0;
@@ -341,8 +314,8 @@ export function hasUploadedProjectSourceBatchForTest(
   expectedNames: string[],
 ): boolean {
   return hasUploadedProjectSourceBatch(
-    countSourceNames(before),
-    countSourceNames(current),
+    countSourceNames(before.map((source) => source.name)),
+    countSourceNames(current.map((source) => source.name)),
     expectedNames,
   );
 }
@@ -352,16 +325,30 @@ function isProjectSourceEntry(value: unknown): value is ProjectSourceEntry {
   return Boolean(entry) && typeof entry.name === "string" && typeof entry.index === "number";
 }
 
-export function buildProjectSourcesReadyExpression(): string {
-  return `(() => {
-    const normalize = (value) => String(value || '').toLowerCase().replace(/\\s+/g, ' ').trim();
+const NORMALIZE_LABEL = `const normalize = (value) => String(value || '').toLowerCase().replace(/\\s+/g, ' ').trim();`;
+const VISIBLE_CONTROL = `
     const visible = (node) => {
       if (!(node instanceof HTMLElement)) return false;
       const rect = node.getBoundingClientRect();
       if (rect.width <= 0 || rect.height <= 0) return false;
       const style = window.getComputedStyle(node);
       return style.display !== 'none' && style.visibility !== 'hidden' && style.opacity !== '0';
-    };
+    };`;
+const FIND_ADD_DIALOG = `(() => {
+    ${NORMALIZE_LABEL}
+    const dialog = Array.from(document.querySelectorAll('[role="dialog"],dialog')).find((node) => {
+      if (!(node instanceof HTMLElement)) return false;
+      const text = normalize(node.innerText || node.textContent || '');
+      return ['add source', 'dodaj źródła', 'dodaj zrodla', 'przeciągnij źródła', 'przeciagnij zrodla']
+        .some(label => text.includes(label));
+    });
+    return dialog;
+  })()`;
+
+export function buildProjectSourcesReadyExpression(): string {
+  return `(() => {
+    ${NORMALIZE_LABEL}
+    ${VISIBLE_CONTROL}
     const bodyText = normalize(document.body?.innerText || document.body?.textContent || '');
     const selectedSourceTab = Array.from(document.querySelectorAll('[role="tab"],button,[aria-selected]')).some((node) => {
       const label = normalize(node.textContent || node.getAttribute?.('aria-label') || '');
@@ -382,57 +369,20 @@ export function buildProjectSourcesReadyExpression(): string {
 }
 
 export function buildProjectSourcesDialogReadyExpression(): string {
-  return `(() => {
-    const normalize = (value) => String(value || '').toLowerCase().replace(/\\s+/g, ' ').trim();
-    return Array.from(document.querySelectorAll('[role="dialog"],dialog')).some((dialog) => {
-      if (!(dialog instanceof HTMLElement)) return false;
-      const text = normalize(dialog.innerText || dialog.textContent || '');
-      return text.includes('add source') || text.includes('add sources') || text.includes('dodaj źródła') || text.includes('dodaj zrodla') || text.includes('przeciągnij źródła') || text.includes('przeciagnij zrodla');
-    });
-  })()`;
+  return `Boolean(${FIND_ADD_DIALOG})`;
 }
 
 export function buildProjectSourcesListExpression(): string {
   return `(() => {
     const normalize = (value) => String(value || '').replace(/\\s+/g, ' ').trim();
     const lower = (value) => normalize(value).toLowerCase();
-    const visible = (node) => {
-      if (!(node instanceof HTMLElement)) return false;
-      const rect = node.getBoundingClientRect();
-      if (rect.width <= 0 || rect.height <= 0) return false;
-      const style = window.getComputedStyle(node);
-      return style.display !== 'none' && style.visibility !== 'hidden' && style.opacity !== '0';
-    };
-    const isChromeLabel = (label) => {
-      const text = lower(label);
-      return (
-        !text ||
-        text === 'sources' ||
-        text === 'źródła' ||
-        text === 'zrodla' ||
-        text === 'chats' ||
-        text === 'czaty' ||
-        text === 'all' ||
-        text === 'wszystkie' ||
-        text === 'add' ||
-        text === 'add sources' ||
-        text === 'dodaj' ||
-        text === 'dodaj źródła' ||
-        text === 'dodaj zrodla' ||
-        text === 'source actions' ||
-        text === 'actions' ||
-        text === 'share' ||
-        text === 'udostępnij' ||
-        text === 'udostepnij' ||
-        text === 'add files and more' ||
-        text === 'chat with chatgpt' ||
-        text === 'ask anything' ||
-        text === 'pro' ||
-        text === 'voice' ||
-        text === 'start voice' ||
-        text === 'start dictation'
-      );
-    };
+    ${VISIBLE_CONTROL}
+    const chromeLabels = new Set([
+      'sources', 'źródła', 'zrodla', 'chats', 'czaty', 'all', 'wszystkie', 'add', 'add sources',
+      'dodaj', 'dodaj źródła', 'dodaj zrodla', 'source actions', 'actions', 'share', 'udostępnij',
+      'udostepnij', 'add files and more', 'chat with chatgpt', 'ask anything', 'pro', 'voice',
+      'start voice', 'start dictation',
+    ]);
     const hasLikelyFileName = (label) => /\\.[a-z0-9]{1,12}(?:\\s|$)/iu.test(label);
     const cleanSourceName = (label) => {
       const text = normalize(label);
@@ -452,37 +402,31 @@ export function buildProjectSourcesListExpression(): string {
       .filter((node) => node instanceof HTMLElement && visible(node))
       .map((node) => {
         const raw = normalize(node.getAttribute('aria-label') || node.getAttribute('title') || node.textContent || '');
+        const name = cleanSourceName(raw);
         const rect = node.getBoundingClientRect();
         return {
-          node,
-          raw,
-          name: cleanSourceName(raw),
-          hasMetadata: raw !== cleanSourceName(raw),
+          name,
+          hasMetadata: raw !== name,
           top: Math.round(rect.top),
           left: Math.round(rect.left),
         };
       });
     const plainNames = new Set(candidates.filter((candidate) => !candidate.hasMetadata).map((candidate) => candidate.name));
-    const rows = [];
+    const sources = [];
+    const seen = new Set();
     for (const node of candidates) {
-      const raw = node.raw;
       const name = node.name;
       if (node.hasMetadata && plainNames.has(name)) continue;
-      if (isChromeLabel(name)) continue;
+      if (chromeLabels.has(lower(name))) continue;
       if (!node.hasMetadata && !hasLikelyFileName(name)) continue;
       if (name.length < 2 || name.length > 200) continue;
       if (/^(pdf|docx?|txt|md|csv|xlsx?|json)$/iu.test(name)) continue;
       if (/^(copy|edit|remove|delete|pobierz|usuń|usun)$/iu.test(name)) continue;
       if (/^(file|document|spreadsheet|presentation|plik|dokument)$/iu.test(name)) continue;
-      rows.push(node);
-    }
-    const sources = [];
-    const seen = new Set();
-    for (const row of rows) {
-      const key = row.name + '|' + row.top + '|' + row.left;
+      const key = name + '|' + node.top + '|' + node.left;
       if (seen.has(key)) continue;
       seen.add(key);
-      sources.push({ name: row.name, index: sources.length, status: 'unknown' });
+      sources.push({ name, index: sources.length, status: 'unknown' });
     }
     return { ok: true, sources };
   })()`;
@@ -490,14 +434,8 @@ export function buildProjectSourcesListExpression(): string {
 
 export function buildOpenProjectSourcesTabExpression(): string {
   return `(() => {
-    const normalize = (value) => String(value || '').toLowerCase().replace(/\\s+/g, ' ').trim();
-    const visible = (node) => {
-      if (!(node instanceof HTMLElement)) return false;
-      const rect = node.getBoundingClientRect();
-      if (rect.width <= 0 || rect.height <= 0) return false;
-      const style = window.getComputedStyle(node);
-      return style.display !== 'none' && style.visibility !== 'hidden' && style.opacity !== '0';
-    };
+    ${NORMALIZE_LABEL}
+    ${VISIBLE_CONTROL}
     const controls = Array.from(document.querySelectorAll('[role="tab"],button,a,[aria-selected]'));
     const sourceTab = controls.find((node) => {
       if (!visible(node)) return false;
@@ -520,14 +458,8 @@ export function buildOpenProjectSourcesTabExpression(): string {
 
 export function buildOpenProjectSourcesAddDialogExpression(): string {
   return `(() => {
-    const normalize = (value) => String(value || '').toLowerCase().replace(/\\s+/g, ' ').trim();
-    const visible = (node) => {
-      if (!(node instanceof HTMLElement)) return false;
-      const rect = node.getBoundingClientRect();
-      if (rect.width <= 0 || rect.height <= 0) return false;
-      const style = window.getComputedStyle(node);
-      return style.display !== 'none' && style.visibility !== 'hidden' && style.opacity !== '0';
-    };
+    ${NORMALIZE_LABEL}
+    ${VISIBLE_CONTROL}
     if (${buildProjectSourcesDialogReadyExpression().replace(/\n/g, " ")}) return { ok: true, alreadyOpen: true };
     const roots = [
       document.querySelector('[role="tabpanel"][id*="source" i]'),
@@ -550,16 +482,9 @@ export function buildOpenProjectSourcesAddDialogExpression(): string {
 
 export function buildMarkProjectSourcesUploadInputExpression(marker: string): string {
   return `(() => {
-    const normalize = (value) => String(value || '').toLowerCase().replace(/\\s+/g, ' ').trim();
-    const dialog = Array.from(document.querySelectorAll('[role="dialog"],dialog')).find((node) => {
-      if (!(node instanceof HTMLElement)) return false;
-      const text = normalize(node.innerText || node.textContent || '');
-      return text.includes('add source') || text.includes('add sources') || text.includes('dodaj źródła') || text.includes('dodaj zrodla') || text.includes('przeciągnij źródła') || text.includes('przeciagnij zrodla');
-    });
+    const dialog = ${FIND_ADD_DIALOG};
     if (!dialog) return { ok: false, reason: 'Project Sources Add dialog missing' };
-    const roots = [dialog];
-    const input = roots
-      .flatMap((root) => Array.from(root.querySelectorAll('input[type="file"]')))
+    const input = Array.from(dialog.querySelectorAll('input[type="file"]'))
       .find((node) => node instanceof HTMLInputElement);
     if (!(input instanceof HTMLInputElement)) return { ok: false, reason: 'file input missing' };
     Array.from(document.querySelectorAll('input[${marker}]')).forEach((node) => node.removeAttribute('${marker}'));
@@ -570,14 +495,8 @@ export function buildMarkProjectSourcesUploadInputExpression(marker: string): st
 
 export function buildProjectSourcesConfirmationButtonExpression(): string {
   return `(() => {
-    const normalize = (value) => String(value || '').toLowerCase().replace(/\\s+/g, ' ').trim();
-    const visible = (node) => {
-      if (!(node instanceof HTMLElement)) return false;
-      const rect = node.getBoundingClientRect();
-      if (rect.width <= 0 || rect.height <= 0) return false;
-      const style = window.getComputedStyle(node);
-      return style.display !== 'none' && style.visibility !== 'hidden' && style.opacity !== '0';
-    };
+    ${NORMALIZE_LABEL}
+    ${VISIBLE_CONTROL}
     const labels = new Set(['upload anyway', 'upload', 'add', 'continue', 'prześlij', 'przeslij', 'dodaj', 'kontynuuj']);
     const roots = Array.from(document.querySelectorAll('[role="dialog"],dialog')).filter((node) => node instanceof HTMLElement);
     const buttons = (roots.length > 0 ? roots : [document.body]).flatMap((root) => Array.from(root.querySelectorAll('button,[role="button"]')));

@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import type { RunOracleOptions } from "../oracle.js";
+import type { ConsultInput } from "./types.js";
 import type { EngineMode } from "../cli/engine.js";
 import type { UserConfig } from "../config.js";
 import { resolveRunOptionsFromConfig } from "../cli/runOptions.js";
@@ -19,13 +20,7 @@ export function isExternalMcpOutputAllowed(env: NodeJS.ProcessEnv = process.env)
   return raw === "1" || raw === "true" || raw === "yes" || raw === "on";
 }
 
-/**
- * Resolve `target` through symlinks for the portion that exists on disk, then
- * re-append the not-yet-created remainder. A lexical `path.resolve` is not
- * enough: a symlinked parent under the Oracle home (e.g. `~/.oracle/generated`
- * -> `/tmp/evil`) would pass a string-prefix check while the actual write lands
- * outside the boundary. realpath-ing the deepest existing ancestor closes that.
- */
+// Resolve the deepest existing ancestor before checking the output boundary. Reject dangling links.
 function resolveThroughSymlinks(target: string): string {
   const resolved = path.resolve(target);
   let current = resolved;
@@ -58,13 +53,7 @@ function resolveThroughSymlinks(target: string): string {
   }
 }
 
-/**
- * Constrain an MCP-supplied output path to ORACLE_HOME_DIR/generated and return
- * its canonical absolute form. This keeps agent writes away from Oracle config,
- * session metadata, and browser profile state. Existing symlinks are resolved
- * before the boundary check. Set ORACLE_MCP_ALLOW_EXTERNAL_OUTPUT to opt into
- * arbitrary output paths as an explicit operator decision.
- */
+// Restrict generated files to the dedicated directory, away from configs, sessions and profiles.
 export function resolveMcpOutputPath(
   requestedPath: string,
   field: "generateImage" | "outputPath",
@@ -101,24 +90,24 @@ export function mapConsultToRunOptions({
   outputPath,
   userConfig,
   env = process.env,
-}: {
-  prompt: string;
-  files: string[];
-  model?: string;
-  models?: string[];
-  engine?: EngineMode;
-  search?: boolean;
-  browserAttachments?: "auto" | "never" | "always";
-  browserBundleFiles?: boolean;
-  browserBundleFormat?: "auto" | "text" | "zip";
-  browserFollowUps?: string[];
-  generateImage?: string;
-  outputPath?: string;
+}: Pick<
+  ConsultInput,
+  | "prompt"
+  | "files"
+  | "model"
+  | "models"
+  | "engine"
+  | "search"
+  | "browserAttachments"
+  | "browserBundleFiles"
+  | "browserBundleFormat"
+  | "browserFollowUps"
+  | "generateImage"
+  | "outputPath"
+> & {
   userConfig?: UserConfig;
   env?: NodeJS.ProcessEnv;
 }): { runOptions: RunOracleOptions; resolvedEngine: EngineMode } {
-  // Normalize CLI-style inputs through the shared resolver so config/env defaults apply,
-  // then overlay MCP-only overrides such as explicit search toggles.
   const mergedModels =
     Array.isArray(models) && models.length > 0
       ? [model, ...models].filter((entry): entry is string => Boolean(entry?.trim()))

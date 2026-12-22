@@ -11,7 +11,7 @@ const ARTIFACTS_DIRNAME = "artifacts";
 const ZIP_EOCD_SIGNATURE = 0x06054b50;
 const ZIP_LOCAL_FILE_HEADER_SIGNATURE = 0x04034b50;
 const ZIP_EMPTY_ARCHIVE_LENGTH = 22;
-const ZIP_MAX_EOCD_COMMENT_BYTES = 65_535;
+const ZIP_MAX_TAIL_BYTES = ZIP_EMPTY_ARCHIVE_LENGTH + 65_535;
 type ArtifactValidation = NonNullable<SessionArtifact["validation"]>;
 
 function sanitizePathSegment(value: string, fallback: string): string {
@@ -103,12 +103,7 @@ export function computeBufferSha256(contents: Buffer): string {
 
 export async function computeFileSha256(targetPath: string): Promise<string> {
   const hash = createHash("sha256");
-  await new Promise<void>((resolve, reject) => {
-    const stream = createReadStream(targetPath);
-    stream.on("data", (chunk: Buffer) => hash.update(chunk));
-    stream.on("error", reject);
-    stream.on("end", () => resolve());
-  });
+  for await (const chunk of createReadStream(targetPath)) hash.update(chunk);
   return hash.digest("hex");
 }
 
@@ -123,47 +118,42 @@ export function isZipArtifact(filename?: string, mimeType?: string): boolean {
   );
 }
 
-export function validateZipBuffer(contents: Buffer): ArtifactValidation {
-  if (contents.length < ZIP_EMPTY_ARCHIVE_LENGTH) {
+function validateZipHeader(header: Buffer | null, size: number): ArtifactValidation | null {
+  if (!header || size < ZIP_EMPTY_ARCHIVE_LENGTH) {
     return { type: "zip", ok: false, error: "zip-too-small" };
   }
-
-  const firstSignature = contents.readUInt32LE(0);
-  if (firstSignature !== ZIP_LOCAL_FILE_HEADER_SIGNATURE && firstSignature !== ZIP_EOCD_SIGNATURE) {
+  const signature = header.readUInt32LE(0);
+  if (signature !== ZIP_LOCAL_FILE_HEADER_SIGNATURE && signature !== ZIP_EOCD_SIGNATURE) {
     return { type: "zip", ok: false, error: "zip-magic-mismatch" };
   }
+  return null;
+}
 
-  const searchStart = Math.max(
-    0,
-    contents.length - ZIP_EMPTY_ARCHIVE_LENGTH - ZIP_MAX_EOCD_COMMENT_BYTES,
-  );
-  let eocdOffset = -1;
-  for (
-    let offset = contents.length - ZIP_EMPTY_ARCHIVE_LENGTH;
-    offset >= searchStart;
-    offset -= 1
-  ) {
-    if (contents.readUInt32LE(offset) === ZIP_EOCD_SIGNATURE) {
-      eocdOffset = offset;
-      break;
+function validateZipTail(tail: Buffer | null, size: number): ArtifactValidation {
+  if (tail) {
+    for (let offset = tail.length - ZIP_EMPTY_ARCHIVE_LENGTH; offset >= 0; offset -= 1) {
+      if (tail.readUInt32LE(offset) !== ZIP_EOCD_SIGNATURE) continue;
+      const commentLength = tail.readUInt16LE(offset + 20);
+      if (offset + ZIP_EMPTY_ARCHIVE_LENGTH + commentLength !== tail.length) {
+        return { type: "zip", ok: false, error: "zip-eocd-size-mismatch" };
+      }
+      // Central directory positions are relative to the file, not the tail window.
+      const directorySize = tail.readUInt32LE(offset + 12);
+      const directoryStart = tail.readUInt32LE(offset + 16);
+      if (directoryStart + directorySize > size - tail.length + offset) {
+        return { type: "zip", ok: false, error: "zip-central-directory-out-of-range" };
+      }
+      return { type: "zip", ok: true };
     }
   }
-  if (eocdOffset < 0) {
-    return { type: "zip", ok: false, error: "zip-central-directory-missing" };
-  }
+  return { type: "zip", ok: false, error: "zip-central-directory-missing" };
+}
 
-  const commentLength = contents.readUInt16LE(eocdOffset + 20);
-  if (eocdOffset + ZIP_EMPTY_ARCHIVE_LENGTH + commentLength !== contents.length) {
-    return { type: "zip", ok: false, error: "zip-eocd-size-mismatch" };
-  }
-
-  const centralDirectorySize = contents.readUInt32LE(eocdOffset + 12);
-  const centralDirectoryOffset = contents.readUInt32LE(eocdOffset + 16);
-  if (centralDirectoryOffset + centralDirectorySize > eocdOffset) {
-    return { type: "zip", ok: false, error: "zip-central-directory-out-of-range" };
-  }
-
-  return { type: "zip", ok: true };
+export function validateZipBuffer(contents: Buffer): ArtifactValidation {
+  return (
+    validateZipHeader(contents, contents.length) ??
+    validateZipTail(contents.subarray(-ZIP_MAX_TAIL_BYTES), contents.length)
+  );
 }
 
 async function readFileWindow(
@@ -186,59 +176,19 @@ async function readFileWindow(
 export async function validateZipFile(targetPath: string): Promise<ArtifactValidation> {
   const handle = await fs.open(targetPath, "r");
   try {
-    const fileStat = await handle.stat();
-    if (fileStat.size < ZIP_EMPTY_ARCHIVE_LENGTH) {
-      return { type: "zip", ok: false, error: "zip-too-small" };
-    }
-
-    const first = await readFileWindow(handle, 4, 0);
-    if (!first) {
-      return { type: "zip", ok: false, error: "zip-too-small" };
-    }
-    const firstSignature = first.readUInt32LE(0);
-    if (
-      firstSignature !== ZIP_LOCAL_FILE_HEADER_SIGNATURE &&
-      firstSignature !== ZIP_EOCD_SIGNATURE
-    ) {
-      return { type: "zip", ok: false, error: "zip-magic-mismatch" };
-    }
-
-    const tailLength = Math.min(
-      fileStat.size,
-      ZIP_EMPTY_ARCHIVE_LENGTH + ZIP_MAX_EOCD_COMMENT_BYTES,
-    );
-    const tailStart = fileStat.size - tailLength;
-    const tail = await readFileWindow(handle, tailLength, tailStart);
-    if (!tail) {
-      return { type: "zip", ok: false, error: "zip-central-directory-missing" };
-    }
-
-    let relativeEocdOffset = -1;
-    for (let offset = tail.length - ZIP_EMPTY_ARCHIVE_LENGTH; offset >= 0; offset -= 1) {
-      if (tail.readUInt32LE(offset) === ZIP_EOCD_SIGNATURE) {
-        relativeEocdOffset = offset;
-        break;
-      }
-    }
-    if (relativeEocdOffset < 0) {
-      return { type: "zip", ok: false, error: "zip-central-directory-missing" };
-    }
-
-    const eocdOffset = tailStart + relativeEocdOffset;
-    const commentLength = tail.readUInt16LE(relativeEocdOffset + 20);
-    if (eocdOffset + ZIP_EMPTY_ARCHIVE_LENGTH + commentLength !== fileStat.size) {
-      return { type: "zip", ok: false, error: "zip-eocd-size-mismatch" };
-    }
-
-    const centralDirectorySize = tail.readUInt32LE(relativeEocdOffset + 12);
-    const centralDirectoryOffset = tail.readUInt32LE(relativeEocdOffset + 16);
-    if (centralDirectoryOffset + centralDirectorySize > eocdOffset) {
-      return { type: "zip", ok: false, error: "zip-central-directory-out-of-range" };
-    }
-    return { type: "zip", ok: true };
+    const { size } = await handle.stat();
+    const header = size < ZIP_EMPTY_ARCHIVE_LENGTH ? null : await readFileWindow(handle, 4, 0);
+    const invalid = validateZipHeader(header, size);
+    if (invalid) return invalid;
+    const length = Math.min(size, ZIP_MAX_TAIL_BYTES);
+    return validateZipTail(await readFileWindow(handle, length, size - length), size);
   } finally {
     await handle.close();
   }
+}
+
+function validateSize(size: number): ArtifactValidation {
+  return { type: "generic", ok: size > 0, error: size > 0 ? undefined : "empty-file" };
 }
 
 export function validateArtifactBuffer(params: {
@@ -249,11 +199,7 @@ export function validateArtifactBuffer(params: {
   if (isZipArtifact(params.filename, params.mimeType)) {
     return validateZipBuffer(params.contents);
   }
-  return {
-    type: "generic",
-    ok: params.contents.length > 0,
-    error: params.contents.length > 0 ? undefined : "empty-file",
-  };
+  return validateSize(params.contents.length);
 }
 
 export async function validateArtifactFile(params: {
@@ -264,71 +210,42 @@ export async function validateArtifactFile(params: {
   if (isZipArtifact(params.filename ?? path.basename(params.path), params.mimeType)) {
     return validateZipFile(params.path);
   }
-  const size = await readSizeBytes(params.path);
-  return {
-    type: "generic",
-    ok: Boolean(size && size > 0),
-    error: size && size > 0 ? undefined : "empty-file",
-  };
+  return validateSize((await readSizeBytes(params.path)) ?? 0);
 }
 
-export async function writeTextBrowserArtifact(params: {
+interface BrowserArtifactInput {
   sessionId?: string;
   kind: SessionArtifact["kind"];
   filename: string;
-  contents: string;
   label?: string;
   mimeType?: string;
   sourceUrl?: string;
   logger?: BrowserLogger;
-}): Promise<SessionArtifact | null> {
-  const text = params.contents.trim();
-  if (!params.sessionId || text.length === 0) {
-    return null;
-  }
-  const dir = resolveSessionArtifactsDir(params.sessionId);
-  await fs.mkdir(dir, { recursive: true });
-  const filename = sanitizeArtifactFilename(params.filename, "artifact.md");
-  const targetPath = await resolveUniqueArtifactPath(path.join(dir, filename));
-  await fs.writeFile(targetPath, `${text}\n`, "utf8");
-  params.logger?.(`[browser] Saved ${params.kind} artifact to ${targetPath}`);
-  return {
-    kind: params.kind,
-    path: targetPath,
-    label: params.label,
-    mimeType: params.mimeType ?? "text/markdown",
-    sizeBytes: await readSizeBytes(targetPath),
-    sourceUrl: params.sourceUrl,
-    sha256: computeBufferSha256(Buffer.from(`${text}\n`, "utf8")),
-    validation: { type: "generic", ok: true },
-    transfer: { status: "not-needed" },
-    origin: { mode: "local" },
-  };
 }
 
-export async function writeBinaryBrowserArtifact(params: {
-  sessionId?: string;
-  kind: SessionArtifact["kind"];
-  filename: string;
-  contents: Buffer;
-  label?: string;
-  mimeType?: string;
-  sourceUrl?: string;
-  logger?: BrowserLogger;
-}): Promise<SessionArtifact | null> {
-  if (!params.sessionId || params.contents.length === 0) {
-    return null;
-  }
+export function writeTextBrowserArtifact(params: BrowserArtifactInput & { contents: string }) {
+  return writeBrowserArtifact(params);
+}
+
+export function writeBinaryBrowserArtifact(params: BrowserArtifactInput & { contents: Buffer }) {
+  return writeBrowserArtifact(params);
+}
+
+async function writeBrowserArtifact(
+  params: BrowserArtifactInput & { contents: string | Buffer },
+): Promise<SessionArtifact | null> {
+  const value = typeof params.contents === "string" ? params.contents.trim() : params.contents;
+  const text = typeof value === "string";
+  if (!params.sessionId || !value.length) return null;
+  const contents = text ? Buffer.from(`${value}\n`) : value;
   const dir = resolveSessionArtifactsDir(params.sessionId);
   await fs.mkdir(dir, { recursive: true });
-  const filename = sanitizeArtifactFilename(params.filename, "artifact.bin");
+  const filename = sanitizeArtifactFilename(params.filename, text ? "artifact.md" : "artifact.bin");
   const targetPath = await resolveUniqueArtifactPath(path.join(dir, filename));
-  await fs.writeFile(targetPath, params.contents);
-  const validation = validateArtifactBuffer({
-    filename,
-    mimeType: params.mimeType,
-    contents: params.contents,
-  });
+  await fs.writeFile(targetPath, contents);
+  const validation: ArtifactValidation = text
+    ? { type: "generic", ok: true }
+    : validateArtifactBuffer({ filename, mimeType: params.mimeType, contents });
   params.logger?.(`[browser] Saved ${params.kind} artifact to ${targetPath}`);
   if (validation.type === "zip" && !validation.ok) {
     params.logger?.(
@@ -339,10 +256,10 @@ export async function writeBinaryBrowserArtifact(params: {
     kind: params.kind,
     path: targetPath,
     label: params.label,
-    mimeType: params.mimeType,
-    sizeBytes: params.contents.length,
+    mimeType: params.mimeType ?? (text ? "text/markdown" : undefined),
+    sizeBytes: text ? await readSizeBytes(targetPath) : contents.length,
     sourceUrl: params.sourceUrl,
-    sha256: computeBufferSha256(params.contents),
+    sha256: computeBufferSha256(contents),
     validation,
     transfer: { status: "not-needed" },
     origin: { mode: "local" },
@@ -434,10 +351,7 @@ export function appendArtifacts(
   additions: Array<SessionArtifact | null | undefined>,
 ): SessionArtifact[] | undefined {
   const merged = new Map<string, SessionArtifact>();
-  for (const artifact of existing ?? []) {
-    merged.set(`${artifact.kind}:${artifact.path}`, artifact);
-  }
-  for (const artifact of additions) {
+  for (const artifact of [...(existing ?? []), ...additions]) {
     if (artifact) {
       merged.set(`${artifact.kind}:${artifact.path}`, artifact);
     }

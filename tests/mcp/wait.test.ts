@@ -1,6 +1,7 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { registeredTool } from "./registeredTool.js";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import type { SessionMetadata } from "../../src/sessionStore.js";
 import { sessionStore } from "../../src/sessionStore.js";
@@ -145,18 +146,11 @@ describe("waitForSessionTerminal", () => {
 });
 
 test("the registered waiter observes the SDK v2 request cancellation signal", async () => {
-  let handler: ((input: unknown, context: unknown) => Promise<unknown>) | undefined;
-  registerWaitTool({
-    registerTool: (_name: string, _schema: unknown, callback: typeof handler) => {
-      handler = callback;
-    },
-  } as never);
+  const { call } = registeredTool(registerWaitTool);
   const controller = new AbortController();
   const reason = new Error("request was cancelled");
   controller.abort(reason);
-  await expect(handler!({ id: "unused" }, { mcpReq: { signal: controller.signal } })).rejects.toBe(
-    reason,
-  );
+  await expect(call({ id: "unused" }, controller.signal)).rejects.toBe(reason);
 });
 
 describe("wait MCP result", () => {
@@ -200,7 +194,7 @@ describe("wait MCP result", () => {
         "/tmp",
       );
       const writer = sessionStore.createLogWriter(created.id);
-      writer.logLine("final answer");
+      writer.logLine("x".repeat(4_500) + "final answer");
       await new Promise<void>((resolve) => writer.stream.end(resolve));
       await sessionStore.updateSession(created.id, {
         status: "completed",
@@ -208,17 +202,9 @@ describe("wait MCP result", () => {
         artifacts: [{ kind: "transcript", path: "artifacts/transcript.md" }],
       });
 
-      const result = (await runWaitTool({ id: created.id, timeoutMs: 0 })) as {
-        structuredContent: {
-          sessionId: string;
-          status: string;
-          waitStatus: string;
-          timedOut: boolean;
-          output: string;
-          artifacts?: Array<{ kind: string; path: string }>;
-        };
-      };
+      const result = await runWaitTool({ id: created.id, timeoutMs: 0 });
 
+      expect(result.structuredContent.output).toHaveLength(4_000);
       expect(result.structuredContent).toMatchObject({
         sessionId: created.id,
         status: "completed",
