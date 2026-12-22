@@ -198,6 +198,30 @@ describe("createDefaultClientFactory", () => {
     },
   );
 
+  test.each(["iterate", "finalResponse"])(
+    "rejects a gateway that returns JSON instead of a stream without resubmitting (%s)",
+    async (consumer) => {
+      const fetch = vi
+        .spyOn(globalThis, "fetch")
+        .mockImplementation(async () =>
+          Response.json({ choices: [{ message: { content: "ignored stream flag" } }] }),
+        );
+      const { createDefaultClientFactory } = await import("../../src/oracle/client.js");
+      const client = createDefaultClientFactory()("fixture", {
+        baseUrl: "https://gateway.example/v1",
+      });
+      const stream = await client.responses.stream({
+        model: "gateway-model",
+        instructions: "sys",
+        input: [],
+      });
+      await expect(
+        consumer === "iterate" ? stream[Symbol.asyncIterator]().next() : stream.finalResponse(),
+      ).rejects.toThrow(/no chat completion chunks/i);
+      expect(fetch).toHaveBeenCalledOnce();
+    },
+  );
+
   test("creates OpenAI clients for default and Azure paths", async () => {
     process.env.ORACLE_CLIENT_FACTORY = "";
     const { createDefaultClientFactory } = await import("../../src/oracle/client.js");

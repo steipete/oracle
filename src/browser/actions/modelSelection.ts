@@ -703,6 +703,13 @@ function buildModelSelectionExpression(
     const hasConflictingRadio = (row, menu) =>
       Array.from(menu?.querySelectorAll?.('[role="menuitemradio"][aria-checked="true"]') ?? [])
         .some(other => other !== row && other.getAttribute?.('aria-checked') === 'true');
+    const conflictsWithGpt6Target = label => {
+      if (!/^(?:chatgpt |gpt )?[0-9]/.test(normalizeText(label))) return false;
+      if (targetIsGpt6) return !gpt6ButtonSelected(label);
+      // A version-only badge is compatible with a verified named model radio.
+      const version = namedGpt6Identity(PRIMARY_LABEL).split(' ').slice(0, -1).join(' ');
+      return targetIsNamedGpt6 && !namedGpt6Matches(label) && namedGpt6Identity(label) !== version;
+    };
     const gpt6RadioMatches = (row, menu, inspectedOlder = false) => {
       if (!isGpt6ModelLabel(row.textContent)) return false;
       if (row.getAttribute?.('aria-checked') === 'true') {
@@ -710,8 +717,7 @@ function buildModelSelectionExpression(
         readSimpleBadge(menu);
         if (simpleBadge && !gpt6ButtonSelected(simpleBadge)) return false;
         const labels = clickedTargetOption ? [getButtonLabel()] : [initialButtonLabel, getButtonLabel()];
-        if (labels.some(label => /^(?:chatgpt |gpt )?[0-9]/.test(normalizeText(label)) &&
-            !gpt6ButtonSelected(label))) return false;
+        if (labels.some(conflictsWithGpt6Target)) return false;
       }
       if (row.textContent.trim() === 'GPT-6') return true;
       // Latest can name another version even when a GPT-6 row is still available.
@@ -785,6 +791,9 @@ function buildModelSelectionExpression(
       if (!(targetIsGpt6 || targetIsNamedGpt6) || !menu) return null;
       const visible = (root, selector) => Array.from(root.querySelectorAll(selector)).filter(isVisibleElement);
       const radios = (root) => visible(root, '[role="menuitemradio"]');
+      // A radio beside Power can describe the current model without listing the alternatives.
+      const simpleToggle = menu.querySelector?.('[data-model-picker-view="simple"] [data-model-picker-view-toggle]');
+      if (MODEL_STRATEGY !== 'current' && simpleToggle && isVisibleElement(simpleToggle)) return { toggle: simpleToggle };
       const marked = menu.querySelector?.('[data-model-picker-view]');
       const openers = visible(menu, SUBMENU_OPENER_SELECTOR).filter(isOlderModels);
       if (!marked && !openers.length && !menu.querySelector('[role="menuitemradio"]')) return null;
@@ -828,9 +837,7 @@ function buildModelSelectionExpression(
       const checked = rows.filter(item => item.getAttribute('aria-checked') === 'true');
       readSimpleBadge(menu);
       const versions = [simpleBadge, getButtonLabel(), clickedTargetOption ? '' : initialButtonLabel];
-      const namedConflict = targetIsNamedGpt6 && versions.some(value =>
-        /^(?:chatgpt |gpt )?[0-9]/.test(normalizeText(value)) && !namedGpt6Matches(value) &&
-          namedGpt6Identity(value) !== namedGpt6Identity(PRIMARY_LABEL).split(' ').slice(0, -1).join(' '));
+      const namedConflict = targetIsNamedGpt6 && versions.some(conflictsWithGpt6Target);
       return { row, observed: observation(rows), verified: checked.length === 1 && checked[0] === row &&
         !namedConflict && (!targetIsGpt6 || gpt6RadioMatches(row, menu, Boolean(older))) };
     };
@@ -1615,6 +1622,18 @@ function buildModelSelectionExpression(
       // Open once and wait a tick before first scan.
       if (button.getAttribute?.('aria-expanded') !== 'true') pointerClick();
       const openDelay = () => new Promise((r) => setTimeout(r, INITIAL_WAIT_MS));
+      const finishSelection = async (status, label) => {
+        closeMenu();
+        // The open trigger can hide a version mismatch behind "Select effort".
+        if (targetIsGpt6 || targetIsNamedGpt6) {
+          await openDelay();
+          if (conflictsWithGpt6Target(getButtonLabel())) {
+            resolve({ status: 'option-not-found' });
+            return;
+          }
+        }
+        resolve({ status, label });
+      };
       let initialized = false;
       const attempt = async () => {
         if (performance.now() - start > MAX_WAIT_MS) {
@@ -1633,10 +1652,7 @@ function buildModelSelectionExpression(
         if (choice || inModelView) {
           if (!choice?.toggle) inModelView = true;
           if (choice?.verified) {
-            const label = getOptionLabel(choice.row);
-            closeMenu();
-            resolve({ status: clickedTargetOption ? 'switched' : 'already-selected', label });
-            return;
+            return finishSelection(clickedTargetOption ? 'switched' : 'already-selected', getOptionLabel(choice.row));
           }
           if (choice?.opener && choice.opener.getAttribute('aria-expanded') !== 'true') {
             openSubmenuOption(choice.opener);
@@ -1658,13 +1674,7 @@ function buildModelSelectionExpression(
             activeSelectionMatchesTarget() ||
             canTrustSelectedOption(match.node, match.normalizedText, match.testid)
           ) {
-            const resolvedLabel = getResolvedLabel(match.label);
-            closeMenu();
-            resolve({
-              status: clickedTargetOption ? 'switched' : 'already-selected',
-              label: resolvedLabel,
-            });
-            return;
+            return finishSelection(clickedTargetOption ? 'switched' : 'already-selected', getResolvedLabel(match.label));
           }
           const previousButtonLabel = normalizeText(getButtonLabel());
           const previousComposerSignal = readComposerModelSignal();
@@ -1682,10 +1692,7 @@ function buildModelSelectionExpression(
           // Wait for the selected model signal to settle before reopening the picker.
           waitForTargetSelection(previousButtonLabel, previousComposerSignal).then((selectionSettled) => {
             if (selectionSettled === 'target') {
-              const resolvedLabel = getResolvedLabel(match.label);
-              closeMenu();
-              resolve({ status: 'switched', label: resolvedLabel });
-              return;
+              return finishSelection('switched', getResolvedLabel(match.label));
             }
             attempt();
           });
@@ -1693,10 +1700,7 @@ function buildModelSelectionExpression(
         }
         const advancedState = descendIntoAdvancedModelPicker();
         if (advancedState === 'already-selected') {
-          const resolvedLabel = getResolvedLabel();
-          closeMenu();
-          resolve({ status: 'already-selected', label: resolvedLabel });
-          return;
+          return finishSelection('already-selected', getResolvedLabel());
         }
         if (advancedState === 'expanded' || advancedState === 'opened') {
           setTimeout(attempt, REOPEN_INTERVAL_MS / 2);

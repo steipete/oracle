@@ -64,7 +64,14 @@ oracle --dry-run summary --files-report \
   --file "src/**/*.ts"
 ```
 
-`--dry-run summary` lists token counts per file plus the assembled prompt size. Use it to spot a runaway directory before sending. `--dry-run full` prints the entire bundle; `--dry-run json` is structured for tools.
+In API mode, `--dry-run summary` lists per-file token counts and estimates the request size, including overhead and the search allowance. Browser previews describe the composer and planned uploads. Use `--dry-run full` to read the assembled prompt.
+
+For scripts, `--dry-run json` writes one JSON object to stdout. Diagnostics go to stderr. The output can contain the prompt and file contents, so treat it like the original files.
+
+```bash
+oracle --engine api --dry-run json -p "Review this package" --file package.json |
+  jq '{model, tokenEstimate, files}'
+```
 
 ## 4. Multi-model cross-check
 

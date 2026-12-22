@@ -52,6 +52,8 @@ async function select({
   flat = false,
   startingPill = "",
   afterClickPill = "",
+  collapsedPill = "",
+  simpleRadio = false,
   openWithConflict = false,
   openSubmenu = false,
   observe = false,
@@ -70,6 +72,8 @@ async function select({
   flat?: boolean;
   startingPill?: string;
   afterClickPill?: string;
+  collapsedPill?: string;
+  simpleRadio?: boolean;
   openWithConflict?: boolean;
   openSubmenu?: boolean;
   observe?: boolean;
@@ -133,6 +137,7 @@ async function select({
       badge,
     );
     const simple = new Control("div", { "data-model-picker-view": "simple" }, [toggle]);
+    if (simpleRadio) simple.append(radio(checked));
     root.append(simple);
     toggle.onClick = () => {
       clicks.push("model");
@@ -179,6 +184,7 @@ async function select({
     } else {
       root.remove();
       submenu.remove();
+      if (collapsedPill) button.append(new FakeElement("span", {}, [], collapsedPill));
     }
   };
   if (observe) button.onClick();
@@ -278,6 +284,31 @@ describe("ChatGPT model views", () => {
   });
   it("selects the exact Older models radio and verifies it while the pill reads Select effort", async () => {
     expect(await select()).toEqual({
+      clicks: ["model", "older", "GPT-6"],
+      result: { status: "switched", label: "GPT-6" },
+    });
+  });
+  it("does not report a simple badge contradicted by its checked radio on resume", async () => {
+    expect(
+      await select({ simpleRadio: true, checked: "Latest", badge: "6 Pro", observe: true }),
+    ).toEqual({ clicks: [], result: { status: "already-selected", label: null } });
+  });
+  it.each([
+    ["6.2 Sol Instant", "option-not-found"],
+    ["6.2 High", "already-selected"],
+  ])("checks the family on the collapsed %s pill", async (collapsedPill, status) => {
+    expect(
+      await select({
+        target: "GPT-6.2 Astra",
+        top: ["GPT-6.2 Astra"],
+        checked: "GPT-6.2 Astra",
+        badge: "6.2 High",
+        collapsedPill,
+      }),
+    ).toMatchObject({ result: { status } });
+  });
+  it("opens the model list even when the simple view shows the current radio", async () => {
+    expect(await select({ simpleRadio: true })).toEqual({
       clicks: ["model", "older", "GPT-6"],
       result: { status: "switched", label: "GPT-6" },
     });
@@ -423,6 +454,20 @@ describe("ChatGPT model views", () => {
       clicks: [],
       result: { status: "option-not-found" },
     });
+  });
+  it.each([
+    ["6.2 Pro", "option-not-found"],
+    ["6 Pro", "switched"],
+  ])("checks the collapsed pill %s after choosing legacy Latest", async (collapsedPill, status) => {
+    expect(
+      await select({
+        top: ["Latest", "GPT-6.2"],
+        checked: "GPT-6.2",
+        older: null,
+        latestIdentity: "",
+        collapsedPill,
+      }),
+    ).toMatchObject({ clicks: ["Latest"], result: { status } });
   });
   it("supports an explicitly identified alias inside Older models", async () => {
     expect(await select({ older: ["Latest"], checked: "Latest", latestIdentity: "gpt-6" })).toEqual(

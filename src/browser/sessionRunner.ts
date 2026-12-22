@@ -45,6 +45,7 @@ export interface BrowserExecutionResult extends Pick<
   | "noFocus"
 > {
   usage: UsageSummary;
+  fileCount?: number;
   elapsedMs: number;
   runtime: BrowserRuntimeMetadata;
 }
@@ -378,13 +379,15 @@ async function executeAssembledBrowserSession({
     reasoningTokens: 0,
     totalTokens: promptArtifacts.estimatedInputTokens + browserResult.answerTokens,
   };
+  const { attachments, bundled, inlineFileCount } = promptArtifacts;
+  // A generated bundle replaces one attachment, alongside any native uploads.
+  const fileCount =
+    inlineFileCount + attachments.length + (bundled ? bundled.originalCount - 1 : 0);
   const { line1, line2 } = formatFinishLine({
     elapsedMs: browserResult.tookMs,
     model: `${resolveBrowserModelDisplayName({ model: runOptions.model, evidence: modelSelection })}[browser]`,
     tokensPart: formatTokenSummary(usage),
-    detailParts: [
-      runOptions.file && runOptions.file.length > 0 ? `files=${runOptions.file.length}` : null,
-    ],
+    detailParts: [fileCount > 0 ? `files=${fileCount}` : null],
   });
   log(chalk.blue(line1));
   if (line2) {
@@ -392,6 +395,7 @@ async function executeAssembledBrowserSession({
   }
   return {
     usage,
+    fileCount,
     elapsedMs: browserResult.tookMs,
     runtime: {
       browserTransport: browserResult.browserTransport,

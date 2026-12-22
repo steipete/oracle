@@ -35,7 +35,7 @@ docker run --rm \
     tar -C /src --exclude=node_modules --exclude=dist --exclude=.git -cf - . \
       | tar -C /tmp/oracle-proof -xf -
     corepack enable
-    corepack prepare pnpm@latest --activate
+    corepack install
     pnpm install --frozen-lockfile
     pnpm run build
     export CHROME_PATH="${CHROME_BIN}"

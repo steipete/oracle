@@ -179,7 +179,9 @@ function buildOpenRouterCompletionClient(instance: OpenAI): ClientLike {
 
     async function* iterator() {
       const completion = await instance.chat.completions.create(streaming);
+      let receivedChunk = false;
       for await (const chunk of completion) {
+        receivedChunk = true;
         finalId = chunk.id ?? finalId;
         const delta = chunk.choices?.[0]?.delta?.content ?? "";
         if (delta) {
@@ -190,6 +192,11 @@ function buildOpenRouterCompletionClient(instance: OpenAI): ClientLike {
           finalUsage = chunk.usage;
         }
       }
+      if (!receivedChunk) {
+        throw new Error(
+          "Gateway returned no chat completion chunks. Check that it supports streaming.",
+        );
+      }
     }
 
     const gen = iterator();
@@ -199,6 +206,10 @@ function buildOpenRouterCompletionClient(instance: OpenAI): ClientLike {
         return gen;
       },
       async finalResponse(): Promise<OracleResponse> {
+        // A caller may ask for the final answer before reading any deltas.
+        for await (const _ of gen) {
+          /* drain the remaining chunks */
+        }
         return adaptResponse(finalId, aggregated, finalUsage);
       },
     };
