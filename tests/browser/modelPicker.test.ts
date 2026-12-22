@@ -54,6 +54,7 @@ async function select({
   afterClickPill = "",
   collapsedPill = "",
   simpleRadio = false,
+  keepSimple = false,
   openWithConflict = false,
   openSubmenu = false,
   observe = false,
@@ -74,6 +75,7 @@ async function select({
   afterClickPill?: string;
   collapsedPill?: string;
   simpleRadio?: boolean;
+  keepSimple?: boolean;
   openWithConflict?: boolean;
   openSubmenu?: boolean;
   observe?: boolean;
@@ -141,8 +143,8 @@ async function select({
     root.append(simple);
     toggle.onClick = () => {
       clicks.push("model");
-      simple.remove();
-      root.append(view);
+      if (!keepSimple) simple.remove();
+      if (!view.isConnected) root.append(view);
     };
     const opener = new Control(
       "button",
@@ -306,6 +308,14 @@ describe("ChatGPT model views", () => {
         collapsedPill,
       }),
     ).toMatchObject({ result: { status } });
+  });
+  it("selects a visible model without reopening the list when the toggle stays mounted", async () => {
+    expect(
+      await select({ keepSimple: true, badge: "Select model", top: ["Default", "GPT-6"] }),
+    ).toEqual({
+      clicks: ["model", "GPT-6"],
+      result: { status: "switched", label: "GPT-6" },
+    });
   });
   it("opens the model list even when the simple view shows the current radio", async () => {
     expect(await select({ simpleRadio: true })).toEqual({

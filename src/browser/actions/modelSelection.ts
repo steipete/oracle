@@ -791,13 +791,16 @@ function buildModelSelectionExpression(
       if (!(targetIsGpt6 || targetIsNamedGpt6) || !menu) return null;
       const visible = (root, selector) => Array.from(root.querySelectorAll(selector)).filter(isVisibleElement);
       const radios = (root) => visible(root, '[role="menuitemradio"]');
-      // A radio beside Power can describe the current model without listing the alternatives.
-      const simpleToggle = menu.querySelector?.('[data-model-picker-view="simple"] [data-model-picker-view-toggle]');
-      if (MODEL_STRATEGY !== 'current' && simpleToggle && isVisibleElement(simpleToggle)) return { toggle: simpleToggle };
       const marked = menu.querySelector?.('[data-model-picker-view]');
       const openers = visible(menu, SUBMENU_OPENER_SELECTOR).filter(isOlderModels);
       if (!marked && !openers.length && !menu.querySelector('[role="menuitemradio"]')) return null;
       const top = radios(menu).filter(row => row.closest('[role="menu"]') === menu);
+      // A radio beside Power can be a summary. Once the list opens, its toggle can stay visible.
+      const simple = menu.querySelector?.('[data-model-picker-view="simple"]');
+      if (MODEL_STRATEGY !== 'current' && simple && !openers.length && top.every(row => simple.contains(row))) {
+        const toggle = simple.querySelector('[data-model-picker-view-toggle]');
+        if (toggle && isVisibleElement(toggle)) return { toggle };
+      }
       const exact = row => targetIsGpt6
         ? row.textContent?.trim() === 'GPT-6'
         : namedGpt6Matches(row.textContent);
