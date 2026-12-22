@@ -306,6 +306,7 @@ export interface PreviewResult {
 
 export interface LiveResult {
   mode: "live";
+  fileCount?: number;
   response: OracleResponse;
   usage: UsageSummary;
   elapsedMs: number;

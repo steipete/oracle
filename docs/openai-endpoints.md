@@ -9,6 +9,8 @@ Oracle uses the official OpenAI Node.js SDK, which allows it to connect to any A
 - Local inference servers (e.g., vLLM, Ollama)
 - Proxy servers (e.g., LiteLLM)
 
+Custom gateways must support streaming Chat Completions. If the gateway returns an ordinary JSON response or closes the connection without a single stream event, Oracle reports an error without resubmitting the prompt.
+
 ## Azure OpenAI
 
 Oracle uses Azure's v1 Responses endpoint when `--azure-endpoint` (or `azure.endpoint`) is set.

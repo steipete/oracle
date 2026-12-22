@@ -320,6 +320,10 @@ let introPrinted = false;
 program.hook("preAction", (_thisCommand, actionCommand) => {
   perfTrace.mark("pre-action", { command: actionCommand.name() || "root" });
   if (suppressIntro) return;
+  if (actionCommand === program) {
+    const { dryRun, preview } = program.opts<CliOptions>();
+    if ((dryRun || preview) === "json") return;
+  }
   if (introPrinted) return;
   console.log(formatIntroLine(VERSION, { env: process.env, richTty: isTty }));
   introPrinted = true;
@@ -1796,6 +1800,7 @@ async function runRootCommand(options: CliOptions): Promise<void> {
     throw new Error("--models cannot be combined with --model.");
   }
   const previewMode = resolvePreviewMode(options.dryRun || options.preview);
+  const info = previewMode === "json" ? console.error : console.log;
   const mergedFileInputs = mergePathLikeOptions(
     options.file,
     options.include,
@@ -1808,7 +1813,7 @@ async function runRootCommand(options: CliOptions): Promise<void> {
     if (duplicates.length > 0) {
       const preview = duplicates.slice(0, 8).join(", ");
       const suffix = duplicates.length > 8 ? ` (+${duplicates.length - 8} more)` : "";
-      console.log(chalk.dim(`Ignoring duplicate --file inputs: ${preview}${suffix}`));
+      info(chalk.dim(`Ignoring duplicate --file inputs: ${preview}${suffix}`));
     }
     options.file = deduped;
   }
@@ -1838,7 +1843,7 @@ async function runRootCommand(options: CliOptions): Promise<void> {
   const remoteHost = remoteConfig.host;
   const remoteToken = remoteConfig.token;
   if (remoteHost) {
-    console.log(chalk.dim(`Remote browser host detected: ${remoteHost}`));
+    info(chalk.dim(`Remote browser host detected: ${remoteHost}`));
   }
 
   if (routingCliArgs.length === 0) {
@@ -1854,8 +1859,11 @@ async function runRootCommand(options: CliOptions): Promise<void> {
     printDebugHelp(program.name());
     return;
   }
-  if (options.dryRun && renderMarkdown) {
+  if (previewMode && renderMarkdown) {
     throw new Error("--dry-run cannot be combined with --render-markdown.");
+  }
+  if (previewMode && copyMarkdown) {
+    throw new Error("--dry-run cannot be combined with --copy-markdown.");
   }
 
   if (!multiModelProvided && optionUsesDefault("model") && userConfig.model) {
@@ -1991,7 +1999,7 @@ async function runRootCommand(options: CliOptions): Promise<void> {
     engine = "api";
   }
   if (options.browser) {
-    console.log(chalk.yellow("`--browser` is deprecated; use `--engine browser` instead."));
+    info(chalk.yellow("`--browser` is deprecated; use `--engine browser` instead."));
   }
 
   if (remoteHost && engine !== "browser") {
@@ -2033,11 +2041,11 @@ async function runRootCommand(options: CliOptions): Promise<void> {
     engine = "api";
   }
   if (isClaude && engine === "browser") {
-    console.log(chalk.dim("Browser engine is not supported for Claude models; switching to API."));
+    info(chalk.dim("Browser engine is not supported for Claude models; switching to API."));
     engine = "api";
   }
   if (isCodex && engine === "browser") {
-    console.log(chalk.dim("Browser engine is not supported for gpt-5.1-codex; switching to API."));
+    info(chalk.dim("Browser engine is not supported for gpt-5.1-codex; switching to API."));
     engine = "api";
   }
   if (normalizedMultiModels.length > 0) {
@@ -2112,7 +2120,12 @@ async function runRootCommand(options: CliOptions): Promise<void> {
       throw new Error("Prompt is required when using --render-markdown or --copy-markdown.");
     }
     const bundle = await buildMarkdownBundle(
-      { prompt: options.prompt, file: options.file, system: options.system },
+      {
+        prompt: options.prompt,
+        file: options.file,
+        system: options.system,
+        maxFileSizeBytes: resolvedOptions.maxFileSizeBytes,
+      },
       { cwd: process.cwd() },
     );
     const modelConfig = isKnownModel(resolvedModel)
@@ -2259,7 +2272,10 @@ async function runRootCommand(options: CliOptions): Promise<void> {
   resolvedOptions.prompt = options.prompt;
 
   if (previewMode) {
-    const runOptions = buildRunOptions(resolvedOptions, { previewMode });
+    const runOptions = buildRunOptions(resolvedOptions, {
+      previewMode,
+      background: resolvedOptions.background ?? userConfig.background,
+    });
     if (engine === "api") validateApiProviderRoutingForCli(runOptions);
     const { runDryRunSummary } = await import("../src/cli/dryRun.js");
     await runDryRunSummary({
@@ -2267,7 +2283,8 @@ async function runRootCommand(options: CliOptions): Promise<void> {
       runOptions,
       cwd: process.cwd(),
       version: VERSION,
-      log: console.log,
+      log: info,
+      writeJson: console.log,
       browserConfig,
       previewMode,
     });

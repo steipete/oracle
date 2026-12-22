@@ -14,9 +14,9 @@ import type {
   RunOracleResult,
   ModelName,
 } from "./types.js";
-import { DEFAULT_MODEL, DEFAULT_SYSTEM_PROMPT, TOKENIZER_OPTIONS } from "./config.js";
+import { DEFAULT_MODEL, TOKENIZER_OPTIONS } from "./config.js";
 import { readFiles } from "./files.js";
-import { buildPrompt, buildRequestBody } from "./request.js";
+import { buildPrompt, buildRunRequest } from "./request.js";
 import { estimateRequestTokens } from "./tokenEstimate.js";
 import { formatElapsed } from "./format.js";
 import { formatFinishLine } from "./finishLine.js";
@@ -348,7 +348,6 @@ export async function runOracle(
   validateReasoningOptions(options, route, modelConfig);
   const isLongRunningModel = isProTierModel;
   const supportsBackground = modelConfig.supportsBackground !== false;
-  const useBackground = supportsBackground ? (options.background ?? isLongRunningModel) : false;
 
   const inputTokenBudget = options.maxInput ?? modelConfig.inputLimit;
   const files = await readFiles(options.file ?? [], {
@@ -388,7 +387,6 @@ export async function runOracle(
   const totalFileTokens = fileTokenInfo.totalTokens;
   logVerbose(`Attached files use ${totalFileTokens.toLocaleString()} tokens`);
 
-  const systemPrompt = options.system?.trim() || DEFAULT_SYSTEM_PROMPT;
   const promptWithFiles = buildPrompt(options.prompt, files, cwd);
   const fileCount = files.length;
   const richTty = allowStdout && process.stdout.isTTY && chalk.level > 0;
@@ -418,19 +416,8 @@ export async function runOracle(
   if (!isPreview && options.previousResponseId) {
     log(dim(`Continuing from response ${options.previousResponseId}`));
   }
-  const requestBody = buildRequestBody({
-    modelConfig,
-    reasoningEffort: options.reasoningEffort,
-    reasoningMode: options.reasoningMode,
-    systemPrompt,
-    userPrompt: promptWithFiles,
-    searchEnabled,
-    maxOutputTokens: options.maxOutput,
-    background: useBackground,
-    // Storing makes follow-ups possible (Responses API chaining relies on stored response state).
-    storeResponse: useBackground || Boolean(options.previousResponseId),
-    previousResponseId: options.previousResponseId,
-  });
+  const requestBody = buildRunRequest(options, modelConfig, promptWithFiles);
+  const useBackground = requestBody.background === true;
   requestBody.model = effectiveModelId;
   const estimatedInputTokens = estimateRequestTokens(requestBody, modelConfig);
   const estimate = formatTokenCount(estimatedInputTokens);
@@ -882,6 +869,7 @@ export async function runOracle(
 
   return {
     mode: "live",
+    fileCount,
     response,
     usage: {
       ...totals,

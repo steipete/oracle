@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- CLI: emit parseable JSON for API and browser previews, show the assembled API prompt in full previews, and apply file limits and request overhead consistently. Reject conflicting preview and clipboard flags.
+- Sessions: count the files selected by globs and exclusions, and show where the request was actually saved with `session --path`.
+- API: report a gateway that sends no streaming chat chunks instead of saving an empty answer as a success.
+- Docs: wrap long option and environment variable names so reference tables fit narrow screens.
+- Dependencies: update OpenAI, Google GenAI, DevTools and pnpm while preserving Gemini preview endpoints and Node 24 proxy support.
 - Browser: verify thinking time when ChatGPT nests the Power row inside the slider, including when Pro is already selected. Thanks @postoso (#652).
 
 ## 0.27.1 - 2026-12-21

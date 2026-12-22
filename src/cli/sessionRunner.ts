@@ -237,6 +237,7 @@ export async function performSessionRun({
         status: "completed",
         completedAt: new Date().toISOString(),
         usage: result.usage,
+        fileCount: result.fileCount,
         elapsedMs: result.elapsedMs,
         errorMessage: undefined,
         browser: {
@@ -422,6 +423,7 @@ export async function performSessionRun({
         status: panelStatus,
         completedAt: new Date().toISOString(),
         usage: aggregateUsage,
+        fileCount: files.length,
         elapsedMs: summary.elapsedMs,
         errorMessage: undefined,
         response: undefined,
@@ -551,6 +553,7 @@ export async function performSessionRun({
       status: "completed",
       completedAt: new Date().toISOString(),
       usage: result.usage,
+      fileCount: result.fileCount,
       elapsedMs: result.elapsedMs,
       errorMessage: undefined,
       response: extractResponseMetadata(result.response),
