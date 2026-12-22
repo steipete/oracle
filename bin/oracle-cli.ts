@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { scopeRootArguments } from "../src/cli/rootArguments.js";
-import { handleHelpOrError } from "../src/cli/arguments.js";
+import { prepareArguments } from "../src/cli/arguments.js";
 import { runMcpCli } from "../src/cli/mcpCommand.js";
 import { fileURLToPath } from "node:url";
 import { Command, Option } from "commander";
@@ -244,6 +244,12 @@ const suppressIntro =
 const program = new Command();
 let introPrinted = false;
 program.hook("preAction", async (_thisCommand, actionCommand) => {
+  const { clear, clean, model } = actionCommand.optsWithGlobals<StatusOptions>();
+  if ((clear || clean) && model) {
+    actionCommand.error(
+      "error: --clear cannot filter by --model. Omit --clear to list matching sessions.",
+    );
+  }
   await import("dotenv/config");
   const opts = program.opts<CliOptions>();
   traceValue = opts.perfTracePath ?? (opts.perfTrace || undefined);
@@ -2846,7 +2852,8 @@ async function main(): Promise<void> {
   // npx runs the default binary. Keep its alias out of Commander's subcommand
   // dispatch, which also matches literal prompts after the -- delimiter.
   if (userCliArgs[0] === "oracle-mcp") return runMcpCli(userCliArgs.slice(1));
-  if (handleHelpOrError(program, userCliArgs)) return;
+  const argv = prepareArguments(program, userCliArgs);
+  if (!argv) return;
   if (userCliArgs.slice(0, delimiter < 0 ? undefined : delimiter).includes("--debug-help")) {
     printDebugHelp(program.name());
     return;
@@ -2861,7 +2868,7 @@ async function main(): Promise<void> {
   };
   process.once("SIGINT", handleSigint);
   try {
-    await program.parseAsync(scopeRootArguments(program, userCliArgs), { from: "user" });
+    await program.parseAsync(scopeRootArguments(program, argv), { from: "user" });
   } finally {
     process.off("SIGINT", handleSigint);
   }

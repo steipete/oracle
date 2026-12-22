@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- CLI: prevent `status --clear --all` and `session --clear --all` from deleting the entire session history when an ID is blank or a missing option value swallows help or another flag. Reject blank inputs across commands and exit on help before starting Oracle or the MCP server.
+- CLI: prevent `status --clear --all` and `session --clear --all` from deleting the entire session history when an ID is blank or a missing option value swallows help or another flag. Reject blank inputs and unsupported `--model` filters on cleanup. Help exits before startup. Negative numbers and prompts such as `--prompt "- list the bugs"` still work.
 
 ## 0.27.2 - 2026-12-22
 
