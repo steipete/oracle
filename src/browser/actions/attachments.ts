@@ -1436,7 +1436,7 @@ export function buildUserTurnAttachmentExpression(options: {
     const renderedPrompt = readPrompt(message);
     if (${Boolean(options.readSubmission)}) {
       const user = lastUser.node.matches(userSelector) ? lastUser.node : lastUser.node.querySelector(userSelector);
-      return { text: renderedPrompt, url: currentHref, messageId: user?.getAttribute('data-message-id') ||
+      return { text: renderedPrompt, hasBubble: Boolean(bubble), url: currentHref, messageId: user?.getAttribute('data-message-id') ||
         user?.getAttribute('data-chatgpt-selection-message-id') || user?.getAttribute('data-chatgpt-search-message-ids')?.split(' ')[0] };
     }
     const promptText = normalize(renderedPrompt);

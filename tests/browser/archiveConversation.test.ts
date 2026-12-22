@@ -222,7 +222,16 @@ describe("archive menu ownership", () => {
 });
 
 describe("new conversation evidence", () => {
-  test.each(["click", "keydown", "no-send", "existing-chat", "manual", "late-id"] as const)(
+  test.each([
+    "click",
+    "keydown",
+    "no-send",
+    "existing-chat",
+    "manual",
+    "late-id",
+    "legacy",
+    "literal",
+  ] as const)(
     "binds only a new first user message observed during submission (%s)",
     async (scenario) => {
       const document = new FakeDocument([]);
@@ -272,10 +281,22 @@ describe("new conversation evidence", () => {
         location.href = createdConversation.path;
         document.body.append(new FakeElement("button", { "data-testid": "stop-button" }));
       }
-      const user = new FakeElement("div", { "data-message-author-role": "user" }, [
-        new FakeElement("div", { "data-testid": "file-attachment" }, [], "summary.txt"),
-        new FakeElement("div", { class: "user-message-bubble-color" }, [], "Sent prompt"),
-      ]);
+      const user = new FakeElement(
+        "div",
+        { "data-message-author-role": "user" },
+        scenario === "legacy"
+          ? []
+          : [
+              new FakeElement("div", { "data-testid": "file-attachment" }, [], "summary.txt"),
+              new FakeElement(
+                "div",
+                { class: "user-message-bubble-color" },
+                [],
+                scenario === "literal" ? "You said: Sent prompt" : "Sent prompt",
+              ),
+            ],
+        scenario === "legacy" ? "You said:\nSent prompt" : "",
+      );
       document.body.append(user);
       notify();
       if (scenario === "late-id") location.href = createdConversation.path;
@@ -285,7 +306,7 @@ describe("new conversation evidence", () => {
       const read = (run = "current-run") =>
         readCreatedConversation(runtime as never, run, "https://chatgpt.com/", "Sent prompt");
       expect(await read()).toEqual(
-        scenario === "click" || scenario === "keydown" ? createdConversation : undefined,
+        ["click", "keydown", "legacy"].includes(scenario) ? createdConversation : undefined,
       );
       expect(await read("another-run")).toBeUndefined();
       user.setAttribute("data-message-id", "different-user");

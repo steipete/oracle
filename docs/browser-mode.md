@@ -245,7 +245,7 @@ Browser mode keeps the local session as the source of truth, so Oracle can optio
 
 Oracle does not auto-archive failed, incomplete, running, project, Deep Research, or multi-turn sessions. Use `--browser-archive never` to disable archiving, or `--browser-archive always` when you explicitly want a successful browser conversation archived even outside the default one-shot policy. Archived chats are still visible and manageable from ChatGPT's own archive UI.
 
-Even with `always`, Oracle skips an existing conversation or a chat whose ownership it cannot verify. It watches for the first user message when sending from an empty composer. If the first message appears only after a saved conversation has opened, Oracle cannot distinguish that transition from navigation to an existing chat and skips archiving. It checks the conversation URL and first message again before using the header menu.
+Even with `always`, Oracle skips an existing conversation or a chat whose ownership it cannot verify. It watches for the first user message when sending from an empty composer. On older layouts without a message bubble, it also accepts a “You said” heading before the full prompt. If the first message appears only after a saved conversation has opened, Oracle cannot distinguish that transition from navigation to an existing chat and skips archiving. It checks the conversation URL and first message again before using the header menu.
 
 ### ChatGPT Project Sources
 

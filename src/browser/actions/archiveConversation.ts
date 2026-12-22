@@ -43,7 +43,7 @@ function chatPath(url?: string | null) {
 export function identifyCreatedConversation(
   startUrl: string | null,
   prompt: string,
-  submitted?: { url: string | null; text: string; messageId: string },
+  submitted?: { url: string | null; text: string; messageId: string; hasBubble?: boolean },
 ): CreatedConversation | undefined {
   const start = chatPath(startUrl);
   const path = chatPath(submitted?.url);
@@ -54,8 +54,12 @@ export function identifyCreatedConversation(
   if (!pending && !/\/c\/[a-z0-9-]+$/i.test(path)) return;
   const normalize = (value: string) => value.trim().replace(/\s+/g, " ");
   const text = normalize(submitted.text);
-  if (!text || (text !== normalize(prompt) && text !== normalize(renderedUserPrompt(prompt))))
-    return;
+  const matches = (value: string) =>
+    value.length > 0 &&
+    (value === normalize(prompt) || value === normalize(renderedUserPrompt(prompt)));
+  // Older layouts can put the speaker label directly in the turn, outside a message bubble.
+  const withoutSpeaker = submitted.hasBubble === false ? text.replace(/^you said: /i, "") : "";
+  if (!matches(text) && !matches(withoutSpeaker)) return;
   return { path: pending ? undefined : path, messageId: submitted.messageId };
 }
 
