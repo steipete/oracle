@@ -1,3 +1,4 @@
+import { pickerEffortLabels } from "./pickerEffortLabels.js";
 import type { ChromeClient, BrowserLogger } from "../types.js";
 import type { ThinkingTimeLevel } from "../../oracle/types.js";
 import { assertSupportedThinkingLevel } from "../../oracle/thinkingTime.js";
@@ -34,6 +35,7 @@ type ThinkingTimeOutcome = (
   | {
       status: "selection-unverified";
       stuckOnPro?: boolean;
+      modelUnverified?: boolean;
       diagnostic?: ThinkingTimePickerDiagnostic;
     }
   | {
@@ -127,9 +129,10 @@ export async function ensureThinkingTime(
   level: ThinkingTimeLevel,
   logger: BrowserLogger,
   desiredModel?: string | null,
+  verifiedModel?: string | null,
 ): Promise<BrowserThinkingSelectionEvidence> {
   assertSupportedThinkingLevel(desiredModel, level);
-  const result = await evaluateThinkingTimeSelection(Runtime, level, desiredModel);
+  const result = await evaluateThinkingTimeSelection(Runtime, level, desiredModel, verifiedModel);
   const capitalizedLevel = level.charAt(0).toUpperCase() + level.slice(1);
   const targetModelKind = inferThinkingTargetModelKind(desiredModel);
   const observedModelKind = result && "modelKind" in result ? result.modelKind : null;
@@ -198,6 +201,11 @@ export async function ensureThinkingTime(
             ? ` for ${targetModelKind}`
             : "";
       const message = `Thinking time: ${result.status.replaceAll("-", " ")}${kindHint} (requested ${capitalizedLevel})`;
+      if (result.status === "selection-unverified" && result.modelUnverified) {
+        throw new Error(
+          "The Power slider could not confirm the requested model. Refusing to submit.",
+        );
+      }
       if (result.status === "selection-unverified" && result.stuckOnPro) {
         throw new ThinkingEffortRollbackError(
           `${message}; the slider stayed on Pro, refusing to submit on Pro.`,
@@ -299,9 +307,10 @@ async function evaluateThinkingTimeSelection(
   Runtime: ChromeClient["Runtime"],
   level: ThinkingTimeLevel,
   desiredModel?: string | null,
+  verifiedModel?: string | null,
 ): Promise<ThinkingTimeOutcome | undefined> {
   const outcome = await Runtime.evaluate({
-    expression: buildThinkingTimeExpression(level, desiredModel),
+    expression: buildThinkingTimeExpression(level, desiredModel, verifiedModel),
     awaitPromise: true,
     returnByValue: true,
   });
@@ -312,6 +321,7 @@ async function evaluateThinkingTimeSelection(
 function buildThinkingTimeExpression(
   level: ThinkingTimeLevel,
   desiredModel?: string | null,
+  verifiedModel?: string | null,
 ): string {
   const menuContainerLiteral = JSON.stringify(MENU_CONTAINER_SELECTOR);
   const menuItemLiteral = JSON.stringify(MENU_ITEM_SELECTOR);
@@ -347,41 +357,9 @@ function buildThinkingTimeExpression(
     const TARGET_IS_GPT56_MODEL = ${targetIsGpt56ModelLiteral};
     const TARGET_IS_ASTRA_GPT6 = ${targetIsAstraGpt6Literal};
 
-    // Multilingual matchers: English level token + observed localized variants.
-    const LEVEL_TOKENS = {
-      light: ['light', 'instant', 'sofort', 'leicht', '最速', '轻', '极速', '즉시'],
-      standard: ['standard', 'medium', 'mittel', '中程度', '标准', '中', '중간'],
-      extended: ['extended', 'high', 'hoch', 'erweitert', '高い', '扩展', '深度', '加强', '高', '높음'],
-      'extra-high': ['extra high', 'sehr hoch', '非常に高い', '極高', '极高', '매우 높음'],
-      heavy: ['heavy', 'schwer', '重度', '加重'],
-      max: ['max'],
-    };
-    // Pro is a tier you can request, but it is also a MODEL name, so it must never
-    // be used to decide whether a control or a menu is an effort owner: a model pill
-    // reading "Pro" would be claimed as the effort pill, and a model menu listing
-    // "Instant"/"Pro" would look like a tier list. Keep it to target matching only.
-    const TARGET_LEVEL_TOKENS = { ...LEVEL_TOKENS, pro: ['pro'] };
+    ${pickerEffortLabels}
     const targetTokens = TARGET_LEVEL_TOKENS[TARGET_LEVEL] || [TARGET_LEVEL];
-    const normalizeAstraLabel = (value) =>
-      String(value ?? '')
-        .normalize('NFC')
-        .toLowerCase()
-        .split(String.fromCharCode(9)).join(' ')
-        .split(String.fromCharCode(10)).join(' ')
-        .split(String.fromCharCode(13)).join(' ')
-        .split(String.fromCharCode(12)).join(' ')
-        .split(' ').filter(Boolean).join(' ');
-    const isAstraGpt6EffortPill = (label) =>
-      TARGET_IS_ASTRA_GPT6 &&
-      Object.values(TARGET_LEVEL_TOKENS).some((tokens) =>
-        tokens.some((token) => {
-          // Do not use the generic matcher here: ownership needs an exact
-          // version prefix plus a known localized tier, not token containment.
-          const tier = normalizeAstraLabel(token);
-          const observed = normalizeAstraLabel(label);
-          return observed === '6 ' + tier || observed === '6' + tier;
-        }),
-      );
+    const isAstraGpt6EffortPill = label => TARGET_IS_ASTRA_GPT6 && isGpt6EffortBadge(label);
     const isSolModelPillForGpt6 = (label) =>
       TARGET_IS_ASTRA_GPT6 &&
       ['5.6 pro', '5.6pro', '5 6 pro'].includes(normalizeAstraLabel(label));
@@ -735,9 +713,10 @@ function buildThinkingTimeExpression(
       // The current picker owns both its model radios and its power slider in one
       // Radix menu. Tie it to the actual composer trigger before treating it as
       // an effort control, so another open menu cannot satisfy a Pro request.
+      const owner = findModelButton();
       if (
-        Boolean(findModelButton()?.id) &&
-        menu.getAttribute?.('aria-labelledby') === findModelButton()?.id &&
+        ((owner?.id && menu.getAttribute?.('aria-labelledby') === owner.id) ||
+          (menu.id && owner?.getAttribute?.('aria-controls') === menu.id)) &&
         menu.querySelector?.('[data-reasoning-slider]')
       ) return true;
       const label = menu.querySelector?.('.__menu-label, [class*="menu-label"]');
@@ -1191,12 +1170,50 @@ function buildThinkingTimeExpression(
         node?.getAttribute('data-model-picker-view') === 'simple' || node?.getAttribute('data-reasoning-slider') != null;
       const simple = simpleView();
       if (!simple || !isActiveSimple(simple) || !isVisible(simple)) return null;
-      if (TARGET_IS_ASTRA_GPT6 && simple.getAttribute('data-model-picker-view') === 'simple') {
-        const checked = menu.querySelector?.('[data-model-picker-view] [role="menuitemradio"][aria-checked="true"]');
-        if (!['GPT-6', 'Latest', '最新', '최신'].includes((checked?.textContent ?? '').normalize('NFC').trim())) {
-          return failure('selection-unverified');
+      const requested = namedGpt6Identity(${JSON.stringify(desiredModel ?? "")});
+      const named = /^6(?: [123])? (?:astra|sol|terra|luna)$/.test(requested);
+      const verified = namedGpt6Identity(${JSON.stringify(verifiedModel ?? "")});
+      let moved = false;
+      const matchesSelectedModel = (view, requireVersion = false) => {
+        if (!TARGET_IS_ASTRA_GPT6 && !named) return true;
+        const modern = view.getAttribute('data-model-picker-view') === 'simple';
+        const trigger = findModelButton();
+        const pill = normalizeAstraLabel(trigger?.innerText ?? trigger?.textContent ?? '').replace(/^(?:chatgpt|gpt)[ -]+/, '');
+        // Earlier pickers place the model rows beside the simple view.
+        const rows = Array.from(menu.querySelectorAll('[role="menuitemradio"]'));
+        const checked = rows.filter(item => item.getAttribute('aria-checked') === 'true');
+        if (checked.length > 1) return false;
+        // The simple view hides Older models. Only its bare 6 badge plus a known tier
+        // identifies GPT-6 when the checked radio is no longer mounted.
+        const toggle = view.querySelector('[data-model-picker-view-toggle]');
+        const badge = (toggle?.innerText ?? toggle?.textContent ?? '').trim();
+        if (named) {
+          const evidence = [badge, pill].filter(value => /^(?:(?:chatgpt|gpt)[ -])?[0-9]/i.test(value));
+          const version = requested.split(' ').slice(0, -1).join(' ');
+          const identities = evidence.map(namedGpt6Identity);
+          if (checked.length && namedGpt6Identity(checked[0].textContent) !== requested) return false;
+          if (identities.some(id => id !== version && id !== requested)) return false;
+          // The simple badge can omit the family just verified in the model list.
+          // A shared slider needs fresh family evidence when it reaches another slot.
+          return checked.length === 1 || identities.includes(requested) ||
+            (!(requireVersion && moved) && verified === requested && identities.includes(version)) ||
+            (!modern && !requireVersion && !identities.length);
         }
-      }
+        if (/^[0-9]/.test(pill) && pill !== '6' && !isAstraGpt6EffortPill(pill)) return false;
+        const exact = badge === '6' || isAstraGpt6EffortPill(badge);
+        if (!checked.length) return (!modern && !toggle && (!requireVersion || pill === '6' || isAstraGpt6EffortPill(pill))) ||
+          Boolean(toggle && isVisible(toggle) && exact);
+        if (badge && /^[0-9]/.test(badge) && !exact) return false;
+        const row = checked[0];
+        const label = (row.textContent ?? '').normalize('NFC').trim();
+        const identity = row.getAttribute('data-model-selection-label');
+        if (label === 'GPT-6') return true;
+        if (identity && identity !== 'gpt-6') return false;
+        if (toggle && !exact && !identity && !ADVANCED_WORDS.includes(normalize(badge))) return false;
+        return ['Latest', '最新', '최신'].includes(label) &&
+          !rows.some(item => item.textContent?.trim() === 'GPT-6');
+      };
+      if (!matchesSelectedModel(simple)) return failure('selection-unverified', { modelUnverified: true });
       const resolve = () => {
         const currentSimple = simpleView();
         if (!isActiveSimple(currentSimple)) return null;
@@ -1243,7 +1260,18 @@ function buildThinkingTimeExpression(
         return { control, label, index, level, maximum: Number(maximum), goal: goalIn(layouts, index) };
       };
       let current = resolve();
-      const finish = (result) => { closeOpenMenus(); return result; };
+      let sharedSlider = current?.maximum === 5;
+      // Six-stop sliders can cross another model's slots. Verify ownership at
+      // the destination while still observing each intermediate arrow press.
+      const finish = (result) => {
+        const view = simpleView();
+        if ((TARGET_IS_ASTRA_GPT6 || named) && (!view || !matchesSelectedModel(view, sharedSlider) ||
+            (simple.getAttribute('data-model-picker-view') === 'simple' && view.getAttribute('data-model-picker-view') !== 'simple'))) {
+          result = failure('selection-unverified', { modelUnverified: true });
+        }
+        closeOpenMenus();
+        return result;
+      };
       // The picker can expose its simple view before the keyboard owner is mounted or visible.
       const readyDeadline = performance.now() + MAX_WAIT_MS;
       while (!current && performance.now() < readyDeadline) {
@@ -1251,6 +1279,10 @@ function buildThinkingTimeExpression(
         current = resolve();
       }
       if (!current) return finish(failure('selection-unverified'));
+      sharedSlider = current.maximum === 5;
+      if (sharedSlider && !matchesSelectedModel(simpleView(), true)) {
+        return finish(failure('selection-unverified', { modelUnverified: true }));
+      }
       if (!SLIDER_LEVELS.includes(target)) {
         if (TARGET_IS_GPT56_MODEL && TARGET_LEVEL === 'heavy' && current.level === 'pro') {
           return finish({ status: 'already-selected', label: current.label });
@@ -1269,6 +1301,7 @@ function buildThinkingTimeExpression(
           : 'the available effort slider does not include ' + targetLabel,
       }));
       const press = async (state, key, until) => {
+        moved = true;
         state.control.focus?.();
         state.control.dispatchEvent(new KeyboardEvent('keydown', { key, code: key, bubbles: true, cancelable: true }));
         while (performance.now() < until) {
@@ -1689,8 +1722,9 @@ function buildThinkingTimeExpression(
 export function buildThinkingTimeExpressionForTest(
   level: ThinkingTimeLevel = "extended",
   desiredModel?: string | null,
+  verifiedModel?: string | null,
 ): string {
-  return buildThinkingTimeExpression(level, desiredModel);
+  return buildThinkingTimeExpression(level, desiredModel, verifiedModel);
 }
 
 function inferThinkingTargetModelKind(

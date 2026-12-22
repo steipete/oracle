@@ -1,0 +1,644 @@
+import vm from "node:vm";
+import { describe, expect, it } from "vitest";
+import { buildModelSelectionExpressionForTest } from "../../src/browser/actions/modelSelection.js";
+import {
+  buildThinkingTimeExpressionForTest,
+  ensureThinkingTime,
+} from "../../src/browser/actions/thinkingTime.js";
+import { FakeDocument, FakeElement } from "./domFixture.js";
+
+class Control extends FakeElement {
+  onClick?: () => void;
+  get id() {
+    return this.getAttribute("id") ?? "";
+  }
+  dispatchEvent(event: Event) {
+    if (event.type === "click") this.onClick?.();
+    return true;
+  }
+}
+
+function evaluate(document: FakeDocument, expression: string) {
+  let now = 0;
+  return vm.runInNewContext(expression, {
+    document: Object.assign(document, {
+      getElementById: (id: string) => document.querySelector("#" + id),
+      dispatchEvent: () => true,
+    }),
+    window: { location: { href: "https://chatgpt.com/" }, getComputedStyle: () => ({}) },
+    HTMLElement: FakeElement,
+    EventTarget: Control,
+    MouseEvent: Event,
+    KeyboardEvent: Event,
+    performance: { now: () => now },
+    setTimeout: (callback: () => void, delay: number) => {
+      now += delay;
+      callback();
+    },
+  });
+}
+
+// Picker structures reported in #647 and #659. The submenu is a sibling portal.
+async function select({
+  target = "GPT-6",
+  top = ["Default", "GPT-6.2 Sol", "GPT-6 Luna"],
+  older = ["GPT-6", "GPT-5.6"],
+  checked = "Default",
+  switchWorks = true,
+  staleTop = false,
+  unrelated = false,
+  latestIdentity = "gpt-6-2",
+  flat = false,
+  startingPill = "",
+  afterClickPill = "",
+  openWithConflict = false,
+  openSubmenu = false,
+  observe = false,
+  controlsOnly = false,
+  openerLabel = "Older models",
+  badge = checked === "GPT-6" || checked === "Latest" ? "6 Pro" : "6.2 Sol Instant",
+}: {
+  target?: string;
+  top?: string[];
+  older?: string[] | null;
+  checked?: string;
+  switchWorks?: boolean;
+  staleTop?: boolean;
+  unrelated?: boolean;
+  latestIdentity?: string;
+  flat?: boolean;
+  startingPill?: string;
+  afterClickPill?: string;
+  openWithConflict?: boolean;
+  openSubmenu?: boolean;
+  observe?: boolean;
+  controlsOnly?: boolean;
+  openerLabel?: string;
+  badge?: string;
+} = {}) {
+  const clicks: string[] = [];
+  const button = new Control("button", {
+    id: "picker",
+    "aria-label": "Select ChatGPT model",
+    "aria-expanded": "false",
+  });
+  if (startingPill) button.append(new FakeElement("span", {}, [], startingPill));
+  const document = new FakeDocument([button]);
+  if (controlsOnly) button.setAttribute("aria-controls", "picker-menu");
+  const root = new Control(
+    "div",
+    controlsOnly
+      ? { role: "menu", id: "picker-menu" }
+      : { role: "menu", "aria-labelledby": button.id },
+  );
+  const view = new Control(
+    "div",
+    flat ? {} : { "data-model-picker-view": older ? "models" : "advanced" },
+  );
+  const submenu = new Control("div", {
+    role: "menu",
+    id: "older-list",
+    "aria-labelledby": "older",
+  });
+  const radio = (label: string) => {
+    const row = new Control(
+      "button",
+      { role: "menuitemradio", "aria-checked": String(label === checked) },
+      [],
+      label,
+    );
+    if (label === "Latest" && latestIdentity)
+      row.setAttribute("data-model-selection-label", latestIdentity);
+    row.onClick = () => {
+      clicks.push(label);
+      if (!switchWorks) return;
+      if (flat || afterClickPill) {
+        button.children[0]?.remove();
+        button.append(new FakeElement("span", {}, [], afterClickPill || label));
+      }
+      for (const option of document.querySelectorAll('[role="menuitemradio"]')) {
+        if (staleTop && view.contains(option)) continue;
+        option.setAttribute("aria-checked", String(option === row));
+      }
+    };
+    return row;
+  };
+  for (const label of top) view.append(radio(label));
+  if (older) {
+    const toggle = new Control(
+      "button",
+      { role: "menuitem", "data-model-picker-view-toggle": "" },
+      [],
+      badge,
+    );
+    const simple = new Control("div", { "data-model-picker-view": "simple" }, [toggle]);
+    root.append(simple);
+    toggle.onClick = () => {
+      clicks.push("model");
+      simple.remove();
+      root.append(view);
+    };
+    const opener = new Control(
+      "button",
+      {
+        id: "older",
+        role: "menuitem",
+        "aria-haspopup": "menu",
+        "aria-controls": "older-list",
+      },
+      [],
+      openerLabel,
+    );
+    view.append(opener);
+    for (const label of older) submenu.append(radio(label));
+    opener.onClick = () => {
+      clicks.push("older");
+      opener.setAttribute("aria-expanded", "true");
+      document.body.append(submenu);
+    };
+    if (openSubmenu) {
+      button.setAttribute("aria-expanded", "true");
+      document.body.append(root);
+      toggle.onClick();
+      opener.onClick();
+      submenu.children[0]!.setAttribute("aria-checked", "true");
+      clicks.length = 0;
+    }
+  } else {
+    root.append(view);
+  }
+  button.onClick = () => {
+    const open = !root.isConnected;
+    button.setAttribute("aria-expanded", String(open));
+    button.children[0]?.remove();
+    if (open) {
+      button.append(new FakeElement("span", {}, [], "Select effort"));
+      document.body.append(root);
+      if (unrelated) document.body.append(new Control("div", { role: "menu" }, [radio("GPT-6")]));
+    } else {
+      root.remove();
+      submenu.remove();
+    }
+  };
+  if (observe) button.onClick();
+  if (openWithConflict) {
+    button.onClick();
+    view.children[1]!.setAttribute("aria-checked", "true");
+  }
+  const result = await evaluate(
+    document,
+    buildModelSelectionExpressionForTest(target, observe ? "current" : "select"),
+  );
+  return { result, clicks };
+}
+
+describe("ChatGPT model views", () => {
+  it("uses the checked family when a badge includes only the version and effort", async () => {
+    expect(
+      await select({
+        target: "GPT-6.2 Astra",
+        top: ["GPT-6.2 Astra"],
+        checked: "GPT-6.2 Astra",
+        badge: "6.2 High",
+      }),
+    ).toMatchObject({
+      result: { status: "already-selected", label: "GPT-6.2 Astra" },
+    });
+  });
+  it("recognizes the localized tier on a named model badge", async () => {
+    expect(
+      await select({
+        target: "GPT-6.2 Astra",
+        top: ["GPT-6.2 Astra"],
+        checked: "GPT-6.2 Astra",
+        badge: "6.2 Astra Hoch",
+      }),
+    ).toMatchObject({
+      result: { status: "already-selected", label: "GPT-6.2 Astra" },
+    });
+  });
+  it("does not accept a checked named row when the badge identifies a different family", async () => {
+    expect(
+      await select({
+        target: "GPT-6.2 Astra",
+        top: ["GPT-6.2 Astra"],
+        checked: "GPT-6.2 Astra",
+        badge: "6.2 Sol Instant",
+      }),
+    ).toMatchObject({
+      result: { status: "option-not-found" },
+    });
+  });
+  it("includes a conflicting checked row in an already opened portal", async () => {
+    expect(
+      await select({ top: ["GPT-6"], older: ["GPT-5.6"], checked: "GPT-6", openSubmenu: true }),
+    ).toMatchObject({
+      clicks: [],
+      result: { status: "option-not-found" },
+    });
+  });
+  it("reads an open simple view without clicking it during resume", async () => {
+    expect(await select({ observe: true, badge: "6 Pro" })).toEqual({
+      clicks: [],
+      result: { status: "already-selected", label: "GPT-6" },
+    });
+  });
+  it("never trusts the first checked row when the open picker has two", async () => {
+    expect(
+      await select({
+        openWithConflict: true,
+        top: ["GPT-6", "Default"],
+        checked: "GPT-6",
+        older: null,
+      }),
+    ).toMatchObject({
+      clicks: [],
+      result: { status: "option-not-found" },
+    });
+  });
+  it("checks the live version even after clicking a legacy alias", async () => {
+    expect(
+      await select({
+        top: ["Default", "Latest"],
+        older: null,
+        latestIdentity: "",
+        afterClickPill: "6.2 Pro",
+      }),
+    ).toMatchObject({
+      clicks: ["Latest"],
+      result: { status: "option-not-found" },
+    });
+  });
+  it("preserves named model identity across picker labels and CLI spellings", async () => {
+    expect(await select({ target: "gpt-6.2-astra", older: ["GPT-6.2 Astra"] })).toEqual({
+      clicks: ["model", "older", "GPT-6.2 Astra"],
+      result: { status: "switched", label: "GPT-6.2 Astra" },
+    });
+  });
+  it("selects the exact Older models radio and verifies it while the pill reads Select effort", async () => {
+    expect(await select()).toEqual({
+      clicks: ["model", "older", "GPT-6"],
+      result: { status: "switched", label: "GPT-6" },
+    });
+  });
+  it("recognizes an already checked Older models radio", async () => {
+    expect(await select({ checked: "GPT-6" })).toEqual({
+      clicks: ["model", "older"],
+      result: { status: "already-selected", label: "GPT-6" },
+    });
+  });
+  it("opens the simple view through the trigger's aria-controls alone", async () => {
+    expect(await select({ controlsOnly: true })).toEqual({
+      clicks: ["model", "older", "GPT-6"],
+      result: { status: "switched", label: "GPT-6" },
+    });
+  });
+  it("handles an owned flat list with an Older models submenu", async () => {
+    expect(
+      await select({ flat: true, top: ["Latest"], latestIdentity: "", checked: "Latest" }),
+    ).toEqual({
+      clicks: ["model", "older", "GPT-6"],
+      result: { status: "switched", label: "GPT-6" },
+    });
+  });
+  it.each(["6 Hoch", "6 높음", "6高い"])(
+    "accepts a verified row after a localized %s badge",
+    async (badge) => {
+      expect(await select({ checked: "GPT-6", badge })).toMatchObject({
+        result: { status: "already-selected", label: "GPT-6" },
+      });
+    },
+  );
+  it("uses the explicit top-level row before opening Older models", async () => {
+    expect(await select({ top: ["Default", "GPT-6"] })).toEqual({
+      clicks: ["model", "GPT-6"],
+      result: { status: "switched", label: "GPT-6" },
+    });
+  });
+  it("inspects the model list submenu with a localized opener before accepting Latest", async () => {
+    expect(
+      await select({
+        top: ["Latest"],
+        checked: "Latest",
+        latestIdentity: "",
+        openerLabel: "Ältere Modelle",
+      }),
+    ).toEqual({
+      clicks: ["model", "older", "GPT-6"],
+      result: { status: "switched", label: "GPT-6" },
+    });
+  });
+  it("still opens the Model submenu in the older Advanced view", async () => {
+    const button = new Control(
+      "button",
+      { id: "picker", "aria-expanded": "true", "aria-label": "Select ChatGPT model" },
+      [],
+      "Select effort",
+    );
+    const toggle = new Control(
+      "button",
+      { "data-model-picker-view-toggle": "true" },
+      [],
+      "Advanced",
+    );
+    const opener = new Control(
+      "button",
+      { role: "menuitem", "aria-haspopup": "menu" },
+      [],
+      "Model",
+    );
+    const view = new Control("div", { "data-model-picker-view": "advanced" }, [toggle, opener]);
+    const menu = new Control("div", { role: "menu", "aria-labelledby": button.id }, [view]);
+    const document = new FakeDocument([button, menu]);
+    const clicks: string[] = [];
+    toggle.onClick = () => {
+      clicks.push("toggle");
+    };
+    opener.onClick = () => {
+      clicks.push("model");
+      view.append(
+        new Control("button", { role: "menuitemradio", "aria-checked": "true" }, [], "GPT-6"),
+      );
+    };
+    expect(await evaluate(document, buildModelSelectionExpressionForTest("GPT-6"))).toEqual({
+      status: "already-selected",
+      label: "GPT-6",
+    });
+    expect(clicks).toEqual(["model"]);
+  });
+  it("prefers the explicit row over a checked Latest mapped to another version", async () => {
+    expect(
+      await select({ top: ["Latest", "GPT-6.2", "GPT-6"], checked: "Latest", older: null }),
+    ).toEqual({
+      clicks: ["GPT-6"],
+      result: { status: "switched", label: "GPT-6" },
+    });
+  });
+  it("refuses Latest mapped to another version without an explicit row", async () => {
+    expect(
+      await select({ top: ["Latest", "GPT-6.2"], checked: "Latest", older: null }),
+    ).toMatchObject({ clicks: [], result: { status: "option-not-found" } });
+  });
+  it("does not give a strict resume a contradicted alias as proof", async () => {
+    expect(
+      await select({ top: ["Latest", "GPT-6"], checked: "Latest", older: null, observe: true }),
+    ).toEqual({
+      clicks: [],
+      result: { status: "already-selected", label: null },
+    });
+  });
+  it("inspects an open flat menu before returning a checked alias on resume", async () => {
+    expect(
+      await select({
+        top: ["Latest", "GPT-6"],
+        checked: "Latest",
+        older: null,
+        flat: true,
+        observe: true,
+      }),
+    ).toEqual({
+      clicks: [],
+      result: { status: "already-selected", label: null },
+    });
+  });
+  it("reports a different checked version without switching when observing", async () => {
+    expect(
+      await select({ top: ["GPT-6", "GPT-6.2"], checked: "GPT-6.2", older: null, observe: true }),
+    ).toEqual({
+      clicks: [],
+      result: { status: "already-selected", label: "GPT-6.2" },
+    });
+  });
+  it("does not trust a checked alias contradicted by the starting version", async () => {
+    expect(
+      await select({
+        top: ["Latest"],
+        checked: "Latest",
+        older: null,
+        latestIdentity: "",
+        startingPill: "5.6 Pro",
+      }),
+    ).toMatchObject({
+      clicks: [],
+      result: { status: "option-not-found" },
+    });
+  });
+  it("supports an explicitly identified alias inside Older models", async () => {
+    expect(await select({ older: ["Latest"], checked: "Latest", latestIdentity: "gpt-6" })).toEqual(
+      {
+        clicks: ["model", "older"],
+        result: { status: "already-selected", label: "Latest" },
+      },
+    );
+  });
+  it("keeps the visible version as evidence when the model list replaces the badge", async () => {
+    expect(
+      await select({
+        top: ["Latest"],
+        checked: "Latest",
+        older: ["GPT-5.6"],
+        latestIdentity: "gpt-6",
+        badge: "6.2 Sol Instant",
+      }),
+    ).toMatchObject({
+      clicks: ["model", "older"],
+      result: { status: "option-not-found" },
+    });
+  });
+  it("can leave a newer version through an unchecked alias explicitly mapped to GPT-6", async () => {
+    expect(
+      await select({
+        top: ["Latest", "GPT-6.2"],
+        checked: "GPT-6.2",
+        older: null,
+        latestIdentity: "gpt-6",
+        startingPill: "GPT-6.2",
+      }),
+    ).toEqual({
+      clicks: ["Latest"],
+      result: { status: "switched", label: "Latest" },
+    });
+  });
+  it("does not guess what Latest means on a new picker missing GPT-6", async () => {
+    expect(
+      await select({ top: ["Latest"], checked: "Latest", older: ["GPT-5.6"], latestIdentity: "" }),
+    ).toMatchObject({
+      clicks: ["model", "older"],
+      result: { status: "option-not-found" },
+    });
+  });
+  it("checks the explicit row before a selected alias in a flat menu", async () => {
+    expect(
+      await select({
+        top: ["Latest", "GPT-6"],
+        checked: "Latest",
+        older: null,
+        flat: true,
+        latestIdentity: "",
+      }),
+    ).toEqual({
+      clicks: ["GPT-6"],
+      result: { status: "switched", label: "GPT-6" },
+    });
+  });
+  it("retains a verified legacy alias after checking Older models for an explicit row", async () => {
+    expect(
+      await select({
+        top: ["Latest"],
+        checked: "Latest",
+        older: ["GPT-5.6"],
+        latestIdentity: "gpt-6",
+      }),
+    ).toEqual({
+      clicks: ["model", "older"],
+      result: { status: "already-selected", label: "Latest" },
+    });
+  });
+  it.each([["GPT-6 Luna"], ["GPT-6", "GPT-6"]].map((older) => ({ older })))(
+    "refuses missing or ambiguous radios in $older",
+    async ({ older }) => {
+      expect(await select({ older, unrelated: true })).toMatchObject({
+        clicks: ["model", "older"],
+        result: { status: "option-not-found" },
+      });
+    },
+  );
+  it.each([{ switchWorks: false }, { staleTop: true }])(
+    "requires a checked radio without a conflicting top selection %j",
+    async (options) => {
+      expect(await select(options)).toMatchObject({
+        clicks: ["model", "older", "GPT-6"],
+        result: { status: "option-not-found" },
+      });
+    },
+  );
+});
+
+describe("simple Power view after model selection", () => {
+  it("refuses a checked alias when the open simple view displays a conflicting version", async () => {
+    const button = new Control(
+      "button",
+      { id: "picker", "aria-expanded": "true", "aria-label": "Select ChatGPT model" },
+      [],
+      "Select effort",
+    );
+    const toggle = new Control("button", { "data-model-picker-view-toggle": "" }, [], "6.2 Pro");
+    const latest = new Control(
+      "button",
+      { role: "menuitemradio", "aria-checked": "true" },
+      [],
+      "Latest",
+    );
+    const simple = new Control("div", { "data-model-picker-view": "simple" }, [toggle, latest]);
+    const menu = new Control("div", { role: "menu", "aria-labelledby": button.id }, [simple]);
+    const document = new FakeDocument([button, menu]);
+    expect(await evaluate(document, buildModelSelectionExpressionForTest("GPT-6"))).toMatchObject({
+      status: "option-not-found",
+    });
+  });
+  it("blocks a non-Pro submission when the model cannot be confirmed", async () => {
+    const runtime = {
+      evaluate: async () => ({
+        result: { value: { status: "selection-unverified", modelUnverified: true } },
+      }),
+    };
+    await expect(
+      ensureThinkingTime(runtime as never, "standard", () => {}, "GPT-6"),
+    ).rejects.toThrow(/requested model/);
+  });
+  it.each([
+    ["6 Pro", null, "already-selected"],
+    ["6Pro", null, "already-selected"],
+    ["6 Extra-high", null, "already-selected"],
+    ["6.2 Pro", null, "selection-unverified"],
+    ["6 Sol Pro", null, "selection-unverified"],
+    ["6 Pro", "Default", "selection-unverified"],
+    ["6 Pro", "Latest", "selection-unverified"],
+    ["Select model", "Latest", "selection-unverified"],
+    ["Select effort", "Latest", "selection-unverified"],
+    ["Advanced", "Latest", "already-selected"],
+    ["고급", "최신", "already-selected"],
+    ["6.2 Pro", "GPT-6", "selection-unverified"],
+  ])("checks the %s badge and %s radio", async (badge, checked, status) => {
+    const button = new Control(
+      "button",
+      { id: "picker", "aria-label": "Select ChatGPT model", "aria-expanded": "true" },
+      [],
+      "Select effort",
+    );
+    const toggle = new Control(
+      "button",
+      { role: "menuitem", "data-model-picker-view-toggle": "true" },
+      [],
+      badge,
+    );
+    const thumb = new Control("div", {
+      role: "slider",
+      "aria-valuemin": "0",
+      "aria-valuemax": "4",
+      "aria-valuenow": "4",
+    });
+    const power = new Control(
+      "div",
+      { role: "menuitem", "data-reasoning-slider": "true", "aria-describedby": "announcement" },
+      [thumb],
+    );
+    const wrapper = new Control("div", { "data-model-picker-power-slider": "" }, [power]);
+    const simple = new Control("div", { "data-model-picker-view": "simple" }, [toggle, wrapper]);
+    if (badge === "6Pro") button.setAttribute("aria-controls", "power-menu");
+    const menu = new Control(
+      "div",
+      badge === "6Pro"
+        ? { role: "menu", id: "power-menu" }
+        : { role: "menu", "aria-labelledby": button.id },
+      [simple],
+    );
+    if (checked)
+      menu.append(
+        new Control(
+          "div",
+          {
+            role: "menuitemradio",
+            "aria-checked": "true",
+            "data-model-selection-label":
+              badge.startsWith("Select ") || badge === "Advanced" || badge === "고급"
+                ? ""
+                : checked === "Latest"
+                  ? "gpt-6-2"
+                  : "gpt-6",
+          },
+          [],
+          checked,
+        ),
+      );
+    if (badge === "Select model")
+      simple.append(
+        new Control("div", { role: "menuitemradio", "aria-checked": "false" }, [], "GPT-6"),
+      );
+    const announcement = new Control("span", { id: "announcement" }, [], "Pro, 5 of 5.");
+    const document = new FakeDocument([new Control("form", {}, [button]), menu, announcement]);
+    if (badge === "6.2 Pro" && !checked) {
+      thumb.setAttribute("aria-valuemax", "5");
+      thumb.setAttribute("aria-valuenow", "5");
+      announcement.remove();
+      document.body.append(new Control("span", { id: "announcement" }, [], "Pro, 6 of 6."));
+      for (const [verified, expected] of [
+        ["GPT-6.2 Astra", "already-selected"],
+        ["GPT-6.2 Sol", "selection-unverified"],
+        [null, "selection-unverified"],
+      ] as const) {
+        expect(
+          await evaluate(
+            document,
+            buildThinkingTimeExpressionForTest("pro", "GPT-6.2 Astra", verified),
+          ),
+        ).toMatchObject({ status: expected });
+      }
+    }
+    expect(
+      await evaluate(document, buildThinkingTimeExpressionForTest("pro", "GPT-6")),
+    ).toMatchObject(
+      status === "selection-unverified" ? { status, modelUnverified: true } : { status },
+    );
+  });
+});

@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Browser: verify thinking time when ChatGPT nests the Power row inside the slider, including when Pro is already selected. Thanks @postoso (#652).
+- Browser: find GPT-6 under Older models and verify its Power slider. Prefer the exact model over Latest when ChatGPT changes the default version. Thanks @postoso (#659) and @alexph-dev (#647).
 
 ## 0.27.1 - 2026-12-21
 
