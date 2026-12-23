@@ -56,18 +56,21 @@ describe("remote browser service", () => {
           },
         },
       );
-      const submit = (desiredModel: string) =>
+      const submit = (desiredModel: string, url?: string) =>
         fetch(`http://127.0.0.1:${server.port}/runs`, {
           method: "POST",
           headers: { Authorization: "Bearer provider-fixture", "Content-Type": "application/json" },
           body: JSON.stringify({
             prompt: "fixture",
             attachments: [],
-            browserConfig: { desiredModel },
+            browserConfig: { desiredModel, url },
             options: {},
           }),
         });
       try {
+        const invalid = await submit("GPT-5.5", "https://example.test/");
+        expect(invalid.status).toBe(400);
+        expect(await invalid.json()).toEqual({ error: "invalid_request" });
         const rejected = await submit("unknown-provider");
         expect(rejected.status).toBe(400);
         expect(await rejected.json()).toMatchObject({ error: "unsupported_browser_provider" });
@@ -1543,6 +1546,31 @@ describe("bridged result sanitization", () => {
 });
 
 describe("client browser-config allowlist", () => {
+  test.each(["url", "chatgptUrl", "resumeConversationUrl"] as const)(
+    "checks conversation origins for %s",
+    (field) => {
+      const conversation = "https://chat.openai.com/c/sample";
+      expect(pickClientBrowserConfig({ [field]: conversation })).toEqual({ [field]: conversation });
+      for (const value of [
+        "https://example.test",
+        "http://chatgpt.com",
+        "https://chatgpt.com:8443",
+        2,
+      ]) {
+        expect(() => pickClientBrowserConfig({ [field]: value })).toThrow();
+      }
+    },
+  );
+
+  test("keeps defaults and normalizes project links", () => {
+    expect(pickClientBrowserConfig({ chatgptUrl: null, resumeConversationUrl: " " })).toEqual({
+      chatgptUrl: null,
+    });
+    expect(pickClientBrowserConfig({ url: "chatgpt.com/g/sample" })).toEqual({
+      url: "https://chatgpt.com/g/sample",
+    });
+  });
+
   test("passes through the fields that describe the conversation", () => {
     const accepted = pickClientBrowserConfig({
       chatgptUrl: "https://chatgpt.com/g/g-p-abc/project",

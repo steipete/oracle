@@ -7,6 +7,8 @@ Oracle’s bridge workflow lets you keep an authenticated ChatGPT session on a W
 - **Host (Windows)**: runs `oracle bridge host` and holds the signed-in ChatGPT session.
 - **Client (Linux)**: stores the host connection once and routes browser runs (and MCP browser runs) through the host.
 
+Remote ChatGPT project and conversation links must use HTTPS on `chatgpt.com` or `chat.openai.com`. The host returns HTTP 400 for other destinations before opening a tab.
+
 The host sanitizes incoming attachment filenames for staging. If names collide after sanitization (or differ only by case), later uploads receive a unique numeric suffix before the extension, while their original display paths and payload order are retained. This applies to both primary uploads and prompt-size fallback uploads. Non-colliding filenames are unchanged; supplied names such as `a_b-2.txt` are reserved before suffix allocation.
 
 ## Run admission and cancellation

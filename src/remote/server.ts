@@ -313,8 +313,8 @@ export async function createRemoteServer(
       ) as RemoteRunPayload;
       if (!payload || typeof payload.prompt !== "string") throw new Error("Missing prompt");
       payload.options ??= {};
-      if (payload.browserConfig)
-        payload.browserConfig.url = normalizeChatgptUrl(payload.browserConfig.url, CHATGPT_URL);
+      payload.browserConfig = pickClientBrowserConfig(payload.browserConfig);
+      payload.browserConfig.url ??= CHATGPT_URL;
     } catch (error) {
       const tooLarge = error instanceof RemotePayloadTooLargeError;
       if (tooLarge && !res.destroyed && !res.headersSent) {
@@ -469,7 +469,7 @@ export async function createRemoteServer(
       // else's run. With those reachable, a bridge token is not a permission to
       // ask ChatGPT a question — it is a permission to run code here.
       payload.browserConfig = {
-        ...pickClientBrowserConfig(payload.browserConfig),
+        ...payload.browserConfig,
         ...hostBrowserConfig,
       };
       // Remote runs rely on the host's authentication policy; never accept cookie payloads from clients.
@@ -1065,9 +1065,26 @@ export function pickClientBrowserConfig(
   }
   for (const field of CLIENT_BROWSER_CONFIG_FIELDS) {
     const value = requested[field];
-    if (value !== undefined) {
-      (accepted as Record<string, unknown>)[field] = value;
+    if (value === undefined) continue;
+    if (field === "url" || field === "chatgptUrl" || field === "resumeConversationUrl") {
+      if (value === null) {
+        if (field !== "url") accepted[field] = null;
+        continue;
+      }
+      if (typeof value !== "string") throw new Error("Expected a conversation URL");
+      if (!value.trim()) continue;
+      const url = new URL(normalizeChatgptUrl(value, CHATGPT_URL));
+      if (
+        (url.origin !== "https://chatgpt.com" && url.origin !== "https://chat.openai.com") ||
+        url.username ||
+        url.password
+      ) {
+        throw new Error("Expected a ChatGPT conversation URL");
+      }
+      accepted[field] = url.href;
+      continue;
     }
+    (accepted as Record<string, unknown>)[field] = value;
   }
   return accepted;
 }
