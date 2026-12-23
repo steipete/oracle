@@ -99,10 +99,11 @@ function claudeModel(
   output: number,
   cacheRead: number,
   effort: "high" | "medium" = "medium",
-): ModelConfig {
+): ModelConfig & { openRouterId: string } {
   const haiku = model === "claude-haiku-5-5";
   return {
     model,
+    openRouterId: `anthropic/${model.replace(/-(\d+)-(\d+)$/, "-$1.$2")}`,
     provider: "anthropic",
     tokenizer: countTokensAnthropic,
     inputLimit: haiku ? HAIKU_BASE_RATE_INPUT_LIMIT : 1_000_000,
@@ -283,6 +284,14 @@ export const MODEL_CONFIGS: Record<KnownModelName, ModelConfig> = {
     searchToolType: "web_search",
   },
 };
+
+export function getBundledModelConfig(model: string): ModelConfig | undefined {
+  if (Object.hasOwn(MODEL_CONFIGS, model)) return MODEL_CONFIGS[model as KnownModelName];
+  const claude = Object.values(ADAPTIVE_CLAUDE_MODELS).find(
+    (entry) => entry.openRouterId === model,
+  );
+  return claude && { ...claude, model, apiModel: model };
+}
 
 export const DEFAULT_SYSTEM_PROMPT = [
   "You are Oracle, a focused one-shot problem solver.",

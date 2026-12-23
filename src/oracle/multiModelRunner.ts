@@ -185,6 +185,7 @@ function startModelExecution({
       await store.updateModelRun(sessionMeta.id, model, {
         status: "error",
         completedAt: new Date().toISOString(),
+        ...(error instanceof OracleResponseError && error.usage && { usage: error.usage }),
         response: responseMetadata,
         transport: transportMetadata,
         error: userError

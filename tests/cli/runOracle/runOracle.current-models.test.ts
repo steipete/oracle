@@ -140,6 +140,23 @@ describe("current model reasoning validation", () => {
       }
     },
   );
+  test("retains the cost of a partial Claude answer on the response error", async () => {
+    const response = buildResponse();
+    response.status = "incomplete";
+    const client = new MockClient(new MockStream([], response));
+    const log = vi.fn();
+    const write = vi.fn(() => true);
+    await expect(
+      runOracle(
+        { model: "claude-opus-5-6", prompt: "Synthetic incomplete answer" },
+        { apiKey: "synthetic", client, log, write, allowStdout: false },
+      ),
+    ).rejects.toMatchObject({
+      usage: { inputTokens: 10, outputTokens: 5, cost: expect.closeTo(0.00014, 10) },
+    });
+    expect(log).toHaveBeenCalledWith(expect.stringMatching(/\$.*↑10 ↓5.*incomplete/));
+    expect(write).toHaveBeenCalledWith("Hello world");
+  });
   test("keeps OpenAI mode independent from effort", async () => {
     const client = new MockClient(new MockStream([], buildResponse()));
     await runOracle(

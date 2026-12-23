@@ -1,6 +1,7 @@
 import chalk from "chalk";
 import kleur from "kleur";
-import { MODEL_CONFIGS } from "../oracle.js";
+import { getBundledModelConfig } from "../oracle/config.js";
+import { applyModelOverride } from "../oracle/modelResolver.js";
 import type { SessionMetadata } from "../sessionStore.js";
 import { estimateModelCost } from "../oracle/pricing.js";
 import { formatSessionExecutionLabel } from "./sessionLifecycle.js";
@@ -65,10 +66,13 @@ export function resolveSessionCost(meta: SessionMetadata): number | null {
   if (meta.usage?.cost != null) {
     return meta.usage.cost;
   }
-  if (!meta.model || !meta.usage) {
+  // A multi-model total cannot be priced using only the primary model.
+  if (!meta.model || !meta.usage || (meta.models?.length ?? 0) > 1) {
     return null;
   }
-  const pricing = MODEL_CONFIGS[meta.model as keyof typeof MODEL_CONFIGS]?.pricing;
+  const config = getBundledModelConfig(meta.model);
+  if (!config) return null;
+  const { pricing } = applyModelOverride(config, meta.model, meta.options?.modelOverrides);
   const cost =
     estimateModelCost(pricing, meta.usage.inputTokens ?? 0, meta.usage.outputTokens ?? 0) ?? 0;
   return cost > 0 ? cost : null;

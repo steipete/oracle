@@ -14,7 +14,9 @@ To keep using Opus or Sonnet 5.5, specify `claude-opus-5-5` or `claude-sonnet-5-
 
 Oracle sends your system instructions and `--max-output` along with adaptive thinking. Both 5.6 models always use adaptive thinking and default to `medium` effort. Opus 5.5 and Haiku 5.5 also default to `medium`. Sonnet 5.5 and Fable 5.2 default to `high`.
 
-Use `--reasoning-effort low|medium|high|xhigh|max` to adjust thinking. The output budget covers both thinking and the answer. If thinking uses the entire budget before any text arrives, Oracle reports the response as incomplete. For less thinking on 5.6, use `low`. Both models reject disabled thinking, `between_tools`, manual token budgets and sampling parameters. Oracle rejects `none` and OpenAI’s `--reasoning-mode` before dispatch.
+Use `--reasoning-effort low|medium|high|xhigh|max` to adjust thinking. For less thinking on 5.6, use `low`. Both models reject disabled thinking, `between_tools`, manual token budgets and sampling parameters. Oracle rejects `none` and OpenAI’s `--reasoning-mode` before dispatch.
+
+The output budget covers both thinking and the answer. If generation hits the output or context limit, Oracle marks the response incomplete. The session log retains partial text and the session total includes reported usage. `--write-output` saves only complete answers, so a truncated response leaves the destination file untouched.
 
 Opus 5.6 requires 30-day data retention unless your organization qualifies for zero data retention. See Anthropic’s migration guides for [Opus 5.6](https://platform.claude.com/docs/en/models/opus-5-6/migration-guide) and [Sonnet 5.6](https://platform.claude.com/docs/en/models/sonnet-5-6/migration-guide).
 

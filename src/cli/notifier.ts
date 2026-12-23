@@ -1,7 +1,7 @@
 import notifier from "toasted-notifier";
 import { spawn } from "node:child_process";
 import { formatUSD, formatNumber } from "../oracle/format.js";
-import { MODEL_CONFIGS } from "../oracle/config.js";
+import { getBundledModelConfig } from "../oracle/config.js";
 import { estimateModelCost } from "../oracle/pricing.js";
 import type { SessionMode, SessionMetadata } from "../sessionStore.js";
 import type { NotifyConfig } from "../config.js";
@@ -24,7 +24,7 @@ export interface NotificationContent {
     inputTokens: number;
     outputTokens: number;
   };
-  costUsd?: number;
+  costUsd?: number | null;
   characters?: number;
 }
 
@@ -134,8 +134,8 @@ function buildMessage(payload: NotificationContent, answerPreview?: string): str
 
   // Show cost only for API runs.
   if (payload.mode === "api") {
-    const cost = payload.costUsd ?? inferCost(payload);
-    if (cost !== undefined) {
+    const cost = payload.costUsd === undefined ? inferCost(payload) : payload.costUsd;
+    if (cost != null) {
       // Round to $0.00 for a concise toast.
       parts.push(formatUSD(Number(cost.toFixed(2))));
     }
@@ -184,7 +184,7 @@ function inferCost(payload: NotificationContent): number | undefined {
   const model = payload.model;
   const usage = payload.usage;
   if (!model || !usage) return undefined;
-  const config = MODEL_CONFIGS[model as keyof typeof MODEL_CONFIGS];
+  const config = getBundledModelConfig(model);
   return estimateModelCost(config?.pricing, usage.inputTokens, usage.outputTokens);
 }
 

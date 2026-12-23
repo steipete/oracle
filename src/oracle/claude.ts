@@ -35,6 +35,17 @@ function callClaude(
   });
 }
 
+export function claudeLimitReason(reason: string | null | undefined): string | undefined {
+  if (reason === "max_tokens") {
+    return "Claude reached max_tokens. Raise --max-output or lower --reasoning-effort.";
+  }
+  if (reason === "model_context_window_exceeded") {
+    return "Claude reached the context window limit. Reduce the prompt or attached files.";
+  }
+  if (reason === "length") return "Claude reached the output or context limit.";
+  return undefined;
+}
+
 async function parseClaudeResponse(raw: Response): Promise<OracleResponse> {
   const body = await raw.text();
   if (!body.trim()) {
@@ -75,8 +86,7 @@ async function parseClaudeResponse(raw: Response): Promise<OracleResponse> {
       .map((part) => part.text ?? "")
       .filter(Boolean)
       .join("") ?? "";
-  // Adaptive thinking can consume the entire output budget before the first text block.
-  const exhausted = json.stop_reason === "max_tokens" && !outputText.trim();
+  const limit = claudeLimitReason(json.stop_reason);
   // Messages reports uncached input separately. Oracle's input total includes the cache.
   const cached = json.usage?.cache_read_input_tokens ?? 0;
   const hourWrites = json.usage?.cache_creation?.ephemeral_1h_input_tokens ?? 0;
@@ -87,16 +97,11 @@ async function parseClaudeResponse(raw: Response): Promise<OracleResponse> {
   const output = json.usage?.output_tokens ?? 0;
   return {
     id: json.id ?? `claude-${Date.now()}`,
-    status: exhausted ? "incomplete" : "completed",
-    ...(exhausted && {
-      incomplete_details: {
-        reason:
-          "Claude reached max_tokens before answering. Raise --max-output or lower --reasoning-effort.",
-      },
-    }),
+    status: limit ? "incomplete" : "completed",
+    ...(limit && { incomplete_details: { reason: limit } }),
     output_text: [outputText],
     output: [{ type: "text", text: outputText }],
-    usage: {
+    usage: json.usage && {
       input_tokens: input,
       input_tokens_details: {
         cached_tokens: cached,

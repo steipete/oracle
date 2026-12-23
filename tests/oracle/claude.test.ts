@@ -95,6 +95,34 @@ describe("claude client", () => {
     },
   );
 
+  test.each([
+    ["max_tokens", "--max-output"],
+    ["model_context_window_exceeded", "context window"],
+  ])("retains partial answer text when Claude stops at %s", async (stopReason, reason) => {
+    vi.stubGlobal("fetch", async () =>
+      Response.json({
+        stop_reason: stopReason,
+        content: [
+          { type: "thinking", thinking: "" },
+          { type: "text", text: "Partial" },
+        ],
+      }),
+    );
+    const model = "claude-sonnet-5-6";
+    const stream = await createClaudeClient("synthetic", model).responses.stream({
+      ...mockBody,
+      model,
+    });
+    const chunks = [];
+    for await (const chunk of stream) chunks.push(chunk.delta);
+    expect(chunks).toEqual(["Partial"]);
+    expect(await stream.finalResponse()).toMatchObject({
+      status: "incomplete",
+      incomplete_details: { reason: expect.stringContaining(reason) },
+      output_text: ["Partial"],
+    });
+  });
+
   test("createClaudeClient reports empty responses clearly", async () => {
     vi.stubGlobal(
       "fetch",

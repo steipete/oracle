@@ -6,6 +6,7 @@ describe("formatSessionTableRow", () => {
     ["claude-opus-5-5", 0.82],
     ["claude-sonnet-5-5", 0.41],
     ["claude-haiku-5-5", 0.1025],
+    ["anthropic/claude-haiku-5.5", 0.1025],
   ] as const)(
     "keeps the saved %s ID and uses its rates only when cost is missing",
     (model, cost) => {
@@ -24,6 +25,12 @@ describe("formatSessionTableRow", () => {
       };
       expect(formatSessionTableRow(session)).toContain(model);
       expect(resolveSessionCost(session)).toBeCloseTo(cost, 10);
+      expect(
+        resolveSessionCost({
+          ...session,
+          options: { modelOverrides: { [model]: { pricing: null } } },
+        }),
+      ).toBeNull();
       expect(resolveSessionCost({ ...session, usage: { ...session.usage, cost: 0.09 } })).toBe(
         0.09,
       );
