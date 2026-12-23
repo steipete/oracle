@@ -101,6 +101,8 @@ Notes:
 
 ### Current ChatGPT layouts
 
+In the Advanced model picker, Oracle reads the checked radio to identify the active model. The Model button can list several versions at once.
+
 Browser mode recognizes the Chat/Work layout as well as the older conversation markup, including Japanese effort triggers, assistant copy/regenerate controls, and completion announcements. New chats switch to Chat when necessary; an existing Work conversation is still rejected during follow-up. Submitted prompt identity and Markdown capture use the same conversation markers across initial capture and recovery.
 
 For text-only prompts, Oracle waits up to 20 seconds for Send to become available before falling back to Enter. If the button disappears during measurement, Oracle waits for stable coordinates before sending. If a button appears but never settles, Oracle stops to avoid a duplicate submission.

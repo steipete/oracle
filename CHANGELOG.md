@@ -6,6 +6,7 @@
 
 - Browser: find GPT-6 under Older models and verify its Power slider. Prefer the exact model over Latest and recognize Light on the six-position Power slider. Thanks @postoso (#659) and @alexph-dev (#647).
 - Browser: archive only the chat created by the run and ignore unrelated Restore controls and unarchive notices. Thanks @SebTardif (#589).
+- Browser: use the checked model when the Advanced menu lists every option, so Oracle switches to the requested version and reports it accurately. Thanks @SebTardif (#583).
 
 ## 0.28.0 - 2026-12-23
 

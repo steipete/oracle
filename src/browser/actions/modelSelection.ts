@@ -735,7 +735,13 @@ function buildModelSelectionExpression(
         const checked = findCheckedAdvancedModelRadio(parentMenu);
         return Boolean(checked && gpt6RadioMatches(checked, parentMenu));
       }
-      const label = normalizeText(pickerNodeLabel(opener));
+      const openerLabel = normalizeText(pickerNodeLabel(opener));
+      // The opener text lists every radio, so a substring match would report GPT-6 or an
+      // earlier version selected while another radio is checked.
+      const checkedText = checkedAdvancedModelRadioText(parentMenu);
+      const checkedLabel = normalizeText(checkedText);
+      // Localized labels can normalize to an empty ASCII string.
+      const label = checkedText ? checkedLabel : openerLabel;
       const version = versionFromLabel(label);
       if (desiredVersion && version !== desiredVersion) return false;
       if (desiredModelVariant && !label.split(' ').includes(desiredModelVariant)) return false;
@@ -743,12 +749,10 @@ function buildModelSelectionExpression(
       if (wantsInstant) return label.includes('instant');
       if (wantsThinking) return Boolean(desiredVersion) && !labelHasProWord(label);
       if (desiredVersion) return true;
-      const checkedAdvancedRadio = findCheckedAdvancedModelRadio(parentMenu);
-      if (checkedAdvancedRadio) {
-        const checkedLabel = checkedAdvancedRadio.textContent ?? '';
-        return normalizedTokens.some((token) => token && normalizeText(checkedLabel) === token);
+      if (checkedText) {
+        return normalizedTokens.some((token) => token && checkedLabel === token);
       }
-      return normalizedTokens.some((token) => token && label.includes(token));
+      return normalizedTokens.some((token) => token && openerLabel.includes(token));
     };
     const findCheckedAdvancedModelRadio = (menu = null) => {
       const scope = menu || findUnifiedPickerMenu() || document;
@@ -762,16 +766,22 @@ function buildModelSelectionExpression(
         null
       );
     };
+    const checkedAdvancedModelRadioText = (menu = null) => {
+      const radio = findCheckedAdvancedModelRadio(menu);
+      if (radio?.getAttribute?.('role') !== 'menuitemradio') return '';
+      return (radio.textContent ?? '').trim();
+    };
     const getAdvancedModelLabel = () => {
-      const opener = findModelSubmenuOpener(findUnifiedPickerMenu());
+      const menu = findUnifiedPickerMenu();
+      const checkedLabel = checkedAdvancedModelRadioText(menu);
+      if (checkedLabel) return checkedLabel;
+      const opener = findModelSubmenuOpener(menu);
       if (!opener) return '';
       const raw = (opener.textContent ?? '').trim();
       const normalized = normalizeText(pickerNodeLabel(opener));
       const version = versionFromLabel(normalized);
       if (!version) {
-        const checkedAdvancedRadio = findCheckedAdvancedModelRadio(findUnifiedPickerMenu());
-        const checkedLabel = (checkedAdvancedRadio?.textContent ?? '').trim();
-        return checkedLabel || raw;
+        return raw;
       }
       const [major, minor] = version.split('-');
       const suffix = normalized.split(' ').includes('sol') ? ' Sol' : '';
