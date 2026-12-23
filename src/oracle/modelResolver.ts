@@ -6,7 +6,7 @@ import type {
   ModelOverridesConfig,
   ReasoningEffort,
 } from "./types.js";
-import { countTokensGpt5Pro, MODEL_CONFIGS, PRO_MODELS } from "./config.js";
+import { countTokensGpt5Pro, getBundledModelConfig, MODEL_CONFIGS, PRO_MODELS } from "./config.js";
 import { pricingFromUsdPerToken } from "tokentally";
 
 const OPENROUTER_DEFAULT_BASE = "https://openrouter.ai/api/v1";
@@ -147,7 +147,7 @@ export async function resolveModelConfig(
     modelOverrides?: ModelOverridesConfig;
   } = {},
 ): Promise<ModelConfig> {
-  const known = isKnownModel(model) ? MODEL_CONFIGS[model] : undefined;
+  const known = getBundledModelConfig(model);
   const { openRouterApiKey, baseUrl, modelOverrides } = options;
   if (known && !openRouterApiKey && !isOpenRouterBaseUrl(baseUrl)) {
     return applyModelOverride(known, model, modelOverrides);
@@ -160,19 +160,28 @@ export async function resolveModelConfig(
     supportsSearch: known?.supportsSearch ?? true,
     pricing: known?.pricing ?? null,
   };
+  // A bundled OpenRouter ID is usable even if the catalog is unavailable.
+  if (known?.openRouterId) config.apiModel = known.openRouterId;
   if (openRouterApiKey) {
     const fetcher = options.fetcher ?? globalThis.fetch.bind(globalThis);
     try {
       const catalog = await fetchOpenRouterCatalog(openRouterApiKey, fetcher);
-      const targetId = mapToOpenRouterId(model, catalog, known?.provider);
+      const targetId = known?.openRouterId ?? mapToOpenRouterId(model, catalog, known?.provider);
       const info = catalog.find((entry) => entry.id === targetId);
       const pricing = info && openRouterPricing(info.pricing);
       config.apiModel = targetId;
       config.openRouterId = targetId;
-      config.inputLimit = info?.context_length ?? config.inputLimit;
-      config.pricing = pricing ?? config.pricing;
+      if (info?.context_length != null) {
+        config.inputLimit = config.pricing?.longContext
+          ? Math.min(config.inputLimit, info.context_length)
+          : info.context_length;
+      }
+      // The catalog's base rates alone don't describe Claude cache or long-context pricing.
+      if (pricing) {
+        config.pricing = known?.openRouterId ? { ...config.pricing, ...pricing } : pricing;
+      }
     } catch {
-      // An unavailable catalog must not prevent a request with the original model ID.
+      // Keep the locally resolved ID and rates when the catalog is unavailable.
     }
   }
   return applyModelOverride(config, model, modelOverrides);
@@ -199,7 +208,7 @@ export function resolveOverriddenApiModel(
   model: ModelName,
   overrides?: ModelOverridesConfig,
 ): string | undefined {
-  if (!overrides || !isKnownModel(model)) return undefined;
+  if (!overrides || !getBundledModelConfig(model)) return undefined;
   const override: unknown = overrides[model];
   if (!isRecord(override)) return undefined;
   if (typeof override.apiModel === "string" && override.apiModel.trim() !== "") {
@@ -214,7 +223,7 @@ export function applyModelOverride(
   model: ModelName,
   overrides?: ModelOverridesConfig,
 ): ModelConfig {
-  if (!overrides || !isKnownModel(model)) return base;
+  if (!overrides || !getBundledModelConfig(model)) return base;
   const override: unknown = overrides[model];
   if (!isRecord(override)) return base;
 

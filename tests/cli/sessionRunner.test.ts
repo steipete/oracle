@@ -517,6 +517,47 @@ describe("performSessionRun", () => {
     logSpy.mockRestore();
   });
 
+  test("includes billed incomplete answers in a partial panel's total", async () => {
+    const usage = {
+      inputTokens: 10,
+      outputTokens: 5,
+      reasoningTokens: 0,
+      totalTokens: 15,
+      cost: 0.00014,
+    };
+    const models = ["claude-opus-5-6", "claude-opus-5-5"];
+    const sessionMeta = {
+      ...baseSessionMeta,
+      model: models[0],
+      models: models.map((model) => ({ model, status: "running" as const })),
+    };
+    sessionStoreMock.readSession.mockResolvedValue(sessionMeta);
+    sessionStoreMock.readModelLog.mockResolvedValue("Answer:\npartial");
+    vi.mocked(runMultiModelApiSession).mockResolvedValue({
+      fulfilled: [{ model: models[0], usage, answerText: "OK", logPath: "log-ok" }],
+      rejected: [
+        {
+          model: models[1],
+          reason: new OracleResponseError("limit", { status: "incomplete" }, usage),
+        },
+      ],
+      elapsedMs: 10,
+    });
+    await performSessionRun({
+      sessionMeta,
+      runOptions: { ...baseRunOptions, model: models[0], models, partialMode: "ok" },
+      mode: "api",
+      cwd: "/tmp",
+      log,
+      write,
+      version: cliVersion,
+    });
+    expect(sessionStoreMock.updateSession.mock.calls.at(-1)?.[1]).toMatchObject({
+      status: "partial",
+      usage: { totalTokens: 30, cost: 0.00028 },
+    });
+  });
+
   test("allows partial multi-model success when requested", async () => {
     const sessionMeta = {
       ...baseSessionMeta,
@@ -2384,7 +2425,14 @@ describe("performSessionRun", () => {
 
   test("records response metadata when runOracle throws OracleResponseError", async () => {
     const errorResponse: OracleResponse = { id: "resp-error", output: [], usage: {} };
-    vi.mocked(runOracle).mockRejectedValue(new OracleResponseError("boom", errorResponse));
+    const usage = {
+      inputTokens: 2,
+      outputTokens: 3,
+      reasoningTokens: 0,
+      totalTokens: 5,
+      cost: 0.001,
+    };
+    vi.mocked(runOracle).mockRejectedValue(new OracleResponseError("boom", errorResponse, usage));
 
     await expect(
       performSessionRun({
@@ -2402,6 +2450,7 @@ describe("performSessionRun", () => {
     expect(finalUpdate).toMatchObject({
       status: "error",
       response: expect.objectContaining({ responseId: "resp-error" }),
+      usage,
     });
     expect(sessionStoreMock.updateModelRun).toHaveBeenCalledWith(
       baseSessionMeta.id,

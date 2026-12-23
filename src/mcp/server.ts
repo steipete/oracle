@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import "dotenv/config";
+import { runMcpCli } from "../cli/mcpCommand.js";
 import process from "node:process";
 import { pathToFileURL } from "node:url";
 import { McpServer } from "@modelcontextprotocol/server";
@@ -35,6 +35,7 @@ export function createMcpServer(): McpServer {
 }
 
 export async function startMcpServer(): Promise<void> {
+  await import("dotenv/config");
   serveStdio(createMcpServer, {
     legacy: "serve",
     onerror: (error) => console.error("MCP transport error:", error),
@@ -49,7 +50,7 @@ export function shouldStartMcpServerFromModule(
 }
 
 if (shouldStartMcpServerFromModule()) {
-  startMcpServer().catch((error) => {
+  runMcpCli().catch((error) => {
     console.error("Failed to start oracle-mcp:", error);
     process.exitCode = 1;
   });

@@ -1,6 +1,11 @@
 import { APIConnectionError, APIConnectionTimeoutError, APIUserAbortError } from "openai";
 import { APIError } from "openai/error";
-import type { OracleResponse, OracleResponseMetadata, TransportFailureReason } from "./types.js";
+import type {
+  OracleResponse,
+  OracleResponseMetadata,
+  TransportFailureReason,
+  UsageSummary,
+} from "./types.js";
 import { formatElapsed } from "./format.js";
 
 export type OracleUserErrorCategory =
@@ -88,11 +93,13 @@ export class OracleTransportError extends Error {
 export class OracleResponseError extends Error {
   readonly metadata: OracleResponseMetadata;
   readonly response?: OracleResponse;
+  readonly usage?: UsageSummary;
 
-  constructor(message: string, response?: OracleResponse) {
+  constructor(message: string, response?: OracleResponse, usage?: UsageSummary) {
     super(message);
     this.name = "OracleResponseError";
     this.response = response;
+    this.usage = usage;
     this.metadata = extractResponseMetadata(response);
   }
 }

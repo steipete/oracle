@@ -1,8 +1,9 @@
 import chalk from "chalk";
 import kleur from "kleur";
-import { MODEL_CONFIGS } from "../oracle.js";
+import { getBundledModelConfig } from "../oracle/config.js";
+import { applyModelOverride } from "../oracle/modelResolver.js";
 import type { SessionMetadata } from "../sessionStore.js";
-import { estimateUsdCost } from "tokentally";
+import { estimateModelCost } from "../oracle/pricing.js";
 import { formatSessionExecutionLabel } from "./sessionLifecycle.js";
 import { resolveSessionBrowserModelDisplayName } from "../browser/modelDisplay.js";
 
@@ -65,23 +66,15 @@ export function resolveSessionCost(meta: SessionMetadata): number | null {
   if (meta.usage?.cost != null) {
     return meta.usage.cost;
   }
-  if (!meta.model || !meta.usage) {
+  // A multi-model total cannot be priced using only the primary model.
+  if (!meta.model || !meta.usage || (meta.models?.length ?? 0) > 1) {
     return null;
   }
-  const pricing = MODEL_CONFIGS[meta.model as keyof typeof MODEL_CONFIGS]?.pricing;
-  if (!pricing) {
-    return null;
-  }
-  const input = meta.usage.inputTokens ?? 0;
-  const output = meta.usage.outputTokens ?? 0;
+  const config = getBundledModelConfig(meta.model);
+  if (!config) return null;
+  const { pricing } = applyModelOverride(config, meta.model, meta.options?.modelOverrides);
   const cost =
-    estimateUsdCost({
-      usage: { inputTokens: input, outputTokens: output },
-      pricing: {
-        inputUsdPerToken: pricing.inputPerToken,
-        outputUsdPerToken: pricing.outputPerToken,
-      },
-    })?.totalUsd ?? 0;
+    estimateModelCost(pricing, meta.usage.inputTokens ?? 0, meta.usage.outputTokens ?? 0) ?? 0;
   return cost > 0 ? cost : null;
 }
 

@@ -81,7 +81,10 @@ export function buildRequestBody({
         ],
       },
     ],
-    tools: searchEnabled ? [{ type: searchToolType }] : undefined,
+    tools:
+      searchEnabled && modelConfig.supportsSearch !== false
+        ? [{ type: searchToolType }]
+        : undefined,
     reasoning,
     max_output_tokens: maxOutputTokens,
     background: background ? true : undefined,

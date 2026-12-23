@@ -2,13 +2,45 @@
 
 ## Unreleased
 
+- Browser: use the checked model when the Advanced menu lists every option, so Oracle switches to the requested version and reports it accurately. Thanks @SebTardif (#583).
+
+## 0.28.0 - 2026-12-23
+
+**Highlights:** Claude now defaults to Opus 5.6 and Sonnet 5.6. To stay on 5.5, use `--model claude-opus-5-5` or `--model claude-sonnet-5-5`.
+
+- Claude API now selects Opus 5.6 for `claude` and `opus`, and Sonnet 5.6 for `sonnet`. Both default to medium effort. Explicit 5.5 IDs keep their defaults. Oracle uses the corresponding dotted IDs on OpenRouter and flags answers cut short by output or context limits. Cost estimates include reported cache usage and apply Haiku 5.5’s higher rates to the whole request above 100,000 input tokens.
+- API: Oracle no longer reserves 4,000 tokens for web search on Claude and other models without search support.
+
+[npm](https://www.npmjs.com/package/@steipete/oracle/v/0.28.0) · [Registry tarball](https://registry.npmjs.org/@steipete/oracle/-/oracle-0.28.0.tgz) · [Integrity metadata](https://registry.npmjs.org/@steipete%2foracle/0.28.0) · [0.28.0 candidate CI](https://github.com/steipete/oracle/actions/runs/51358250172)
+
+## 0.27.3 - 2026-12-22
+
+**Highlights:** Fixed a data loss bug that could delete your entire session history when you asked for help or passed an empty session ID (#693, #695).
+
+Since Oracle’s first npm release (1.0.0, before the switch to 0.x), `oracle status --clear --all --model --help` and `oracle status "" --clear --all` could both delete every session. The same bug affected `oracle session`. Oracle now shows help or rejects the empty ID before deleting anything.
+
+**Update your scripts.** Omit an option when it has no value instead of passing an empty string. If a session ID is empty, stop the script. Omitting the ID from `--clear --all` still deletes every session.
+
+- CLI: prevent `status --clear --all` and `session --clear --all` from deleting the entire session history when an ID is blank or a missing option value swallows help or another flag. Reject blank inputs and unsupported `--model` filters on cleanup. Help exits before startup. Negative numbers and prompts such as `--prompt "- list the bugs"` still work.
+- Docs: remove the outdated model recommendation from CLI help and clarify which model `--model claude` selects.
+
+[npm](https://www.npmjs.com/package/@steipete/oracle/v/0.27.3) · [Registry tarball](https://registry.npmjs.org/@steipete/oracle/-/oracle-0.27.3.tgz) · [Integrity metadata](https://registry.npmjs.org/@steipete%2foracle/0.27.3) · [CI proof](https://github.com/steipete/oracle/actions/runs/51191099311)
+
+## 0.27.2 - 2026-12-22
+
+**Highlights:** Oracle no longer saves an empty answer as a success when a gateway sends no chat chunks, and it verifies thinking time in ChatGPT’s new slider layout. Thanks @postoso for the browser fix.
+
+- API: report a gateway that sends no streaming chat chunks instead of saving an empty answer as a success.
+- Browser: verify thinking time when ChatGPT nests the Power row inside the slider, including when Pro is already selected. Thanks @postoso (#652).
 - CLI: emit parseable JSON for API and browser previews, show the assembled API prompt in full previews, and apply file limits and request overhead consistently. Reject conflicting preview and clipboard flags.
 - Sessions: count the files selected by globs and exclusions, and show where the request was actually saved with `session --path`.
-- API: report a gateway that sends no streaming chat chunks instead of saving an empty answer as a success.
+- Docs: remove a stale `oracle serve` token from debugging examples (#689).
 - Docs: wrap long option and environment variable names so reference tables fit narrow screens.
 - Dependencies: update OpenAI, Google GenAI, DevTools and pnpm while preserving Gemini preview endpoints and Node 24 proxy support.
-- Browser: verify thinking time when ChatGPT nests the Power row inside the slider, including when Pro is already selected. Thanks @postoso (#652).
-- Browser: use the checked model when the Advanced menu lists every option, so Oracle switches to the requested version and reports it accurately. Thanks @SebTardif (#583).
+
+**Known issue:** Selecting GPT-6 under “Older models” in ChatGPT can still fail in browser mode (#659, #647). The fix in #690 is awaiting a test with a signed-in account. API mode is unaffected.
+
+[npm](https://www.npmjs.com/package/@steipete/oracle/v/0.27.2) · [Registry tarball](https://registry.npmjs.org/@steipete/oracle/-/oracle-0.27.2.tgz) · [Integrity metadata](https://registry.npmjs.org/@steipete%2foracle/0.27.2) · [CI proof](https://github.com/steipete/oracle/actions/runs/51127075637)
 
 ## 0.27.1 - 2026-12-21
 

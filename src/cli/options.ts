@@ -228,8 +228,8 @@ function resolveCurrentModelAlias(normalized: string): ModelName | undefined {
   if (normalized === "claude") return DEFAULT_CLAUDE_MODEL;
   if (normalized === "gemini") return DEFAULT_GEMINI_MODEL;
   const aliases: Record<string, ModelName> = {
-    sonnet: "claude-sonnet-5-5",
-    opus: "claude-opus-5-5",
+    sonnet: "claude-sonnet-5-6",
+    opus: DEFAULT_CLAUDE_MODEL,
     haiku: "claude-haiku-5-5",
     fable: "claude-fable-5-2",
     "claude-sonnet-4-6": "claude-4.6-sonnet",

@@ -107,6 +107,21 @@ describe("applyModelOverride", () => {
 });
 
 describe("resolveModelConfig with modelOverrides", () => {
+  it.each([null, { inputPerToken: 1e-6, outputPerToken: 2e-6 }])(
+    "honors explicit pricing %j on a bundled qualified Claude ID",
+    async (pricing) => {
+      const model = "anthropic/claude-haiku-5.5";
+      const config = await resolveModelConfig(model, {
+        openRouterApiKey: "fixture-override",
+        fetcher: async () => Response.json({ data: [] }),
+        modelOverrides: { [model]: { pricing, inputLimit: 300_000 } },
+      });
+      expect(config.apiModel).toBe(model);
+      expect(config.inputLimit).toBe(300_000);
+      expect(config.pricing).toEqual(pricing);
+    },
+  );
+
   it("applies overrides for a known model on a custom (non-OpenRouter) endpoint", async () => {
     const config = await resolveModelConfig(KNOWN_MODEL, {
       baseUrl: "https://my-gateway.example/v1",
