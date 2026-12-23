@@ -10,6 +10,7 @@ import {
   createFileSections,
   MODEL_CONFIGS,
   buildRequestBody,
+  estimateRequestTokens,
   extractTextOutput,
   formatUSD,
   formatNumber,
@@ -589,6 +590,25 @@ describe("oracle utility helpers", () => {
     expect(withSearch.tools).toEqual([{ type: "web_search_preview" }]);
     expect(withSearch.reasoning).toEqual({ effort: "high" });
   });
+
+  test.each(["claude-opus-5-6", "gpt-5.4"] as const)(
+    "only budgets for supported search tools on %s",
+    (model) => {
+      const modelConfig = MODEL_CONFIGS[model];
+      const params = { modelConfig, systemPrompt: "sys", userPrompt: "user" };
+      const request = buildRequestBody({ ...params, searchEnabled: true });
+      const withoutSearch = buildRequestBody({ ...params, searchEnabled: false });
+      const estimate = estimateRequestTokens(request, modelConfig);
+      const baseline = estimateRequestTokens(withoutSearch, modelConfig);
+      if (model === "claude-opus-5-6") {
+        expect(request.tools).toBeUndefined();
+        expect(estimate).toBe(baseline);
+      } else {
+        expect(request.tools).toEqual([{ type: "web_search_preview" }]);
+        expect(estimate).toBeGreaterThanOrEqual(baseline + 4_000);
+      }
+    },
+  );
 
   test("extractTextOutput combines multiple event styles", () => {
     const responseWithOutputText = {
