@@ -11,6 +11,8 @@ export type KnownModelName =
   | "gpt-5.6-terra"
   | "gpt-5.6-luna"
   | "claude-fable-5-2"
+  | "claude-opus-5-6"
+  | "claude-sonnet-5-6"
   | "claude-opus-5-5"
   | "claude-sonnet-5-5"
   | "claude-haiku-5-5"
@@ -106,6 +108,8 @@ export interface ModelConfig {
     inputPerToken: number;
     cachedInputPerToken?: number;
     cacheWritePerToken?: number;
+    cacheWrite1hPerToken?: number;
+    longContext?: { aboveInputTokens: number; multiplier: number };
     outputPerToken: number;
   } | null;
   reasoning: { effort: ReasoningEffort } | null;
@@ -381,7 +385,11 @@ export interface OracleResponse {
   incomplete_details?: { reason?: string };
   usage?: {
     input_tokens?: number;
-    input_tokens_details?: { cached_tokens?: number; cache_write_tokens?: number };
+    input_tokens_details?: {
+      cached_tokens?: number;
+      cache_write_tokens?: number;
+      cache_write_1h_tokens?: number;
+    };
     output_tokens?: number;
     reasoning_tokens?: number;
     output_tokens_details?: { reasoning_tokens?: number };

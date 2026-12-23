@@ -3508,6 +3508,7 @@ describe("unified Intelligence picker with Advanced -> Effort submenu", () => {
     "4-tier Pro": FOUR_TIER_PRO,
     "4-tier Extra High": FOUR_TIER_EXTRA_HIGH,
     "6-tier Default": SIX_TIER_DEFAULT,
+    "6-tier Light": ["Instant", "Medium", "High", "Light", "Medium", "Pro"],
   };
   const RIGHT = "ArrowRight";
   const LEFT = "ArrowLeft";
@@ -3537,6 +3538,14 @@ describe("unified Intelligence picker with Advanced -> Effort submenu", () => {
       [RIGHT, RIGHT, LEFT, LEFT],
       1,
     ],
+    ["6-tier Light", 2, "pro", null, "switched", "Pro", Array(3).fill(RIGHT), 5],
+    ["6-tier Light", 0, "pro", null, "switched", "Pro", Array(5).fill(RIGHT), 5],
+    ["6-tier Light", 3, "standard", null, "switched", "Medium", [RIGHT], 4],
+    ["6-tier Light", 4, "light", null, "switched", "Light", [LEFT], 3],
+    ["6-tier Light", 5, "standard", null, "switched", "Medium", [LEFT], 4],
+    ["6-tier Light", 4, "extended", null, "option-disabled", "Extended", [], 4],
+    ["6-tier Light", 1, "standard", "latest", "switched", "Medium", [RIGHT, RIGHT, RIGHT], 4],
+    ["6-tier Light", 2, "pro", "gpt-5.6-sol", "option-disabled", "Pro", [], 2],
     ["6-tier Default", 5, "pro", null, "already-selected", "Pro", [], 5],
     ["6-tier Default", 0, "pro", null, "switched", "Pro", Array(5).fill(RIGHT), 5],
     ["6-tier Default", 1, "pro", null, "switched", "Pro", Array(4).fill(RIGHT), 5],

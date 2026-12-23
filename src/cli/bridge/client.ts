@@ -13,7 +13,7 @@ import { readUserConfigFile, writeUserConfigFile } from "../../bridge/userConfig
 import { checkRemoteHealth } from "../../remote/health.js";
 
 export interface BridgeClientCliOptions {
-  connect?: string;
+  connect: string;
   writeConfig?: boolean;
   config?: string;
   test?: boolean;
@@ -21,14 +21,7 @@ export interface BridgeClientCliOptions {
 }
 
 export async function runBridgeClient(options: BridgeClientCliOptions): Promise<void> {
-  const connectRaw = options.connect?.trim();
-  if (!connectRaw) {
-    throw new Error(
-      "Missing --connect. Provide a connection string or a bridge-connection.json path.",
-    );
-  }
-
-  const { remoteHost, remoteToken, tunnel } = await resolveConnection(connectRaw);
+  const { remoteHost, remoteToken, tunnel } = await resolveConnection(options.connect.trim());
 
   if (options.test !== false) {
     const health = await checkRemoteHealth({
@@ -52,7 +45,7 @@ export async function runBridgeClient(options: BridgeClientCliOptions): Promise<
     );
   }
 
-  const configFilePath = options.config?.trim() || defaultConfigPath();
+  const configFilePath = options.config?.trim() ?? defaultConfigPath();
   if (options.writeConfig !== false) {
     const { config } = await readUserConfigFile(configFilePath);
     const next: UserConfig = { ...config, browser: { ...config.browser } };

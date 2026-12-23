@@ -797,7 +797,10 @@ function buildModelSelectionExpression(
       const top = radios(menu).filter(row => row.closest('[role="menu"]') === menu);
       // A radio beside Power can be a summary. Once the list opens, its toggle can stay visible.
       const simple = menu.querySelector?.('[data-model-picker-view="simple"]');
-      if (MODEL_STRATEGY !== 'current' && simple && !openers.length && top.every(row => simple.contains(row))) {
+      const summaryOnly = top.length === 1 && top[0].getAttribute('aria-checked') === 'true' &&
+        !top[0].closest('[data-model-picker-view="models"], [data-model-picker-view="advanced"]');
+      if (MODEL_STRATEGY !== 'current' && simple && !openers.length &&
+          (summaryOnly || top.every(row => simple.contains(row)))) {
         const toggle = simple.querySelector('[data-model-picker-view-toggle]');
         if (toggle && isVisibleElement(toggle)) return { toggle };
       }

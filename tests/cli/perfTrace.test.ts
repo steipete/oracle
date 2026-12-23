@@ -87,49 +87,21 @@ describe("CLI performance traces", () => {
     ).toBe("1");
   });
 
-  test(
-    "writes trace for help early exits",
-    async () => {
+  test.each(["--perf-trace", "--perf-trace-path"])(
+    "does not write %s on help",
+    async (flag) => {
       const tmp = await mkdtemp(path.join(os.tmpdir(), "oracle-perf-trace-"));
-      const tracePath = path.join(tmp, "help-trace.json");
-
-      const { stdout } = await execFileAsync(
-        process.execPath,
-        ["--import", "tsx", CLI_ENTRY, `--perf-trace=${tracePath}`, "--help"],
-        { timeout: CLI_TIMEOUT },
-      );
-
-      expect(stdout).toContain("Oracle CLI");
-      const trace = JSON.parse(await readFile(tracePath, "utf8")) as {
-        totalMs: number;
-        events: Array<{ name: string; ms: number }>;
-      };
-      expect(trace.totalMs).toBeGreaterThan(0);
-      expect(trace.events.map((event) => event.name)).toEqual(
-        expect.arrayContaining(["cli-module-ready", "first-output", "exit"]),
-      );
-
-      await rm(tmp, { recursive: true, force: true });
-    },
-    CLI_TIMEOUT,
-  );
-
-  test(
-    "accepts equals form for explicit trace path",
-    async () => {
-      const tmp = await mkdtemp(path.join(os.tmpdir(), "oracle-perf-trace-"));
-      const tracePath = path.join(tmp, "equals-trace.json");
-
-      await execFileAsync(
-        process.execPath,
-        ["--import", "tsx", CLI_ENTRY, `--perf-trace-path=${tracePath}`, "--help"],
-        { timeout: CLI_TIMEOUT },
-      );
-
-      const trace = JSON.parse(await readFile(tracePath, "utf8")) as { totalMs: number };
-      expect(trace.totalMs).toBeGreaterThan(0);
-
-      await rm(tmp, { recursive: true, force: true });
+      try {
+        const { stdout } = await execFileAsync(
+          process.execPath,
+          ["--import", "tsx", CLI_ENTRY, `${flag}=${path.join(tmp, "help.json")}`, "--help"],
+          { timeout: CLI_TIMEOUT },
+        );
+        expect(stdout).toContain("Oracle CLI");
+        expect(await readdir(tmp)).toEqual([]);
+      } finally {
+        await rm(tmp, { recursive: true, force: true });
+      }
     },
     CLI_TIMEOUT,
   );
@@ -142,7 +114,7 @@ describe("CLI performance traces", () => {
 
       const { stdout, stderr } = await execFileAsync(
         process.execPath,
-        ["--import", "tsx", CLI_ENTRY, "--perf-trace", "--perf-trace-path", tracePath],
+        ["--import", "tsx", CLI_ENTRY, `--perf-trace=${tracePath}`],
         { timeout: CLI_TIMEOUT },
       );
 
@@ -178,7 +150,7 @@ describe("CLI performance traces", () => {
         ),
       ).rejects.toMatchObject({
         code: 1,
-        stderr: expect.stringContaining("option '--perf-trace-path <path>' argument missing"),
+        stderr: expect.stringContaining("--perf-trace-path needs a value"),
       });
 
       expect((await readdir(tmp)).some((entry) => entry.startsWith(".oracle-perf-"))).toBe(false);
@@ -214,8 +186,7 @@ describe("CLI performance traces", () => {
           "--no-background",
           "--dry-run",
           "summary",
-          "-p",
-          `--perf-trace=${traceTarget}`,
+          `--prompt=--perf-trace=${traceTarget}`,
         ],
         { cwd: tmp, env, timeout: CLI_TIMEOUT },
       );

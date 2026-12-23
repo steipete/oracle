@@ -24,6 +24,8 @@ const currentModels = [
   "gpt-5.6-terra",
   "gpt-5.6-luna",
   "claude-fable-5-2",
+  "claude-opus-5-6",
+  "claude-sonnet-5-6",
   "claude-opus-5-5",
   "claude-sonnet-5-5",
   "claude-haiku-5-5",
@@ -42,14 +44,18 @@ describe("current public model catalog", () => {
     expect(DEFAULT_MODEL).toBe("gpt-6.3-astra");
     expect(resolveApiModel("latest")).toBe(DEFAULT_MODEL);
     expect(resolveApiModel("claude")).toBe(DEFAULT_CLAUDE_MODEL);
+    expect(DEFAULT_CLAUDE_MODEL).toBe("claude-opus-5-6");
     expect(resolveApiModel("gemini")).toBe(DEFAULT_GEMINI_MODEL);
     expect(resolveApiModel("Claude Sonnet 5.5")).toBe("claude-sonnet-5-5");
+    expect(resolveApiModel("Claude Opus 5.5")).toBe("claude-opus-5-5");
+    expect(resolveApiModel("Claude Sonnet 5.6")).toBe("claude-sonnet-5-6");
+    expect(resolveApiModel("Claude Opus 5.6")).toBe("claude-opus-5-6");
     expect(resolveApiModel("GPT-6.2 Sol")).toBe("gpt-6.2-sol");
     expect(resolveApiModel("GPT-6.3 Astra")).toBe(DEFAULT_MODEL);
     expect(inferModelFromLabel("GPT-6.3 Astra")).toBe(DEFAULT_MODEL);
     expect(inferModelFromLabel("GPT-6.2 Astra")).toBe("gpt-6.2-astra");
     expect(resolveApiModel("haiku")).toBe("claude-haiku-5-5");
-    expect(resolveApiModel("opus")).toBe("claude-opus-5-5");
+    expect(resolveApiModel("opus")).toBe(DEFAULT_CLAUDE_MODEL);
     expect(normalizeThinkingTimeLevel("max")).toBe("max");
   });
   it.each(["GPT-6.3 Astra Pro", "gpt-6.3-astra-heavy", "gpt-6.3-astra-ultrafast"])(
@@ -115,37 +121,57 @@ describe("current public model catalog", () => {
       expect(() => resolveGeminiWebModel(model)).toThrow("Use --engine api");
     },
   );
-  it("forwards Claude adaptive effort, system instructions and the output budget", async () => {
-    const fetcher = vi.fn<typeof fetch>(async () =>
-      Response.json({
-        id: "synthetic",
-        content: [
-          { type: "thinking", thinking: "internal" },
-          { type: "text", text: "OK" },
-        ],
-        usage: { input_tokens: 2, output_tokens: 3 },
-      }),
-    );
-    vi.stubGlobal("fetch", fetcher);
-    const config = MODEL_CONFIGS["claude-opus-5-5"];
-    const body = buildRequestBody({
-      modelConfig: config,
-      systemPrompt: "Synthetic system",
-      userPrompt: "OK",
-      searchEnabled: false,
-      maxOutputTokens: 123,
-      reasoningEffort: "max",
-    });
-    const result = await createClaudeClient("synthetic-key", config.model).responses.create(body);
-    const payload = JSON.parse(fetcher.mock.calls[0]![1]!.body as string);
-    expect(payload).toMatchObject({
-      model: config.model,
-      system: "Synthetic system",
-      max_tokens: 123,
-      thinking: { type: "adaptive" },
-      output_config: { effort: "max" },
-    });
-    expect(result.output_text).toEqual(["OK"]);
-    expect(result.usage?.total_tokens).toBe(5);
-  });
+  it.each([
+    ["claude-opus-5-6", "medium", 4, 20, 0.2],
+    ["claude-sonnet-5-6", "medium", 2, 10, 0.1],
+    ["claude-opus-5-5", "medium", 4, 20, 0.2],
+    ["claude-sonnet-5-5", "high", 2, 10, 0.1],
+    ["claude-fable-5-2", "high", 8, 40, 0.2],
+    ["claude-haiku-5-5", "medium", 0.1, 0.5, 0.01],
+  ] as const)(
+    "uses the documented default effort and rates for %s",
+    async (model, effort, input, output, read) => {
+      const fetcher = vi.fn<typeof fetch>(async () =>
+        Response.json({
+          id: "synthetic",
+          content: [
+            { type: "thinking", thinking: "", signature: "fixture" },
+            { type: "text", text: "OK" },
+          ],
+          usage: { input_tokens: 2, output_tokens: 3 },
+        }),
+      );
+      vi.stubGlobal("fetch", fetcher);
+      const config = MODEL_CONFIGS[model];
+      expect(config).toMatchObject({
+        inputLimit: model === "claude-haiku-5-5" ? 100_000 : 1_000_000,
+        maxOutputTokens: 128_000,
+        pricing: {
+          inputPerToken: input / 1_000_000,
+          outputPerToken: output / 1_000_000,
+          cachedInputPerToken: read / 1_000_000,
+        },
+      });
+      const body = buildRequestBody({
+        modelConfig: config,
+        systemPrompt: "Synthetic system",
+        userPrompt: "OK",
+        searchEnabled: false,
+        maxOutputTokens: 123,
+      });
+      const result = await createClaudeClient("synthetic-key", config.model).responses.create(body);
+      const payload = JSON.parse(fetcher.mock.calls[0]![1]!.body as string);
+      expect(payload).toEqual({
+        model,
+        system: "Synthetic system",
+        messages: [{ role: "user", content: "OK" }],
+        stream: false,
+        max_tokens: 123,
+        thinking: { type: "adaptive" },
+        output_config: { effort },
+      });
+      expect(result.output_text).toEqual(["OK"]);
+      expect(result.usage?.total_tokens).toBe(5);
+    },
+  );
 });

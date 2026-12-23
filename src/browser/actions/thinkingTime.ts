@@ -1143,6 +1143,14 @@ function buildThinkingTimeExpression(
           slot('extended', 'second'),
           slot('pro', 'second'),
         ],
+        [
+          slot('light', 'first'),
+          slot('standard', 'first'),
+          slot('extended', 'first'),
+          slot('light', 'second'),
+          slot('standard', 'second'),
+          slot('pro', 'second'),
+        ],
       ];
       // Preserve the legacy Pro-model + extended contract on unified pickers.
       const target = TARGET_MODEL_KIND === 'pro' && TARGET_LEVEL === 'extended' ? 'pro' : TARGET_LEVEL;
@@ -1155,8 +1163,13 @@ function buildThinkingTimeExpression(
           );
           return matched.length === 1 ? matched[0] : -1;
         }
-        if (allLevel.length === 1) return allLevel[0];
         const observedFamily = layout[currentIndex]?.family ?? null;
+        if (allLevel.length === 1) {
+          const family = layout[allLevel[0]].family;
+          // Pro is the endpoint of both shared layouts. A missing High must not switch families.
+          if (target !== 'pro' && family && observedFamily && family !== observedFamily) return -1;
+          return allLevel[0];
+        }
         if (!observedFamily) return null;
         const matched = allLevel.filter(
           (idx) => !layout[idx].family || layout[idx].family === observedFamily,

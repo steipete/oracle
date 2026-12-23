@@ -74,7 +74,7 @@ async function select({
   startingPill?: string;
   afterClickPill?: string;
   collapsedPill?: string;
-  simpleRadio?: boolean;
+  simpleRadio?: boolean | "sibling";
   keepSimple?: boolean;
   openWithConflict?: boolean;
   openSubmenu?: boolean;
@@ -139,10 +139,12 @@ async function select({
       badge,
     );
     const simple = new Control("div", { "data-model-picker-view": "simple" }, [toggle]);
-    if (simpleRadio) simple.append(radio(checked));
+    const summary = simpleRadio ? radio(checked) : null;
+    if (summary) (simpleRadio === "sibling" ? root : simple).append(summary);
     root.append(simple);
     toggle.onClick = () => {
       clicks.push("model");
+      summary?.remove();
       if (!keepSimple) simple.remove();
       if (!view.isConnected) root.append(view);
     };
@@ -317,12 +319,15 @@ describe("ChatGPT model views", () => {
       result: { status: "switched", label: "GPT-6" },
     });
   });
-  it("opens the model list even when the simple view shows the current radio", async () => {
-    expect(await select({ simpleRadio: true })).toEqual({
-      clicks: ["model", "older", "GPT-6"],
-      result: { status: "switched", label: "GPT-6" },
-    });
-  });
+  it.each([true, "sibling"] as const)(
+    "opens the model list with a current radio (%s)",
+    async (simpleRadio) => {
+      expect(await select({ simpleRadio })).toEqual({
+        clicks: ["model", "older", "GPT-6"],
+        result: { status: "switched", label: "GPT-6" },
+      });
+    },
+  );
   it("recognizes an already checked Older models radio", async () => {
     expect(await select({ checked: "GPT-6" })).toEqual({
       clicks: ["model", "older"],

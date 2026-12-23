@@ -138,6 +138,7 @@ describe("createDefaultClientFactory", () => {
     async (streaming) => {
       const usage = {
         prompt_tokens: 100,
+        prompt_tokens_details: { cached_tokens: 50, cache_write_tokens: 10 },
         completion_tokens: 80,
         completion_tokens_details: { reasoning_tokens: 60 },
         total_tokens: 180,
@@ -190,13 +191,96 @@ describe("createDefaultClientFactory", () => {
       expect(response).toMatchObject({
         id: "cmpl-test",
         output_text: ["ok"],
-        usage: { input_tokens: 100, output_tokens: 80, reasoning_tokens: 60, total_tokens: 180 },
+        usage: {
+          input_tokens: 100,
+          input_tokens_details: { cached_tokens: 50, cache_write_tokens: 10 },
+          output_tokens: 80,
+          reasoning_tokens: 60,
+          total_tokens: 180,
+        },
       });
 
       await client.responses.create({ ...request, reasoning: undefined });
       expect(create.mock.calls[1][0]).not.toHaveProperty("reasoning_effort");
     },
   );
+
+  test.each([true, false])(
+    "preserves incomplete Claude gateway text and usage (stream=%s)",
+    async (streaming) => {
+      const choice = {
+        finish_reason: "length",
+        delta: { content: "partial" },
+        message: { content: "partial" },
+      };
+      const usage = { prompt_tokens: 10, completion_tokens: 20, total_tokens: 30 };
+      async function* chunks() {
+        yield { choices: [choice] };
+        yield { choices: [], usage };
+      }
+      vi.doMock("openai", () => ({
+        default: class {
+          chat = {
+            completions: {
+              create: async () =>
+                streaming
+                  ? chunks()
+                  : {
+                      choices: [
+                        { ...choice, native_finish_reason: "model_context_window_exceeded" },
+                      ],
+                      usage,
+                    },
+            },
+          };
+        },
+      }));
+      const { createDefaultClientFactory } = await import("../../src/oracle/client.js");
+      const client = createDefaultClientFactory()("synthetic", {
+        baseUrl: "https://openrouter.ai/api/v1",
+        model: streaming ? "claude-opus-5-6" : undefined,
+      });
+      const body = {
+        model: streaming ? "custom/selected" : "anthropic/claude-opus-5.6",
+        instructions: "Synthetic",
+        input: [],
+      };
+      const result = streaming
+        ? await (await client.responses.stream(body)).finalResponse()
+        : await client.responses.create(body);
+      expect(result).toMatchObject({
+        status: "incomplete",
+        output_text: ["partial"],
+        usage: { total_tokens: 30 },
+        incomplete_details: {
+          reason: expect.stringContaining(streaming ? "output or context" : "context window"),
+        },
+      });
+    },
+  );
+
+  test("leaves usage unknown when a truncated Claude stream has no usage chunk", async () => {
+    async function* chunks() {
+      yield { choices: [{ finish_reason: "length", delta: { content: "partial" } }] };
+    }
+    vi.doMock("openai", () => ({
+      default: class {
+        chat = { completions: { create: chunks } };
+      },
+    }));
+    const { createDefaultClientFactory } = await import("../../src/oracle/client.js");
+    const client = createDefaultClientFactory()("synthetic", {
+      baseUrl: "https://gateway.example/v1",
+    });
+    const stream = await client.responses.stream({
+      model: "claude-sonnet-5-6",
+      instructions: "Synthetic",
+      input: [],
+    });
+    const result = await stream.finalResponse();
+    expect(result.status).toBe("incomplete");
+    expect(result.usage).toBeUndefined();
+  });
 
   test.each(["iterate", "finalResponse"])(
     "rejects a gateway that returns JSON instead of a stream without resubmitting (%s)",

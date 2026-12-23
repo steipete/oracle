@@ -1,6 +1,7 @@
 #!/usr/bin/env node
-import { scopeSessionPathOption } from "../src/cli/sessionPathParsing.js";
-import "dotenv/config";
+import { scopeRootArguments } from "../src/cli/rootArguments.js";
+import { prepareArguments } from "../src/cli/arguments.js";
+import { runMcpCli } from "../src/cli/mcpCommand.js";
 import { fileURLToPath } from "node:url";
 import { Command, Option } from "commander";
 import type { OptionValues } from "commander";
@@ -90,7 +91,7 @@ import { buildSessionLifecycle, formatSessionLifecycleBlock } from "../src/cli/s
 import {
   buildDetachedPerfTraceEnv,
   createPerfTrace,
-  isTraceValueFlag,
+  type PerfTrace,
 } from "../src/cli/perfTrace.js";
 import { resolveBrowserFollowupReference } from "../src/cli/followup.js";
 import { BrowserRunCancelledError } from "../src/oracle/errors.js";
@@ -201,39 +202,23 @@ const LEGACY_FLAG_ALIASES = new Map<string, string>([
   ["--[no-]notify-sound", "--notify-sound"],
   ["--[no-]background", "--background"],
 ]);
-const legacyNormalizedArgv = process.argv.map((arg, index) => {
-  if (index < 2) return arg;
+const rawArgs = process.argv.slice(2);
+const delimiter = rawArgs.indexOf("--");
+const userCliArgs = rawArgs.map((arg, index) => {
+  if (delimiter !== -1 && index >= delimiter) return arg;
+  if (arg.startsWith("--perf-trace=")) return arg.replace("--perf-trace=", "--perf-trace-path=");
   return LEGACY_FLAG_ALIASES.get(arg) ?? arg;
 });
-const rawCliArgs = legacyNormalizedArgv.slice(2);
-const hasCliEntrypointArg = rawCliArgs[0] === CLI_ENTRYPOINT;
-const originalUserCliArgs = hasCliEntrypointArg ? rawCliArgs.slice(1) : rawCliArgs;
-const perfTraceArgs = normalizePerfTraceArgs(originalUserCliArgs);
-const userCliArgs = perfTraceArgs.args;
-const normalizedArgv = [
-  ...legacyNormalizedArgv.slice(0, 2),
-  ...(hasCliEntrypointArg ? [CLI_ENTRYPOINT] : []),
-  ...userCliArgs,
-];
 const routingCliArgs = stripPerfTraceArgs(userCliArgs);
 const isTty = process.stdout.isTTY;
-const perfTrace = createPerfTrace({
-  value: perfTraceArgs.value,
-  argv: userCliArgs,
-  version: VERSION,
-});
-process.once("exit", (code) => {
-  try {
-    perfTrace.flush(code);
-  } catch (error) {
-    console.error(`Failed to write perf trace: ${error instanceof Error ? error.message : error}`);
-  }
-});
+let perfTrace: PerfTrace;
+let traceValue: boolean | string | undefined;
 
 function stripPerfTraceArgs(args: string[]): string[] {
   const stripped: string[] = [];
   for (let index = 0; index < args.length; index += 1) {
     const arg = args[index];
+    if (arg === "--") return stripped.concat(args.slice(index));
     if (arg === "--perf-trace") continue;
     if (arg === "--perf-trace-path") {
       index += 1;
@@ -243,65 +228,6 @@ function stripPerfTraceArgs(args: string[]): string[] {
     stripped.push(arg);
   }
   return stripped;
-}
-
-function normalizePerfTraceArgs(args: string[]): {
-  args: string[];
-  error?: string;
-  value?: boolean | string;
-} {
-  const normalized: string[] = [];
-  let skipNextValue = false;
-  let value: boolean | string | undefined;
-
-  for (let index = 0; index < args.length; index += 1) {
-    const arg = args[index];
-    if (skipNextValue) {
-      normalized.push(arg);
-      skipNextValue = false;
-      continue;
-    }
-    if (arg === "--") {
-      normalized.push(...args.slice(index));
-      break;
-    }
-    if (arg.startsWith("--perf-trace=")) {
-      const tracePath = arg.slice("--perf-trace=".length);
-      if (tracePath) {
-        normalized.push("--perf-trace", "--perf-trace-path", tracePath);
-        value = tracePath;
-      } else {
-        normalized.push("--perf-trace");
-        value = true;
-      }
-      continue;
-    }
-    if (arg === "--perf-trace-path") {
-      const tracePath = args[index + 1];
-      if (!tracePath || tracePath.startsWith("-")) {
-        return { args: normalized, error: "option '--perf-trace-path <path>' argument missing" };
-      }
-      normalized.push(arg, tracePath);
-      value = tracePath;
-      index += 1;
-      continue;
-    }
-    if (arg.startsWith("--perf-trace-path=") && !arg.slice("--perf-trace-path=".length)) {
-      return { args: normalized, error: "option '--perf-trace-path <path>' argument missing" };
-    }
-    if (arg.startsWith("--perf-trace-path=")) {
-      value = arg.slice("--perf-trace-path=".length);
-    } else if (arg === "--perf-trace") {
-      value ??= true;
-    }
-
-    normalized.push(arg);
-    const equalsIndex = arg.indexOf("=");
-    const flag = equalsIndex >= 0 ? arg.slice(0, equalsIndex) : arg;
-    skipNextValue = equalsIndex < 0 && isTraceValueFlag(flag);
-  }
-
-  return { args: normalized, value };
 }
 
 const doctorArgIndex = routingCliArgs.indexOf("doctor");
@@ -317,7 +243,26 @@ const suppressIntro =
 
 const program = new Command();
 let introPrinted = false;
-program.hook("preAction", (_thisCommand, actionCommand) => {
+program.hook("preAction", async (_thisCommand, actionCommand) => {
+  const { clear, clean, model } = actionCommand.optsWithGlobals<StatusOptions>();
+  if ((clear || clean) && model) {
+    actionCommand.error(
+      "error: --clear cannot filter by --model. Omit --clear to list matching sessions.",
+    );
+  }
+  await import("dotenv/config");
+  const opts = program.opts<CliOptions>();
+  traceValue = opts.perfTracePath ?? (opts.perfTrace || undefined);
+  perfTrace = createPerfTrace({ value: traceValue, argv: userCliArgs, version: VERSION });
+  process.once("exit", (code) => {
+    try {
+      perfTrace.flush(code);
+    } catch (error) {
+      console.error(
+        `Failed to write perf trace: ${error instanceof Error ? error.message : error}`,
+      );
+    }
+  });
   perfTrace.mark("pre-action", { command: actionCommand.name() || "root" });
   if (suppressIntro) return;
   if (actionCommand === program) {
@@ -331,9 +276,6 @@ program.hook("preAction", (_thisCommand, actionCommand) => {
 applyHelpStyling(program, VERSION, isTty);
 program.hook("preAction", async (thisCommand, actionCommand) => {
   if (actionCommand !== program) {
-    return;
-  }
-  if (routingCliArgs.some((arg) => arg === "--help" || arg === "-h")) {
     return;
   }
   if (routingCliArgs.length === 0) {
@@ -1642,9 +1584,6 @@ async function resolveFollowupReference(
   followupModel?: string,
 ): Promise<FollowupResolution> {
   const trimmed = value.trim();
-  if (trimmed.length === 0) {
-    throw new Error("--followup requires a session id or response id.");
-  }
   if (trimmed.startsWith("resp_")) {
     return { responseId: trimmed };
   }
@@ -1853,10 +1792,6 @@ async function runRootCommand(options: CliOptions): Promise<void> {
       ),
     );
     program.outputHelp();
-    return;
-  }
-  if (options.debugHelp) {
-    printDebugHelp(program.name());
     return;
   }
   if (previewMode && renderMarkdown) {
@@ -2433,7 +2368,7 @@ async function startCliSession({
     : await launchDetachedSession({
         sessionId: sessionMeta.id,
         cliEntrypoint: CLI_ENTRYPOINT,
-        env: buildDetachedPerfTraceEnv(process.env, perfTraceArgs.value, sessionMeta.id),
+        env: buildDetachedPerfTraceEnv(process.env, traceValue, sessionMeta.id),
         prepare: async (pid) => {
           lifecycle = buildSessionLifecycle({
             engine,
@@ -2914,16 +2849,13 @@ program.action(async function (this: Command) {
 });
 
 async function main(): Promise<void> {
-  // npx runs the default binary; let the MCP transport own the alias lifetime.
-  if (process.argv[2] === "oracle-mcp") {
-    const { startMcpServer } = await import("../src/mcp/server.js");
-    await startMcpServer();
-    return;
-  }
-  if (perfTraceArgs.error) {
-    console.error(`error: ${perfTraceArgs.error}`);
-    console.error("(use --help for usage)");
-    process.exitCode = 1;
+  // npx runs the default binary. Keep its alias out of Commander's subcommand
+  // dispatch, which also matches literal prompts after the -- delimiter.
+  if (userCliArgs[0] === "oracle-mcp") return runMcpCli(userCliArgs.slice(1));
+  const argv = prepareArguments(program, userCliArgs);
+  if (!argv) return;
+  if (userCliArgs.slice(0, delimiter < 0 ? undefined : delimiter).includes("--debug-help")) {
+    printDebugHelp(program.name());
     return;
   }
   const handleSigint = (): void => {
@@ -2936,10 +2868,7 @@ async function main(): Promise<void> {
   };
   process.once("SIGINT", handleSigint);
   try {
-    await program.parseAsync([
-      ...normalizedArgv.slice(0, 2),
-      ...scopeSessionPathOption(program, normalizedArgv.slice(2)),
-    ]);
+    await program.parseAsync(scopeRootArguments(program, argv), { from: "user" });
   } finally {
     process.off("SIGINT", handleSigint);
   }
