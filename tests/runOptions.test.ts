@@ -525,11 +525,18 @@ describe("resolveRunOptionsFromConfig", () => {
   it("normalizes shorthand multi-model entries", () => {
     const { runOptions } = resolveRunOptionsFromConfig({
       prompt: basePrompt,
-      models: ["gpt-5.1", "gemini", "sonnet"],
+      models: ["gpt-5.1", "gemini", "sonnet", "claude-sonnet-5-5", "opus", "claude-opus-5-5"],
     });
 
     expect(runOptions.model).toBe("gpt-5.1");
-    expect(runOptions.models).toEqual(["gpt-5.1", "gemini-4-carbon", "claude-sonnet-5-5"]);
+    expect(runOptions.models).toEqual([
+      "gpt-5.1",
+      "gemini-4-carbon",
+      "claude-sonnet-5-6",
+      "claude-sonnet-5-5",
+      "claude-opus-5-6",
+      "claude-opus-5-5",
+    ]);
   });
 
   it("rejects browser engine for grok when explicitly set", () => {

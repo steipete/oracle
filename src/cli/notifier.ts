@@ -2,7 +2,7 @@ import notifier from "toasted-notifier";
 import { spawn } from "node:child_process";
 import { formatUSD, formatNumber } from "../oracle/format.js";
 import { MODEL_CONFIGS } from "../oracle/config.js";
-import { estimateUsdCost } from "tokentally";
+import { estimateModelCost } from "../oracle/pricing.js";
 import type { SessionMode, SessionMetadata } from "../sessionStore.js";
 import type { NotifyConfig } from "../config.js";
 import fs from "node:fs/promises";
@@ -185,16 +185,7 @@ function inferCost(payload: NotificationContent): number | undefined {
   const usage = payload.usage;
   if (!model || !usage) return undefined;
   const config = MODEL_CONFIGS[model as keyof typeof MODEL_CONFIGS];
-  if (!config?.pricing) return undefined;
-  return (
-    estimateUsdCost({
-      usage: { inputTokens: usage.inputTokens, outputTokens: usage.outputTokens },
-      pricing: {
-        inputUsdPerToken: config.pricing.inputPerToken,
-        outputUsdPerToken: config.pricing.outputPerToken,
-      },
-    })?.totalUsd ?? undefined
-  );
+  return estimateModelCost(config?.pricing, usage.inputTokens, usage.outputTokens);
 }
 
 function parseToggle(value: string | undefined): boolean | undefined {

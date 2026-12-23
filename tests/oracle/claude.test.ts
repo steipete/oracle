@@ -67,6 +67,34 @@ describe("claude client", () => {
     expect(request).toHaveBeenCalledTimes(1);
   });
 
+  test.each(["claude-opus-5-6", "claude-sonnet-5-6"])(
+    "marks %s incomplete when thinking exhausts the budget before the answer",
+    async (model) => {
+      const request = vi.fn<typeof fetch>(async () =>
+        Response.json({
+          stop_reason: "max_tokens",
+          content: [{ type: "thinking", thinking: "", signature: "fixture" }],
+          usage: { input_tokens: 15, output_tokens: 32 },
+        }),
+      );
+      vi.stubGlobal("fetch", request);
+      const result = await createClaudeClient("synthetic", model).responses.create({
+        ...mockBody,
+        model,
+        reasoning: { effort: "xhigh" },
+        max_output_tokens: 32,
+      });
+      expect(JSON.parse(request.mock.calls[0]![1]!.body as string)).toMatchObject({
+        thinking: { type: "adaptive" },
+        output_config: { effort: "xhigh" },
+        max_tokens: 32,
+      });
+      expect(result.status).toBe("incomplete");
+      expect(result.incomplete_details?.reason).toContain("--max-output");
+      expect(result.usage?.output_tokens).toBe(32);
+    },
+  );
+
   test("createClaudeClient reports empty responses clearly", async () => {
     vi.stubGlobal(
       "fetch",

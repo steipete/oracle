@@ -15,7 +15,7 @@ let countTokensGpt5ProImpl: TokenizerFn | undefined;
 let countTokensAnthropicImpl: ((input: string) => number) | undefined;
 
 export const DEFAULT_MODEL: ModelName = "gpt-6.3-astra";
-export const DEFAULT_CLAUDE_MODEL: ModelName = "claude-opus-5-5";
+export const DEFAULT_CLAUDE_MODEL: ModelName = "claude-opus-5-6";
 export const DEFAULT_GEMINI_MODEL: ModelName = "gemini-4-carbon";
 export const PRO_MODELS = new Set<ProModelName>([
   "gpt-5.5-pro",
@@ -81,21 +81,52 @@ function openAiReasoningModel(
   };
 }
 
-function claudeModel(model: ModelName, input: number, output: number): ModelConfig {
+// Haiku has a 1M context, but crossing 100K raises every token rate for the request.
+const HAIKU_BASE_RATE_INPUT_LIMIT = 100_000;
+
+function claudePricing(input: number, output: number, cacheRead: number) {
+  return {
+    ...pricing(input, output),
+    cachedInputPerToken: cacheRead / 1_000_000,
+    cacheWritePerToken: (input * 1.25) / 1_000_000,
+    cacheWrite1hPerToken: (input * 2) / 1_000_000,
+  };
+}
+
+function claudeModel(
+  model: KnownModelName,
+  input: number,
+  output: number,
+  cacheRead: number,
+  effort: "high" | "medium" = "medium",
+): ModelConfig {
+  const haiku = model === "claude-haiku-5-5";
   return {
     model,
     provider: "anthropic",
     tokenizer: countTokensAnthropic,
-    inputLimit: model === "claude-haiku-5-5" ? 100_000 : 1_000_000,
+    inputLimit: haiku ? HAIKU_BASE_RATE_INPUT_LIMIT : 1_000_000,
     maxOutputTokens: 128_000,
-    pricing: pricing(input, output),
-    reasoning: {
-      effort: model === "claude-fable-5-2" || model === "claude-sonnet-5-5" ? "high" : "medium",
+    pricing: {
+      ...claudePricing(input, output, cacheRead),
+      ...(haiku && {
+        longContext: { aboveInputTokens: HAIKU_BASE_RATE_INPUT_LIMIT, multiplier: 5 },
+      }),
     },
+    reasoning: { effort },
     supportsBackground: false,
     supportsSearch: false,
   };
 }
+
+export const ADAPTIVE_CLAUDE_MODELS = {
+  "claude-fable-5-2": claudeModel("claude-fable-5-2", 8, 40, 0.2, "high"),
+  "claude-opus-5-6": claudeModel("claude-opus-5-6", 4, 20, 0.2),
+  "claude-sonnet-5-6": claudeModel("claude-sonnet-5-6", 2, 10, 0.1),
+  "claude-opus-5-5": claudeModel("claude-opus-5-5", 4, 20, 0.2),
+  "claude-sonnet-5-5": claudeModel("claude-sonnet-5-5", 2, 10, 0.1, "high"),
+  "claude-haiku-5-5": claudeModel("claude-haiku-5-5", 0.1, 0.5, 0.01),
+};
 
 function geminiModel(model: ModelName, input: number, output: number): ModelConfig {
   return {
@@ -161,10 +192,7 @@ export const MODEL_CONFIGS: Record<KnownModelName, ModelConfig> = {
   "gpt-6-luna": openAiReasoningModel("gpt-6-luna", 0.1, 0.5),
   "gpt-5.6-terra": openAiReasoningModel("gpt-5.6-terra", 2, 12),
   "gpt-5.6-luna": openAiReasoningModel("gpt-5.6-luna", 0.2, 1.2),
-  "claude-fable-5-2": claudeModel("claude-fable-5-2", 8, 40),
-  "claude-opus-5-5": claudeModel("claude-opus-5-5", 4, 20),
-  "claude-sonnet-5-5": claudeModel("claude-sonnet-5-5", 2, 10),
-  "claude-haiku-5-5": claudeModel("claude-haiku-5-5", 0.1, 0.5),
+  ...ADAPTIVE_CLAUDE_MODELS,
   "gemini-4-carbon": geminiModel("gemini-4-carbon", 4, 20),
   "gemini-4-neon": geminiModel("gemini-4-neon", 3, 15),
   "gemini-4-hydrogen": geminiModel("gemini-4-hydrogen", 1.5, 7.5),
@@ -224,7 +252,7 @@ export const MODEL_CONFIGS: Record<KnownModelName, ModelConfig> = {
     tokenizer: countTokensAnthropic,
     inputLimit: 1_000_000,
     maxOutputTokens: 128_000,
-    pricing: pricing(3, 15),
+    pricing: claudePricing(3, 15, 0.3),
     reasoning: null,
     supportsBackground: false,
     supportsSearch: false,

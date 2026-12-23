@@ -14,7 +14,7 @@ import type {
   RunOracleResult,
   ModelName,
 } from "./types.js";
-import { DEFAULT_MODEL, TOKENIZER_OPTIONS } from "./config.js";
+import { ADAPTIVE_CLAUDE_MODELS, DEFAULT_MODEL, TOKENIZER_OPTIONS } from "./config.js";
 import { readFiles } from "./files.js";
 import { buildPrompt, buildRunRequest } from "./request.js";
 import { estimateRequestTokens } from "./tokenEstimate.js";
@@ -40,7 +40,7 @@ import { renderMarkdownAnsi } from "../cli/markdownRenderer.js";
 import { createMarkdownStreamer } from "markdansi";
 import { executeBackgroundResponse } from "./background.js";
 import { formatTokenCount, formatTokenSummary, resolvePreviewMode } from "./runUtils.js";
-import { estimateUsdCost } from "tokentally";
+import { estimateModelCost } from "./pricing.js";
 import {
   isOpenRouterBaseUrl,
   isProModel,
@@ -88,12 +88,10 @@ const MODEL_REASONING_CAPABILITIES: ReadonlyMap<string, ReasoningCapabilities> =
     model,
     { efforts: new Set(["low", "medium", "high", "xhigh", "max"]), modes: REASONING_MODES },
   ]),
-  ...["claude-fable-5-2", "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"].map(
-    (model): [string, ReasoningCapabilities] => [
-      model,
-      { efforts: new Set(["low", "medium", "high", "xhigh", "max"]), modes: new Set() },
-    ],
-  ),
+  ...Object.keys(ADAPTIVE_CLAUDE_MODELS).map((model): [string, ReasoningCapabilities] => [
+    model,
+    { efforts: new Set(["low", "medium", "high", "xhigh", "max"]), modes: new Set() },
+  ]),
   [
     "gpt-6-astra",
     { efforts: new Set(["low", "medium", "high", "xhigh", "max"]), modes: REASONING_MODES },
@@ -795,34 +793,12 @@ export async function runOracle(
     usage.total_tokens === (usage.input_tokens ?? 0) + (usage.output_tokens ?? 0) + reasoningTokens;
   const outputTokens = (usage.output_tokens ?? 0) + (reasoningOutsideOutput ? reasoningTokens : 0);
   const totalTokens = usage.total_tokens ?? inputTokens + outputTokens;
-  const pricing = modelConfig.pricing ?? undefined;
-  const cachedInputTokens = Math.min(
+  const cost = estimateModelCost(
+    modelConfig.pricing,
     inputTokens,
-    Math.max(0, usage.input_tokens_details?.cached_tokens ?? 0),
+    outputTokens,
+    usage.input_tokens_details,
   );
-  const cacheCreationInputTokens = Math.min(
-    inputTokens - cachedInputTokens,
-    Math.max(0, usage.input_tokens_details?.cache_write_tokens ?? 0),
-  );
-  const cost = pricing
-    ? estimateUsdCost({
-        usage: {
-          inputTokens,
-          uncachedInputTokens: inputTokens - cachedInputTokens - cacheCreationInputTokens,
-          cachedInputTokens,
-          cacheCreationInputTokens,
-          outputTokens,
-          reasoningTokens,
-          totalTokens,
-        },
-        pricing: {
-          inputUsdPerToken: pricing.inputPerToken,
-          cachedInputUsdPerToken: pricing.cachedInputPerToken,
-          cacheCreationInputUsdPerToken: pricing.cacheWritePerToken,
-          outputUsdPerToken: pricing.outputPerToken,
-        },
-      })?.totalUsd
-    : undefined;
 
   const effortLabel = options.reasoningEffort ?? modelConfig.reasoning?.effort;
   const reasoningLabel = [options.reasoningMode, effortLabel].filter(Boolean).join("/");

@@ -1,3 +1,4 @@
+import { ADAPTIVE_CLAUDE_MODELS } from "./config.js";
 import type { ClientLike, ModelName, OracleRequestBody, OracleResponse } from "./types.js";
 
 const DEFAULT_CLAUDE_ENDPOINT = "https://api.anthropic.com/v1/messages";
@@ -18,7 +19,7 @@ function callClaude(
     stream: false,
   };
   if (body.instructions) payload.system = body.instructions;
-  if (/^claude-(?:fable-5-2|opus-5-5|sonnet-5-5|haiku-5-5)$/.test(model)) {
+  if (Object.hasOwn(ADAPTIVE_CLAUDE_MODELS, model)) {
     payload.thinking = { type: "adaptive" };
     if (body.reasoning?.effort) payload.output_config = { effort: body.reasoning.effort };
   }
@@ -43,8 +44,15 @@ async function parseClaudeResponse(raw: Response): Promise<OracleResponse> {
   }
   let json: {
     id?: string;
-    content?: Array<{ text?: string }>;
-    usage?: { input_tokens?: number; output_tokens?: number };
+    stop_reason?: string;
+    content?: Array<{ type?: string; text?: string }>;
+    usage?: {
+      input_tokens?: number;
+      output_tokens?: number;
+      cache_read_input_tokens?: number;
+      cache_creation_input_tokens?: number;
+      cache_creation?: { ephemeral_1h_input_tokens?: number; ephemeral_5m_input_tokens?: number };
+    };
     error?: { message?: string };
   };
   try {
@@ -63,18 +71,38 @@ async function parseClaudeResponse(raw: Response): Promise<OracleResponse> {
   }
   const outputText =
     json.content
-      ?.map((part) => part.text ?? "")
+      ?.filter((part) => !part.type || part.type === "text")
+      .map((part) => part.text ?? "")
       .filter(Boolean)
       .join("") ?? "";
-  const input = json.usage?.input_tokens ?? 0;
+  // Adaptive thinking can consume the entire output budget before the first text block.
+  const exhausted = json.stop_reason === "max_tokens" && !outputText.trim();
+  // Messages reports uncached input separately. Oracle's input total includes the cache.
+  const cached = json.usage?.cache_read_input_tokens ?? 0;
+  const hourWrites = json.usage?.cache_creation?.ephemeral_1h_input_tokens ?? 0;
+  const writes =
+    json.usage?.cache_creation_input_tokens ??
+    (json.usage?.cache_creation?.ephemeral_5m_input_tokens ?? 0) + hourWrites;
+  const input = (json.usage?.input_tokens ?? 0) + cached + writes;
   const output = json.usage?.output_tokens ?? 0;
   return {
     id: json.id ?? `claude-${Date.now()}`,
-    status: "completed",
+    status: exhausted ? "incomplete" : "completed",
+    ...(exhausted && {
+      incomplete_details: {
+        reason:
+          "Claude reached max_tokens before answering. Raise --max-output or lower --reasoning-effort.",
+      },
+    }),
     output_text: [outputText],
     output: [{ type: "text", text: outputText }],
     usage: {
       input_tokens: input,
+      input_tokens_details: {
+        cached_tokens: cached,
+        cache_write_tokens: writes,
+        cache_write_1h_tokens: hourWrites,
+      },
       output_tokens: output,
       total_tokens: input + output,
     },
