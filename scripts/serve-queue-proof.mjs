@@ -139,15 +139,7 @@ function responseFor(url, body = "") {
     (url.pathname === "/c/borrowed-fixture" ? "borrowed" : "warmup");
   return { mime: "text/html", body: page(/^[a-zA-Z0-9_-]+$/.test(name) ? name : "warmup") };
 }
-const fixture = http.createServer(async (req, res) => {
-  let body = "";
-  for await (const chunk of req) body += chunk;
-  const response = responseFor(new URL(req.url, "http://localhost"), body);
-  res.setHeader("content-type", response.mime);
-  res.end(response.body);
-});
-await new Promise((r) => fixture.listen(0, "127.0.0.1", r));
-const urlFor = (name) => `http://127.0.0.1:${fixture.address().port}/?name=${name}`;
+const urlFor = (name) => `https://chatgpt.com/?name=${name}`;
 const chrome = new Launcher({
   chromePath,
   userDataDir: profile,
@@ -157,6 +149,7 @@ const chrome = new Launcher({
     "--no-first-run",
     "--no-default-browser-check",
     "--disable-extensions",
+    "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1",
     "--no-sandbox",
     "--disable-dev-shm-usage",
   ],
@@ -1054,8 +1047,6 @@ try {
   }
   await browser?.close().catch(() => {});
   await Promise.resolve(chrome.kill());
-  fixture.closeAllConnections();
-  await new Promise((r) => fixture.close(r));
   await fs.rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
   if (previousHome === undefined) delete process.env.ORACLE_HOME_DIR;
   else process.env.ORACLE_HOME_DIR = previousHome;
