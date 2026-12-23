@@ -26,6 +26,6 @@ These Claude 5 models have a 1M-token context window and support up to 128K outp
 
 Local token counts are estimates. Oracle uses reported API usage to choose the price tier, counting cache reads and writes toward prompt length. The estimate includes reported cache reads, five-minute writes and one-hour writes. It excludes tool charges.
 
-Claude runs in the foreground. Oracle’s Claude adapter does not implement background retrieval or web search. `--base-url`, `apiBaseUrl` and `ANTHROPIC_BASE_URL` can override the endpoint.
+Claude runs in the foreground. Oracle’s Claude adapter does not implement background retrieval or web search. Token estimates and input budgets exclude the 4,000-token web search reserve. `--base-url`, `apiBaseUrl` and `ANTHROPIC_BASE_URL` can override the endpoint.
 
 The older `claude-4.6-sonnet` alias keeps selecting `claude-sonnet-4-6`. Opus 4.1 retired August 5, 2026 and Sonnet 4.5 retired November 30, 2026. Oracle passes unknown explicit provider IDs through unchanged.
