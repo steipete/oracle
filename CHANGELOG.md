@@ -2,8 +2,14 @@
 
 ## Unreleased
 
+## 0.28.0 - 2026-12-23
+
+**Highlights:** Claude now defaults to Opus 5.6 and Sonnet 5.6. To stay on 5.5, use `--model claude-opus-5-5` or `--model claude-sonnet-5-5`.
+
 - Claude API now selects Opus 5.6 for `claude` and `opus`, and Sonnet 5.6 for `sonnet`. Both default to medium effort. Explicit 5.5 IDs keep their defaults. Oracle uses the corresponding dotted IDs on OpenRouter and flags answers cut short by output or context limits. Cost estimates include reported cache usage and apply Haiku 5.5’s higher rates to the whole request above 100,000 input tokens.
 - API: Oracle no longer reserves 4,000 tokens for web search on Claude and other models without search support.
+
+[npm](https://www.npmjs.com/package/@steipete/oracle/v/0.28.0) · [Registry tarball](https://registry.npmjs.org/@steipete/oracle/-/oracle-0.28.0.tgz) · [Integrity metadata](https://registry.npmjs.org/@steipete%2foracle/0.28.0) · [0.28.0 candidate CI](https://github.com/steipete/oracle/actions/runs/51358250172)
 
 ## 0.27.3 - 2026-12-22
 
