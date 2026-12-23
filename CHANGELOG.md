@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Update Markdansi to keep streamed Markdown blocks intact, TokenTally to count cached input once in inferred totals, and Sweet Cookie to support custom Chromium data directories on macOS.
+
 - Serve: check remote project and conversation links before starting browser runs.
 
 - Browser: find GPT-6 under Older models and verify its Power slider. Prefer the exact model over Latest and recognize Light on the six-position Power slider. Thanks @postoso (#659) and @alexph-dev (#647).
