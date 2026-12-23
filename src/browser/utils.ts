@@ -47,9 +47,12 @@ export async function withRetries<T>(
     } catch (error) {
       if (
         error instanceof Error &&
-        ["AbortError", "BrowserRunCancelledError", "ThinkingEffortRollbackError"].includes(
-          error.name,
-        )
+        [
+          "AbortError",
+          "BrowserRunCancelledError",
+          "ThinkingEffortRollbackError",
+          "ThinkingModelUnverifiedError",
+        ].includes(error.name)
       )
         throw error;
       if (attempt === retries) {

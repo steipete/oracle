@@ -1083,7 +1083,14 @@ async function configureComposer(
     const target = modelStrategy === "select" || modelStrategy === "strict" ? desiredModel : null;
     selection.thinkingSelection = await raceWithDisconnect(
       withRetries(
-        () => ensureThinkingTime(Runtime, config.thinkingTime, logger, target),
+        () =>
+          ensureThinkingTime(
+            Runtime,
+            config.thinkingTime,
+            logger,
+            target,
+            selection.modelSelection?.verified ? selection.modelSelection.resolvedLabel : undefined,
+          ),
         retryOptions(context, `Thinking time (${config.thinkingTime})`, 300),
       ),
     );

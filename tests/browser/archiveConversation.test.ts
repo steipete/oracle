@@ -392,6 +392,7 @@ describe("new conversation evidence", () => {
       );
       document.body.append(user);
       notify();
+      // An existing chat can reuse the same element and text. Its ID cannot prove ownership.
       if (scenario === "late-id") location.href = createdConversation.path;
       user.setAttribute("data-message-id", "initial-user");
       notify();
