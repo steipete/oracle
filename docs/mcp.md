@@ -2,6 +2,8 @@
 
 `oracle-mcp` exposes Oracle over stdio to modern and legacy MCP clients. It shares the CLI session store under `~/.oracle/sessions` or `$ORACLE_HOME_DIR/sessions`. A client can start a run and inspect it later with `oracle session <id>`.
 
+Run `oracle-mcp --help` or `oracle oracle-mcp -h` to print usage and exit without opening the stdio transport.
+
 ## Tools
 
 ### `chatgpt_image`

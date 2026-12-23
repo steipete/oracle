@@ -43,7 +43,7 @@ Notes:
 Check provider readiness before an API run:
 
 ```bash
-oracle doctor --providers --models gpt-6.2-sol,claude-sonnet-5-5,gemini-4-carbon
+oracle doctor --providers --models gpt-6.2-sol,claude-sonnet-5-6,gemini-4-carbon
 oracle --preflight --models gpt-6.2-sol,gemini-4-carbon
 oracle --route --model gpt-5.4
 ```

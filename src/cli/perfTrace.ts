@@ -85,10 +85,6 @@ const VALUE_FLAGS = new Set([
   "-s",
 ]);
 
-export function isTraceValueFlag(flag: string): boolean {
-  return SECRET_VALUE_FLAGS.has(flag) || VALUE_FLAGS.has(flag);
-}
-
 class DisabledPerfTrace implements PerfTrace {
   mark(): void {}
   wrapFirstOutput(): void {}

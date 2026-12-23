@@ -2087,7 +2087,7 @@ module.exports = () => ({
           "--prompt",
           "Shorthand multi-model normalization prompt that is safely over twenty characters.",
           "--models",
-          "gpt-5.1,gemini,sonnet",
+          "gpt-5.1,gemini,sonnet,claude-sonnet-5-5,claude,claude-opus-5-5",
         ],
         { env },
       );
@@ -2101,7 +2101,14 @@ module.exports = () => ({
         (m: { model: string }) => m.model,
       );
       expect(selectedModels).toEqual(
-        expect.arrayContaining(["gpt-5.1", "gemini-4-carbon", "claude-sonnet-5-5"]),
+        expect.arrayContaining([
+          "gpt-5.1",
+          "gemini-4-carbon",
+          "claude-sonnet-5-6",
+          "claude-sonnet-5-5",
+          "claude-opus-5-6",
+          "claude-opus-5-5",
+        ]),
       );
       expect(metadata.status).toBe("completed");
 

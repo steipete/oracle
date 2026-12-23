@@ -63,6 +63,30 @@ describe("runMultiModelApiSession", () => {
     return { sessionMeta, runOptions, models, cwd: home, version: "test" };
   }
 
+  test("stores billed usage for a model that hits the output limit", async () => {
+    const params = await panel(["claude-opus-5-6", "claude-sonnet-5-5"]);
+    const usage = {
+      inputTokens: 10,
+      outputTokens: 5,
+      totalTokens: 15,
+      reasoningTokens: 0,
+      cost: 0.00014,
+    };
+    await runMultiModelApiSession(params, {
+      runOracleImpl: async ({ model }) => {
+        if (model === "claude-opus-5-6")
+          throw new OracleResponseError("limit", { status: "incomplete" }, usage);
+        return successResult(model);
+      },
+    });
+    const saved = await sessionStore.readSession(params.sessionMeta.id);
+    expect(saved?.models?.find((entry) => entry.model === "claude-opus-5-6")).toMatchObject({
+      status: "error",
+      usage,
+      response: { status: "incomplete" },
+    });
+  });
+
   test("records partial success and the provider failure for an unavailable model", async () => {
     const params = await panel(["gpt-5.2-pro", "gpt-5.1", "gemini-3-pro"]);
     const update = vi.spyOn(sessionStore, "updateModelRun");

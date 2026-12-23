@@ -19,6 +19,12 @@ import {
 const createdConversation = { path: "https://chatgpt.com/c/current", messageId: "initial-user" };
 
 type Case =
+  | "title"
+  | "title-return"
+  | "title-draft"
+  | "title-interrupted"
+  | "duplicate-title"
+  | "visible-suffix"
   | "navigate"
   | "homepage-only"
   | "localized-undo"
@@ -44,7 +50,12 @@ type Case =
 
 async function runArchiveMenuFixture(headerLabel?: string, scenario: Case = "navigate") {
   const clicks: string[] = [];
+  const returns: string[] = [];
+  let interrupt: (() => void) | undefined;
   const location = {
+    replace(path: string) {
+      returns.push(path);
+    },
     href: scenario === "other-chat" ? "https://chatgpt.com/c/other" : createdConversation.path,
   };
   class Element extends FakeElement {
@@ -64,7 +75,25 @@ async function runArchiveMenuFixture(headerLabel?: string, scenario: Case = "nav
     }
   }
   const header = new Element("button", { id: "actions", "aria-controls": "menu" }, [], headerLabel);
-  const sidebar = new Element("button", {}, [], "More");
+  const titleMenu =
+    scenario.startsWith("title") || scenario === "duplicate-title" || scenario === "visible-suffix";
+  if (titleMenu) {
+    header.setAttribute("data-chat-title-menu", "");
+    header.setAttribute("aria-haspopup", "menu");
+    header.getBoundingClientRect = () => ({
+      top: 8,
+      left: 356,
+      right: 516,
+      width: 160,
+      height: 30,
+    });
+  }
+  const sidebar = new Element(
+    "button",
+    { "data-chat-title-menu": "", "aria-haspopup": "menu" },
+    [],
+    "More",
+  );
   const user = new Element("div", {
     "data-message-author-role": "user",
     "data-message-id": scenario === "other-message" ? "foreign" : createdConversation.messageId,
@@ -72,7 +101,18 @@ async function runArchiveMenuFixture(headerLabel?: string, scenario: Case = "nav
   const document = new FakeDocument([
     new Element("aside", {}, [sidebar]),
     new Element("button", {}, [], "Add files and more"),
-    new Element("header", {}, headerLabel ? [header] : []),
+    new Element(
+      "header",
+      {},
+      headerLabel
+        ? [
+            header,
+            ...(scenario === "duplicate-title"
+              ? [new Element("button", { "data-chat-title-menu": "", "aria-haspopup": "menu" })]
+              : []),
+          ]
+        : [],
+    ),
     user,
   ]);
   const showNotice = (text: string) =>
@@ -99,6 +139,10 @@ async function runArchiveMenuFixture(headerLabel?: string, scenario: Case = "nav
           ? "Restore chat history"
           : "Archive",
     );
+    if (titleMenu)
+      item.append(
+        new FakeElement("span", { "aria-hidden": String(scenario !== "visible-suffix") }, [], "A"),
+      );
     const menu = new Element(
       "div",
       {
@@ -114,9 +158,26 @@ async function runArchiveMenuFixture(headerLabel?: string, scenario: Case = "nav
     item.onClick = () => {
       attempted = true;
       menu.remove();
+      if (scenario.startsWith("title-")) {
+        location.href = "https://chatgpt.com/";
+        user.remove();
+        if (scenario === "title-interrupted") interrupt?.();
+        document.body.append(
+          new Element("main", {}, [
+            new Element("form", {}, [
+              new Element(
+                "div",
+                { contenteditable: "true", role: "textbox" },
+                [],
+                scenario === "title-draft" ? "unsent" : "",
+              ),
+            ]),
+          ]),
+        );
+      }
       if (scenario === "navigate" || scenario === "homepage-only")
         location.href = "https://chatgpt.com/";
-      if (scenario === "navigate") showNotice("Chat archived");
+      if (scenario === "navigate" || scenario === "title") showNotice("Chat archived");
       if (scenario === "localized-undo") {
         location.href = "https://chatgpt.com/";
         document.body.append(
@@ -148,7 +209,13 @@ async function runArchiveMenuFixture(headerLabel?: string, scenario: Case = "nav
   const result = await vm.runInNewContext(
     buildArchiveConversationExpressionForTest(createdConversation),
     {
-      document: Object.assign(document, { dispatchEvent: () => true }),
+      document: Object.assign(document, {
+        dispatchEvent: () => true,
+        addEventListener: (type: string, callback: (event: object) => void) => {
+          if (type === "input") interrupt = () => callback({ isTrusted: true });
+        },
+      }),
+      AbortController,
       location,
       URL,
       Date: { now: () => now },
@@ -163,7 +230,7 @@ async function runArchiveMenuFixture(headerLabel?: string, scenario: Case = "nav
       },
     },
   );
-  return { result, clicks };
+  return { result, clicks, returns };
 }
 
 describe("archive menu ownership", () => {
@@ -172,6 +239,25 @@ describe("archive menu ownership", () => {
     expect(result.status).toBe("archived");
     expect(clicks).toEqual([label, "Archive"]);
   });
+  test("archives from the chat title menu with an aria-hidden shortcut", async () => {
+    const { clicks, result } = await runArchiveMenuFixture("Oracle test", "title");
+    expect(clicks).toEqual(["Oracle test", "ArchiveA"]);
+    expect(result.status).toBe("archived");
+  });
+  test.each(["duplicate-title", "visible-suffix"] as const)("rejects %s", async (scenario) => {
+    const { result, clicks } = await runArchiveMenuFixture("Oracle test", scenario);
+    expect(result.status).toBe("skipped");
+    expect(clicks).toEqual(scenario === "duplicate-title" ? [] : ["Oracle test"]);
+  });
+  test.each(["title-return", "title-draft", "title-interrupted"] as const)(
+    "only rechecks the original chat after an unattended return home (%s)",
+    async (scenario) => {
+      const { result, returns } = await runArchiveMenuFixture("Oracle test", scenario);
+      const recheck = scenario === "title-return";
+      expect(returns).toEqual(recheck ? [createdConversation.path] : []);
+      expect(result.status).toBe(recheck ? "checking" : "skipped");
+    },
+  );
   test("does not open composer or sidebar menus when the header control is absent", async () => {
     const { result, clicks } = await runArchiveMenuFixture();
     expect(result).toMatchObject({ status: "skipped", reason: "conversation-menu-not-found" });
@@ -222,11 +308,14 @@ describe("archive menu ownership", () => {
 });
 
 describe("new conversation evidence", () => {
+  const pendingChat = "https://chatgpt.com/c/local-chatgpt%3A11111111-1111-4111-8111-111111111111";
   test.each([
     "click",
     "keydown",
     "no-send",
     "existing-chat",
+    "local-chat",
+    "malformed-local",
     "manual",
     "late-id",
     "legacy",
@@ -277,6 +366,10 @@ describe("new conversation evidence", () => {
         });
       }
       vm.runInContext(buildArchiveDispatchExpression("current-run", false), page);
+      if (scenario === "local-chat" || scenario === "malformed-local") {
+        location.href = scenario === "local-chat" ? pendingChat : pendingChat + "-extra";
+        notify();
+      }
       if (scenario === "existing-chat") {
         location.href = createdConversation.path;
         document.body.append(new FakeElement("button", { "data-testid": "stop-button" }));
@@ -306,7 +399,9 @@ describe("new conversation evidence", () => {
       const read = (run = "current-run") =>
         readCreatedConversation(runtime as never, run, "https://chatgpt.com/", "Sent prompt");
       expect(await read()).toEqual(
-        ["click", "keydown", "legacy"].includes(scenario) ? createdConversation : undefined,
+        ["click", "keydown", "legacy", "local-chat"].includes(scenario)
+          ? createdConversation
+          : undefined,
       );
       expect(await read("another-run")).toBeUndefined();
       user.setAttribute("data-message-id", "different-user");
@@ -340,7 +435,7 @@ describe("new conversation evidence", () => {
       identifyCreatedConversation("https://chatgpt.com/", "Other prompt", submitted),
     ).toBeUndefined();
   });
-  test.each(["https://chatgpt.com/", "https://chatgpt.com/c/WEB:temp"])(
+  test.each(["https://chatgpt.com/", "https://chatgpt.com/c/WEB:temp", pendingChat])(
     "pins the original message when the durable URL arrives after %s",
     async (url) => {
       const owner = identifyCreatedConversation("https://chatgpt.com/", submitted.text, {
@@ -468,6 +563,54 @@ describe("browser conversation archive policy", () => {
 });
 
 describe("archiveChatGptConversation", () => {
+  test.each(["same", "different-route", "different-message", "hidden", "unrelated", "restore"])(
+    "checks Unarchive in the original chat composer after the title menu redirects (%s)",
+    async (scenario) => {
+      const user = new FakeElement("div", {
+        "data-message-author-role": "user",
+        "data-message-id":
+          scenario === "different-message" ? "other" : createdConversation.messageId,
+      });
+      const button = Object.assign(
+        new FakeElement("button", {}, [], scenario === "restore" ? "Restore" : "Unarchive"),
+        {
+          getClientRects: () => (scenario === "hidden" ? [] : [{}]),
+        },
+      );
+      const composer = new FakeElement(
+        "div",
+        scenario === "unrelated" ? {} : { "data-thread-composer-backdrop": "" },
+        [button],
+      );
+      const document = new FakeDocument([new FakeElement("main", {}, [user, composer])]);
+      const evaluate = vi
+        .fn()
+        .mockResolvedValueOnce({ result: { value: { status: "checking" } } })
+        .mockImplementationOnce(async ({ expression }: { expression: string }) => ({
+          result: {
+            value: vm.runInNewContext(expression, {
+              URL,
+              document,
+              getComputedStyle: () => ({ visibility: "visible" }),
+              location: {
+                href:
+                  scenario === "different-route"
+                    ? "https://chatgpt.com/c/other"
+                    : createdConversation.path,
+              },
+            }),
+          },
+        }))
+        .mockResolvedValue({ result: { value: "other" } });
+      const result = await archiveChatGptConversation({ evaluate } as never, vi.fn() as never, {
+        createdConversation,
+        conversationUrl: createdConversation.path,
+        mode: "auto",
+      });
+      expect(result.archived).toBe(scenario === "same");
+      if (!result.archived) expect(result.reason).toBe("archive-not-confirmed");
+    },
+  );
   test("returns archived result when the DOM action succeeds", async () => {
     const runtime = {
       evaluate: vi.fn().mockResolvedValue({

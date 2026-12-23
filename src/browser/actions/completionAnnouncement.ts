@@ -1,3 +1,4 @@
+import { PENDING_CHAT_PATH } from "../conversationUrl.js";
 import { buildConversationTurnListExpression } from "../conversationTurns.js";
 import {
   RESPONSE_COMPLETE_ANNOUNCEMENTS,
@@ -75,7 +76,7 @@ export function buildInstallCompletionAnnouncementExpression(
     const observe = () => {
       if (awaitingUser) {
         const user = document.querySelector('[data-message-author-role="user"], [data-content-search-unit-key$=":user"], [data-chatgpt-search-unit-key$=":user"]');
-        if (location.pathname.includes('/c/') && !location.pathname.includes('/c/WEB:')) {
+        if (location.pathname.includes('/c/') && !${PENDING_CHAT_PATH}.test(location.pathname)) {
           awaitingUser = false;
         } else if (firstUser && firstUser !== user) {
           awaitingUser = false;

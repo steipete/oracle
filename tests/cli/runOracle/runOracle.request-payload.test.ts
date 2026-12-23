@@ -45,6 +45,30 @@ describe("runOracle request payload", () => {
     },
   );
 
+  test.each([
+    ["claude-opus-5-6", "anthropic/claude-opus-5.6"],
+    ["claude-sonnet-5-6", "anthropic/claude-sonnet-5.6"],
+    ["claude-opus-5-5", "anthropic/claude-opus-5.5"],
+    ["claude-sonnet-5-5", "anthropic/claude-sonnet-5.5"],
+  ])("routes the preselected %s through OpenRouter even without a catalog", async (model, id) => {
+    vi.stubGlobal("fetch", async () => new Response(null, { status: 503 }));
+    const client = new MockClient(new MockStream([], buildResponse()));
+    const options = {
+      model,
+      effectiveModelId: model,
+      prompt: "Synthetic route",
+      baseUrl: "https://openrouter.ai/api/v1",
+    };
+    const deps = { apiKey: "synthetic", client, log: () => {}, allowStdout: false };
+    await runOracle(options, deps);
+    expect(client.lastRequest?.model).toBe(id);
+    await runOracle(
+      { ...options, modelOverrides: { [model]: { apiModel: "custom/selected" } } },
+      deps,
+    );
+    expect(client.lastRequest?.model).toBe("custom/selected");
+  });
+
   test("sends GPT-5.6 Pro + max as reasoning options instead of a model slug", async () => {
     const stream = new MockStream([], buildResponse());
     const client = new MockClient(stream);

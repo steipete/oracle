@@ -1,3 +1,5 @@
+import { setTimeout as delay } from "node:timers/promises";
+import { PENDING_CHAT_PATH } from "../conversationUrl.js";
 import type {
   BrowserArchiveMode,
   BrowserArchiveResult,
@@ -50,7 +52,7 @@ export function identifyCreatedConversation(
   if (!start || /\/c(?:\/|$)/.test(start) || !submitted?.messageId || !path) return;
   // The user turn can render before ChatGPT allocates its durable URL. Only the
   // same first message may bind that late route after the answer has been saved.
-  const pending = path === start || path.includes("/c/WEB:");
+  const pending = path === start || PENDING_CHAT_PATH.test(path);
   if (!pending && !/\/c\/[a-z0-9-]+$/i.test(path)) return;
   const normalize = (value: string) => value.trim().replace(/\s+/g, " ");
   const text = normalize(submitted.text);
@@ -154,16 +156,25 @@ export async function archiveChatGptConversation(
     returnByValue: true,
   });
   const value = evaluated.result?.value as
-    | { status: "archived"; conversationUrl?: string | null }
+    | { status: "archived" | "checking"; conversationUrl?: string | null }
     | { status: "skipped"; reason: string; conversationUrl?: string | null }
     | { status: "failed"; error: string; conversationUrl?: string | null }
     | undefined;
   const resolvedUrl = value?.conversationUrl ?? conversationUrl ?? undefined;
-  if (value?.status === "archived") {
+  if (
+    value?.status === "archived" ||
+    (value?.status === "checking" &&
+      (await verifyArchivedComposer(Runtime, { ...createdConversation, path })))
+  ) {
     logger("[browser] Archived ChatGPT conversation after saving local artifacts.");
     return { mode, attempted: true, archived: true, conversationUrl: resolvedUrl };
   }
-  const reason = value?.status === "skipped" ? value.reason : "archive-failed";
+  const reason =
+    value?.status === "skipped"
+      ? value.reason
+      : value?.status === "checking"
+        ? "archive-not-confirmed"
+        : "archive-failed";
   const error = value?.status === "failed" ? value.error : undefined;
   logger(`[browser] ChatGPT archive skipped (${error ?? reason}).`);
   return {
@@ -182,10 +193,8 @@ export function buildArchiveConversationExpressionForTest(
   return buildArchiveConversationExpression(createdConversation);
 }
 
-function buildArchiveConversationExpression(
-  createdConversation: Required<CreatedConversation>,
-): string {
-  return `(() => {
+function archiveIdentity(createdConversation: Required<CreatedConversation>): string {
+  return `
     const expected = ${JSON.stringify(createdConversation)};
     const conversationUrl = expected.path;
     const currentPath = () => {
@@ -199,6 +208,42 @@ function buildArchiveConversationExpression(
         user?.getAttribute('data-chatgpt-search-message-ids')?.split(' ')[0];
       return Boolean(id && id === expected.messageId);
     };
+  `;
+}
+
+async function verifyArchivedComposer(
+  Runtime: ChromeClient["Runtime"],
+  createdConversation: Required<CreatedConversation>,
+): Promise<boolean> {
+  const expression = `(() => {
+    ${archiveIdentity(createdConversation)}
+    const path = currentPath();
+    if (path === 'https://chatgpt.com') return 'loading';
+    if (path !== expected.path) return 'other';
+    if (!ownsChat()) return 'loading';
+    const buttons = document.querySelectorAll('main [data-thread-composer-backdrop] button');
+    const found = Array.from(buttons).some(button =>
+      !button.closest('nav, aside, [role="navigation"], [data-message-author-role], [data-chatgpt-search-unit-key]') &&
+      button.getClientRects().length && getComputedStyle(button).visibility !== 'hidden' &&
+      ['unarchive', 'unarchive chat', 'unarchive conversation', 'przywróć czat', 'アーカイブを解除'].includes(
+        (button.innerText || button.getAttribute('aria-label') || '').trim().toLowerCase()));
+    return found ? 'archived' : 'loading';
+  })()`;
+  // A navigation can destroy the previous execution context before hydration finishes.
+  for (let attempt = 0; attempt < 32; attempt++) {
+    const result = await Runtime.evaluate({ expression, returnByValue: true }).catch(() => null);
+    if (result?.result?.value === "archived") return true;
+    if (result?.result?.value === "other") return false;
+    await delay(250);
+  }
+  return false;
+}
+
+function buildArchiveConversationExpression(
+  createdConversation: Required<CreatedConversation>,
+): string {
+  return `(() => {
+    ${archiveIdentity(createdConversation)}
     const notOwned = () => ({ status: 'skipped', reason: 'conversation-not-owned', conversationUrl });
     const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
     const normalize = (value) =>
@@ -251,6 +296,9 @@ function buildArchiveConversationExpression(
         .filter((element) => element instanceof HTMLElement && isVisible(element) &&
           element.closest('header, [role="banner"], #page-header') &&
           !element.closest('aside, nav, [role="navigation"], a[href*="/c/"]'));
+      const titleMenus = buttons.filter(button =>
+        button.hasAttribute('data-chat-title-menu') && button.getAttribute('aria-haspopup') === 'menu');
+      if (titleMenus.length) return titleMenus.length === 1 ? titleMenus[0] : null;
       const labelled = buttons
         .map((element) => ({ element, label: labelFor(element), rect: element.getBoundingClientRect() }))
         .filter(({ label }) =>
@@ -281,10 +329,18 @@ function buildArchiveConversationExpression(
       return Array.from(menu.querySelectorAll('[role="menuitem"],[role="option"],button,div[tabindex],a'))
         .filter(element => isVisible(element) && element.closest('[role="menu"]') === menu);
     };
+    // The title menu renders the Archive shortcut as a hidden suffix ("ArchiveA").
+    const actionLabel = element => {
+      if (element.getAttribute('aria-label') || element.getAttribute('title')) return labelFor(element);
+      const text = (element.textContent || '').trim();
+      if (text.endsWith('A') && Array.from(element.querySelectorAll('[aria-hidden="true"]'))
+        .some(node => node.textContent?.trim() === 'A')) return normalize(text.slice(0, -1));
+      return normalize(text);
+    };
     const findArchiveMenuItem = (button) => {
       const candidates = visibleMenuCandidates(button);
       return candidates.find((element) => {
-        const label = labelFor(element);
+        const label = actionLabel(element);
         if (!label) return false;
         if (
           label.includes('unarchive') ||
@@ -326,7 +382,7 @@ function buildArchiveConversationExpression(
       const candidates = visibleMenuCandidates(button);
       if (findArchiveMenuItem(button)) return false;
       return candidates.some((element) => {
-        const label = labelFor(element);
+        const label = actionLabel(element);
         return ['unarchive', 'unarchive chat', 'unarchive conversation', 'restore chat',
           'restore conversation', 'przywróć czat', 'przywroc czat', 'アーカイブを解除'].includes(label);
       });
@@ -393,19 +449,38 @@ function buildArchiveConversationExpression(
         closeMenu();
         return { status: 'skipped', reason: 'archive-menu-item-not-found', conversationUrl };
       }
-      click(archiveItem);
-      await sleep(350);
-      if (ownsChat() && visible('[role="dialog"]').length === 1) {
-        const confirmButton = findArchiveConfirmationButton();
-        if (confirmButton) {
-          click(confirmButton);
-          await sleep(500);
+      let interrupted = false;
+      const watch = new AbortController();
+      const onInput = e => { if (e.isTrusted) interrupted = true; };
+      for (const type of ['input', 'keydown', 'pointerdown']) {
+        document.addEventListener(type, onInput, { capture: true, signal: watch.signal });
+      }
+      try {
+        click(archiveItem);
+        await sleep(350);
+        if (ownsChat() && visible('[role="dialog"]').length === 1) {
+          const confirmButton = findArchiveConfirmationButton();
+          if (confirmButton) {
+            click(confirmButton);
+            await sleep(500);
+          }
         }
+        if (await waitForArchiveConfirmation() || await verifyArchivedStateFromMenu()) {
+          return { status: 'archived', conversationUrl };
+        }
+        // Title-menu archiving can return to an empty homepage without a toast.
+        if (menuButton.hasAttribute('data-chat-title-menu') && !interrupted &&
+            location.href === 'https://chatgpt.com/' && !visible('[role="dialog"],[role="menu"]').length) {
+          const editors = visible('main form [contenteditable="true"][role="textbox"], main form textarea');
+          if (editors.length === 1 && !(editors[0].value || editors[0].innerText || '').trim()) {
+            location.replace(expected.path);
+            return { status: 'checking', conversationUrl };
+          }
+        }
+        return { status: 'skipped', reason: 'archive-not-confirmed', conversationUrl };
+      } finally {
+        watch.abort();
       }
-      if (await waitForArchiveConfirmation() || await verifyArchivedStateFromMenu()) {
-        return { status: 'archived', conversationUrl };
-      }
-      return { status: 'skipped', reason: 'archive-not-confirmed', conversationUrl };
     })().catch((error) => ({
       status: 'failed',
       error: error instanceof Error ? error.message : String(error),

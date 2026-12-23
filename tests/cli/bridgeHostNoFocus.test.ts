@@ -78,11 +78,13 @@ test.each([
       token: "bridge-fixture",
       writeConnection: path.join(home, "bridge-connection.json"),
       background: true,
+      sshExtraArgs: "-p 2222",
       browserNoFocus: flag,
     });
     expect(serveRemote).not.toHaveBeenCalled();
     expect(spawn).toHaveBeenCalledOnce();
     const args = spawn.mock.calls[0]?.[1] ?? [];
+    expect(args).toContain("--ssh-extra-args=-p 2222");
     expect(args.filter((arg) => /^--(no-)?browser-no-focus$/.test(arg))).toEqual(expected);
     // Root options go before the subcommand, where the child's commander reads them.
     if (expected.length) expect(args.indexOf(expected[0])).toBeLessThan(args.indexOf("bridge"));

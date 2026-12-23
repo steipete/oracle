@@ -117,6 +117,7 @@ export async function performSessionRun({
   const notificationSettings =
     notifications ?? deriveNotificationSettingsFromMetadata(sessionMeta, process.env);
   const modelForStatus = runOptions.model ?? sessionMeta.model;
+  const multiModels = Array.isArray(runOptions.models) ? runOptions.models.filter(Boolean) : [];
   const checkBrowserCancellation = (): void => {
     if (mode === "browser" && signal?.aborted) throw new BrowserRunCancelledError();
   };
@@ -263,7 +264,6 @@ export async function performSessionRun({
       });
       return;
     }
-    const multiModels = Array.isArray(runOptions.models) ? runOptions.models.filter(Boolean) : [];
     if (multiModels.length > 1) {
       const [primaryModel] = multiModels;
       const modelConfig = await resolveModelConfig(primaryModel, {
@@ -383,16 +383,24 @@ export async function performSessionRun({
           await printModelLog(result.model);
         }
       }
-      const aggregateUsage = summary.fulfilled.reduce<UsageSummary>(
-        (acc, entry) => ({
-          inputTokens: acc.inputTokens + entry.usage.inputTokens,
-          outputTokens: acc.outputTokens + entry.usage.outputTokens,
-          reasoningTokens: acc.reasoningTokens + entry.usage.reasoningTokens,
-          totalTokens: acc.totalTokens + entry.usage.totalTokens,
-          cost: (acc.cost ?? 0) + (entry.usage.cost ?? 0),
-        }),
-        { inputTokens: 0, outputTokens: 0, reasoningTokens: 0, totalTokens: 0, cost: 0 },
-      );
+      const billable = [
+        ...summary.fulfilled.map((entry) => entry.usage),
+        ...summary.rejected.flatMap(({ reason }) =>
+          reason instanceof OracleResponseError && reason.usage ? [reason.usage] : [],
+        ),
+      ];
+      const aggregateUsage = billable.length
+        ? billable.reduce<UsageSummary>(
+            (acc, usage) => ({
+              inputTokens: acc.inputTokens + usage.inputTokens,
+              outputTokens: acc.outputTokens + usage.outputTokens,
+              reasoningTokens: acc.reasoningTokens + usage.reasoningTokens,
+              totalTokens: acc.totalTokens + usage.totalTokens,
+              cost: usage.cost == null ? acc.cost : (acc.cost ?? 0) + usage.cost,
+            }),
+            { inputTokens: 0, outputTokens: 0, reasoningTokens: 0, totalTokens: 0 },
+          )
+        : undefined;
       const statusColor =
         summary.rejected.length === 0
           ? kleur.green
@@ -403,8 +411,10 @@ export async function performSessionRun({
       const { line1 } = formatFinishLine({
         elapsedMs: summary.elapsedMs,
         model: overallText,
-        costUsd: aggregateUsage.cost ?? null,
-        tokensPart: formatTokenSummary(aggregateUsage),
+        costUsd: aggregateUsage?.cost ?? null,
+        tokensPart: aggregateUsage ? formatTokenSummary(aggregateUsage) : null,
+        summaryExtraParts:
+          billable.length < multiModels.length ? ["usage unavailable for some models"] : null,
       });
       log(statusColor(line1));
 
@@ -441,6 +451,7 @@ export async function performSessionRun({
           mode,
           model: `${multiModels.length} models`,
           usage: aggregateUsage,
+          costUsd: aggregateUsage?.cost ?? null,
           characters: totalCharacters,
         },
         notificationSettings,
@@ -543,6 +554,7 @@ export async function performSessionRun({
         mode,
         model: sessionMeta.model ?? runOptions.model,
         usage: result.usage,
+        costUsd: result.usage.cost ?? null,
         characters: answerText.length,
       },
       notificationSettings,
@@ -720,6 +732,9 @@ export async function performSessionRun({
       log(dim(`User error (${userError.category}): ${userError.message}`));
     }
     const responseMetadata = error instanceof OracleResponseError ? error.metadata : undefined;
+    // The panel already saved each model and the aggregate before rethrowing a failure.
+    const failedUsage =
+      multiModels.length <= 1 && error instanceof OracleResponseError ? error.usage : undefined;
     const metadataLine = formatResponseMetadata(responseMetadata);
     if (metadataLine) {
       log(dim(`Response metadata: ${metadataLine}`));
@@ -735,6 +750,7 @@ export async function performSessionRun({
       status: "error",
       completedAt: new Date().toISOString(),
       errorMessage: message,
+      ...(failedUsage && { usage: failedUsage }),
       mode,
       browser: browserConfig
         ? {
@@ -747,9 +763,10 @@ export async function performSessionRun({
       transport: transportMetadata,
       error: savedError,
     });
-    if (modelForStatus) {
+    if (modelForStatus && multiModels.length <= 1) {
       await sessionStore.updateModelRun(sessionMeta.id, modelForStatus, {
         status: "error",
+        ...(failedUsage && { usage: failedUsage }),
         completedAt: new Date().toISOString(),
       });
     }
@@ -829,7 +846,7 @@ function sanitizeMultiModelFailureForThrow(
   if (error instanceof OracleTransportError) {
     sanitized = new OracleTransportError(error.reason, message);
   } else if (error instanceof OracleResponseError) {
-    sanitized = new OracleResponseError(message, error.response);
+    sanitized = new OracleResponseError(message, error.response, error.usage);
   } else {
     sanitized = new Error(message);
     sanitized.name = error.name;

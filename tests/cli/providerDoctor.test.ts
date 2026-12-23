@@ -11,6 +11,41 @@ const CLI_TIMEOUT = 15_000;
 
 describe("provider doctor CLI", () => {
   test(
+    "distinguishes current Claude aliases from pinned 5.5 routes",
+    async () => {
+      const { stdout } = await execFileAsync(
+        process.execPath,
+        [
+          "--import",
+          "tsx",
+          CLI_ENTRY,
+          "doctor",
+          "--providers",
+          "--models",
+          "claude,opus,sonnet,claude-opus-5-5,claude-sonnet-5-5",
+          "--json",
+        ],
+        {
+          env: {
+            ...process.env,
+            ORACLE_HOME_DIR: "/dev/null",
+            ANTHROPIC_API_KEY: "synthetic",
+            ANTHROPIC_BASE_URL: "",
+            AZURE_OPENAI_ENDPOINT: "",
+          },
+        },
+      );
+      const { providers } = JSON.parse(stdout);
+      expect(providers).toEqual(
+        ["claude-opus-5-6", "claude-sonnet-5-6", "claude-opus-5-5", "claude-sonnet-5-5"].map(
+          (model) => expect.objectContaining({ model, provider: "anthropic", ok: true }),
+        ),
+      );
+    },
+    CLI_TIMEOUT,
+  );
+
+  test(
     "prints redacted provider readiness without a prompt",
     async () => {
       const oracleHome = await mkdtemp(path.join(os.tmpdir(), "oracle-doctor-"));
