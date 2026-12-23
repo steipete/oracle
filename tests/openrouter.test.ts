@@ -41,6 +41,34 @@ describe("OpenRouter helpers", () => {
     expect(config.pricing?.outputPerToken).toBeCloseTo(0.000003, 12);
   });
 
+  it.each(["claude-haiku-5-5", "anthropic/claude-haiku-5.5"])(
+    "keeps the spend guard and tier for %s on OpenRouter",
+    async (model) => {
+      const id = "anthropic/claude-haiku-5.5";
+      const config = await resolveModelConfig(model, {
+        openRouterApiKey: "synthetic-haiku",
+        fetcher: async () =>
+          Response.json({
+            data: [
+              {
+                id,
+                context_length: 1_000_000,
+                pricing: { prompt: "0.0000001", completion: "0.0000005" },
+              },
+            ],
+          }),
+      });
+      expect(config).toMatchObject({
+        apiModel: id,
+        inputLimit: 100_000,
+        pricing: {
+          cachedInputPerToken: 0.01 / 1_000_000,
+          longContext: { aboveInputTokens: 100_000, multiplier: 5 },
+        },
+      });
+    },
+  );
+
   it("hydrates pricing from OpenRouter string per-token values", async () => {
     resetOpenRouterCatalogCacheForTest();
     const fetcher = vi.fn().mockResolvedValue({

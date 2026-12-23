@@ -67,6 +67,62 @@ describe("claude client", () => {
     expect(request).toHaveBeenCalledTimes(1);
   });
 
+  test.each(["claude-opus-5-6", "claude-sonnet-5-6"])(
+    "marks %s incomplete when thinking exhausts the budget before the answer",
+    async (model) => {
+      const request = vi.fn<typeof fetch>(async () =>
+        Response.json({
+          stop_reason: "max_tokens",
+          content: [{ type: "thinking", thinking: "", signature: "fixture" }],
+          usage: { input_tokens: 15, output_tokens: 32 },
+        }),
+      );
+      vi.stubGlobal("fetch", request);
+      const result = await createClaudeClient("synthetic", model).responses.create({
+        ...mockBody,
+        model,
+        reasoning: { effort: "xhigh" },
+        max_output_tokens: 32,
+      });
+      expect(JSON.parse(request.mock.calls[0]![1]!.body as string)).toMatchObject({
+        thinking: { type: "adaptive" },
+        output_config: { effort: "xhigh" },
+        max_tokens: 32,
+      });
+      expect(result.status).toBe("incomplete");
+      expect(result.incomplete_details?.reason).toContain("--max-output");
+      expect(result.usage?.output_tokens).toBe(32);
+    },
+  );
+
+  test.each([
+    ["max_tokens", "--max-output"],
+    ["model_context_window_exceeded", "context window"],
+  ])("retains partial answer text when Claude stops at %s", async (stopReason, reason) => {
+    vi.stubGlobal("fetch", async () =>
+      Response.json({
+        stop_reason: stopReason,
+        content: [
+          { type: "thinking", thinking: "" },
+          { type: "text", text: "Partial" },
+        ],
+      }),
+    );
+    const model = "claude-sonnet-5-6";
+    const stream = await createClaudeClient("synthetic", model).responses.stream({
+      ...mockBody,
+      model,
+    });
+    const chunks = [];
+    for await (const chunk of stream) chunks.push(chunk.delta);
+    expect(chunks).toEqual(["Partial"]);
+    expect(await stream.finalResponse()).toMatchObject({
+      status: "incomplete",
+      incomplete_details: { reason: expect.stringContaining(reason) },
+      output_text: ["Partial"],
+    });
+  });
+
   test("createClaudeClient reports empty responses clearly", async () => {
     vi.stubGlobal(
       "fetch",

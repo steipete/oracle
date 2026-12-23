@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Claude API now selects Opus 5.6 for `claude` and `opus`, and Sonnet 5.6 for `sonnet`. Both default to medium effort. Explicit 5.5 IDs keep their defaults. Oracle uses the corresponding dotted IDs on OpenRouter and flags answers cut short by output or context limits. Cost estimates include reported cache usage and apply Haiku 5.5’s higher rates to the whole request above 100,000 input tokens.
+
 ## 0.27.3 - 2026-12-22
 
 **Highlights:** Fixed a data loss bug that could delete your entire session history when you asked for help or passed an empty session ID (#693, #695).
