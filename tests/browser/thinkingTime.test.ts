@@ -43,21 +43,18 @@ describe("browser thinking-time selection expression", () => {
     expect(expression).toContain("return selectAndVerify(trailing");
   });
 
+  const readLevelTokens = (level: ThinkingTimeLevel) => {
+    const expression = buildThinkingTimeExpressionForTest(level);
+    const tokens = expression.match(/const LEVEL_TOKENS = (\{[\s\S]*?\});/)?.[1];
+    return JSON.parse(tokens ?? "{}") as Record<string, string[]>;
+  };
   it("maps ChatGPT's new Intelligence labels onto existing thinking levels", () => {
-    expect(buildThinkingTimeExpressionForTest("light")).toContain("light: ['light', 'instant'");
-    expect(buildThinkingTimeExpressionForTest("standard")).toContain(
-      "standard: ['standard', 'medium'",
-    );
-    expect(buildThinkingTimeExpressionForTest("extended")).toContain(
-      "extended: ['extended', 'high'",
-    );
-    expect(buildThinkingTimeExpressionForTest("extra-high")).toContain(
-      "'extra-high': ['extra high'",
-    );
-    expect(buildThinkingTimeExpressionForTest("heavy")).toContain("heavy: ['heavy'");
-    expect(buildThinkingTimeExpressionForTest("heavy")).not.toContain(
-      "heavy: ['heavy', 'extra high'",
-    );
+    expect(readLevelTokens("light").light).toContain("instant");
+    expect(readLevelTokens("standard").standard).toContain("medium");
+    expect(readLevelTokens("extended").extended).toContain("high");
+    expect(readLevelTokens("extra-high")["extra-high"]).toContain("extra high");
+    expect(readLevelTokens("heavy").heavy).toContain("heavy");
+    expect(readLevelTokens("heavy").heavy).not.toContain("extra high");
   });
 
   it("accepts standard selected-state markers when verifying effort", () => {
@@ -108,14 +105,8 @@ describe("browser thinking-time selection expression", () => {
       max: ["max"],
     };
     for (const [level, words] of Object.entries(levelWords)) {
-      const expression = buildThinkingTimeExpressionForTest(level as ThinkingTimeLevel);
-      const levelTokens = expression.match(/const LEVEL_TOKENS = \{([\s\S]*?)\};/)?.[1];
-      const tierWords = levelTokens?.match(
-        new RegExp(`(?:'${level}'|${level}): \\[([^\\]]*)\\]`),
-      )?.[1];
-      for (const word of words) {
-        expect(tierWords, `${level} should still list '${word}'`).toContain(`'${word}'`);
-      }
+      const tokens = readLevelTokens(level as ThinkingTimeLevel);
+      expect(tokens[level]).toEqual(expect.arrayContaining(words));
     }
   });
 
@@ -2863,11 +2854,7 @@ describe("unified Intelligence picker with Advanced -> Effort submenu", () => {
       if (selector.includes('[data-model-picker-view="simple"] [data-reasoning-slider="true"]')) {
         return this.attrs["data-reasoning-slider"] === "true";
       }
-      if (
-        selector.includes('[data-model-picker-view] [role="menuitemradio"][aria-checked="true"]')
-      ) {
-        return role === "menuitemradio" && this.attrs["aria-checked"] === "true";
-      }
+      if (selector.startsWith("[data-model-picker-view] ")) return false;
       if (selector === "[data-model-reasoning-effort-slider]") {
         return this.attrs["data-model-reasoning-effort-slider"] !== undefined;
       }
@@ -3266,12 +3253,82 @@ describe("unified Intelligence picker with Advanced -> Effort submenu", () => {
     expect(medium.keys).toContain("ArrowRight");
   });
 
+  it.each([true, false])(
+    "verifies GPT-6 after crossing intermediate slider slots (returns to target: %s)",
+    async (returnsToTarget) => {
+      const dom = buildCurrentAstraPicker(0);
+      const labels = ["Instant", "Medium", "High", "Medium", "High", "Pro"];
+      dom.thumb.setAttribute("aria-valuemax", "5");
+      dom.announcement.textContent = "Instant, 1 of 6.";
+      let index = 0;
+      dom.control.dispatchEvent = (event) => {
+        if ((event as { key?: string }).key === "ArrowRight") {
+          index++;
+          dom.thumb.setAttribute("aria-valuenow", String(index));
+          dom.announcement.textContent = labels[index] + ", " + (index + 1) + " of 6.";
+          dom.menu.children[1]!.textContent =
+            index >= 3 && returnsToTarget ? "GPT-6" : "GPT-5.6 Sol";
+        }
+        return true;
+      };
+      expect(await run(dom.documentStub, "pro", "GPT-6")).toMatchObject(
+        returnsToTarget
+          ? { status: "switched", label: "Pro" }
+          : { status: "selection-unverified", modelUnverified: true },
+      );
+      expect(index).toBe(5);
+    },
+  );
+
   it("verifies Extra High already selected on the four-tier slider", async () => {
     const dom = buildDirectSlider(3, undefined, 3);
     dom.announcement.textContent = "Extra High, 4 of 4";
     await expect(run(dom.documentStub, "extra-high", "GPT-6")).resolves.toEqual({
       status: "already-selected",
       label: "Extra High",
+    });
+    expect(dom.keys).toEqual([]);
+  });
+
+  it("refuses a changed model at the legacy slider destination", async () => {
+    const dom = buildDirectSlider(3);
+    const checked = new Node("GPT-6", { role: "menuitemradio", "aria-checked": "true" });
+    dom.simple.children.push(checked);
+    const dispatch = dom.control.dispatchEvent;
+    dom.control.dispatchEvent = (event) => {
+      checked.textContent = "GPT-5.6 Sol";
+      return dispatch(event);
+    };
+    expect(await run(dom.documentStub, "pro", "GPT-6")).toMatchObject({
+      status: "selection-unverified",
+      modelUnverified: true,
+    });
+    expect(dom.keys).toEqual(["ArrowRight"]);
+  });
+  it("refuses a changed named model after moving the slider", async () => {
+    const dom = buildCurrentAstraPicker(3, "GPT-6.2 Astra", "GPT-6.2 Astra");
+    const all = dom.documentStub.querySelectorAll;
+    dom.documentStub.querySelectorAll = (selector) =>
+      selector.includes('form button[data-codex-intelligence-trigger="true"]')
+        ? [dom.trigger]
+        : all(selector);
+    const dispatch = dom.control.dispatchEvent;
+    dom.control.dispatchEvent = (event) => {
+      dom.menu.children[1]!.textContent = "GPT-6.2 Sol";
+      return dispatch(event);
+    };
+    expect(await run(dom.documentStub, "pro", "GPT-6.2 Astra")).toMatchObject({
+      status: "selection-unverified",
+      modelUnverified: true,
+    });
+  });
+  it("refuses a conflicting version on the legacy composer pill", async () => {
+    const dom = buildDirectSlider(4);
+    dom.pill.textContent = "5.6 Pro";
+    dom.pill.setAttribute("data-codex-intelligence-trigger", "true");
+    expect(await run(dom.documentStub, "pro", "GPT-6")).toMatchObject({
+      status: "selection-unverified",
+      modelUnverified: true,
     });
     expect(dom.keys).toEqual([]);
   });
@@ -3439,10 +3496,19 @@ describe("unified Intelligence picker with Advanced -> Effort submenu", () => {
   const FOUR_TIER_PRO = ["Instant", "Medium", "High", "Pro"];
   const FOUR_TIER_EXTRA_HIGH = ["Instant", "Medium", "High", "Extra High"];
   const SIX_TIER_DEFAULT = ["Instant", "Medium", "High", "Medium", "High", "Pro"];
+  it("refuses to move a six-stop slider without version evidence", async () => {
+    const dom = useSemanticSlider(buildDirectSlider(0, SIX_TIER_DEFAULT, 5));
+    expect(await run(dom.documentStub, "pro", "GPT-6")).toMatchObject({
+      status: "selection-unverified",
+      modelUnverified: true,
+    });
+    expect(dom.keys).toEqual([]);
+  });
   const SLIDER_LABELS = {
     "4-tier Pro": FOUR_TIER_PRO,
     "4-tier Extra High": FOUR_TIER_EXTRA_HIGH,
     "6-tier Default": SIX_TIER_DEFAULT,
+    "6-tier Light": ["Instant", "Medium", "High", "Light", "Medium", "Pro"],
   };
   const RIGHT = "ArrowRight";
   const LEFT = "ArrowLeft";
@@ -3472,6 +3538,14 @@ describe("unified Intelligence picker with Advanced -> Effort submenu", () => {
       [RIGHT, RIGHT, LEFT, LEFT],
       1,
     ],
+    ["6-tier Light", 2, "pro", null, "switched", "Pro", Array(3).fill(RIGHT), 5],
+    ["6-tier Light", 0, "pro", null, "switched", "Pro", Array(5).fill(RIGHT), 5],
+    ["6-tier Light", 3, "standard", null, "switched", "Medium", [RIGHT], 4],
+    ["6-tier Light", 4, "light", null, "switched", "Light", [LEFT], 3],
+    ["6-tier Light", 5, "standard", null, "switched", "Medium", [LEFT], 4],
+    ["6-tier Light", 4, "extended", null, "option-disabled", "Extended", [], 4],
+    ["6-tier Light", 1, "standard", "latest", "switched", "Medium", [RIGHT, RIGHT, RIGHT], 4],
+    ["6-tier Light", 2, "pro", "gpt-5.6-sol", "option-disabled", "Pro", [], 2],
     ["6-tier Default", 5, "pro", null, "already-selected", "Pro", [], 5],
     ["6-tier Default", 0, "pro", null, "switched", "Pro", Array(5).fill(RIGHT), 5],
     ["6-tier Default", 1, "pro", null, "switched", "Pro", Array(4).fill(RIGHT), 5],
@@ -3494,6 +3568,7 @@ describe("unified Intelligence picker with Advanced -> Effort submenu", () => {
     async (layout, index, level, model, status, label, keys, finalIndex) => {
       const labels = SLIDER_LABELS[layout];
       const dom = useSemanticSlider(buildDirectSlider(index, labels, labels.length - 1));
+      if (model === "latest") dom.pill.textContent = "6 " + labels[index];
       const result = await run(dom.documentStub, level, model);
       expect(result).toMatchObject(label ? { status, label } : { status });
       if (status === "option-disabled" && layout === "4-tier Extra High") {

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Browser: find GPT-6 under Older models and verify its Power slider. Prefer the exact model over Latest and recognize Light on the six-position Power slider. Thanks @postoso (#659) and @alexph-dev (#647).
+
 ## 0.28.0 - 2026-12-23
 
 **Highlights:** Claude now defaults to Opus 5.6 and Sonnet 5.6. To stay on 5.5, use `--model claude-opus-5-5` or `--model claude-sonnet-5-5`.
