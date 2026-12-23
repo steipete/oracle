@@ -103,7 +103,7 @@ Notes:
 
 Browser mode recognizes the Chat/Work layout as well as the older conversation markup, including Japanese effort triggers, assistant copy/regenerate controls, and completion announcements. New chats switch to Chat when necessary; an existing Work conversation is still rejected during follow-up. Submitted prompt identity and Markdown capture use the same conversation markers across initial capture and recovery.
 
-For text-only prompts, Oracle waits up to 20 seconds for Send to become available before falling back to Enter. If a button appears but never settles, Oracle stops to avoid a duplicate submission.
+For text-only prompts, Oracle waits up to 20 seconds for Send to become available before falling back to Enter. If the button disappears during measurement, Oracle waits for stable coordinates before sending. If a button appears but never settles, Oracle stops to avoid a duplicate submission.
 
 When verifying attachments, Oracle compares the latest eligible user message with both the original prompt and its rendered text. Headings, code blocks, inline code, emphasis, and links can lose their Markdown delimiters in ChatGPT. A prompt mismatch has a separate diagnostic from a missing attachment.
 
@@ -244,6 +244,8 @@ When ChatGPT generates downloadable files in the assistant response (for example
 Browser mode keeps the local session as the source of truth, so Oracle can optionally archive the ChatGPT conversation after a successful run. The default `--browser-archive auto` archives only successful non-project, non-Deep-Research, non-multi-turn one-shot chats after `transcript.md`, generated artifacts, the final answer, and the conversation URL are saved locally.
 
 Oracle does not auto-archive failed, incomplete, running, project, Deep Research, or multi-turn sessions. Use `--browser-archive never` to disable archiving, or `--browser-archive always` when you explicitly want a successful browser conversation archived even outside the default one-shot policy. Archived chats are still visible and manageable from ChatGPT's own archive UI.
+
+Even with `always`, Oracle skips an existing conversation or a chat whose ownership it cannot verify. It watches for the first user message when sending from an empty composer. On older layouts without a message bubble, it also accepts a “You said” heading before the full prompt. A temporary local-chatgpt route can establish the first message, but the archive action still requires a permanent conversation ID. Oracle must see the first message ID before the permanent URL opens. If the ID arrives later, even on the same page element, Oracle skips archiving because another chat with identical text could have opened. It checks the conversation URL and first message again before using the chat title menu or the older header actions button. If the title menu returns to an untouched, empty homepage without confirmation, Oracle reopens only the original URL and verifies the same first message and the Unarchive control in the composer.
 
 ### ChatGPT Project Sources
 

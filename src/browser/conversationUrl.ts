@@ -1,5 +1,9 @@
 const CONVERSATION_ID_PATH = /\/c\/([a-zA-Z0-9-]+)(?=[/?#]|$)/;
 
+// Only transient routes on which a new user turn may precede its durable conversation ID.
+export const PENDING_CHAT_PATH =
+  /\/c\/(?:WEB:[^/]+|local-chatgpt%3[Aa][0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12})\/?$/;
+
 /**
  * Extract a durable ChatGPT conversation id from a URL.
  *

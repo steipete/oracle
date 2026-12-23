@@ -28,7 +28,10 @@ import { BrowserAutomationError } from "../../oracle/errors.js";
 import { buildAttachmentEvidenceExpression } from "./attachmentEvidence.js";
 import { buildAttachmentProgressExpression } from "./attachmentProgress.js";
 import { buildActiveComposerRootExpression } from "./composerRoot.js";
-import { buildInstallCompletionAnnouncementExpression } from "./completionAnnouncement.js";
+import {
+  buildArchiveDispatchExpression,
+  buildInstallCompletionAnnouncementExpression,
+} from "./completionAnnouncement.js";
 import { activateWebSearch } from "./webSearch.js";
 
 const ENTER_KEY_EVENT = {
@@ -68,6 +71,7 @@ export async function submitPrompt(
     inputTimeoutMs?: number | null;
     attachmentTimeoutMs?: number | null;
     onPromptSubmitted?: () => Promise<void> | void;
+    archiveRunId?: string;
     webSearch?: boolean;
   },
   prompt: string,
@@ -314,7 +318,10 @@ export async function submitPrompt(
   // Install before the click: a short answer can complete while commit verification runs.
   await runtime
     .evaluate({
-      expression: buildInstallCompletionAnnouncementExpression(deps.baselineTurns),
+      expression: buildInstallCompletionAnnouncementExpression(
+        deps.baselineTurns,
+        deps.archiveRunId,
+      ),
       returnByValue: true,
     })
     .catch(() => undefined);
@@ -327,9 +334,10 @@ export async function submitPrompt(
     deps.attachmentTimeoutMs,
     deps.activateBeforeTrustedInput === false ? undefined : deps.page,
     deps.attachmentNavigationUrl,
+    deps.archiveRunId,
   );
   if (!clicked) {
-    await dispatchEnterKey(input);
+    await dispatchSend(runtime, deps.archiveRunId, () => dispatchEnterKey(input));
     logger("Submitted prompt via Enter key");
   } else {
     logger("Activated send button");
@@ -345,6 +353,24 @@ export async function submitPrompt(
     logger,
     deps.baselineTurns ?? undefined,
   );
+}
+
+async function dispatchSend(
+  runtime: ChromeClient["Runtime"],
+  runId: string | undefined,
+  send: () => Promise<void>,
+) {
+  if (!runId) return send();
+  const mark = (active: boolean) =>
+    runtime
+      .evaluate({ expression: buildArchiveDispatchExpression(runId, active), returnByValue: true })
+      .catch(() => undefined);
+  await mark(true);
+  try {
+    await send();
+  } finally {
+    await mark(false);
+  }
 }
 
 async function dispatchEnterKey(Input: ChromeClient["Input"]): Promise<void> {
@@ -642,6 +668,7 @@ async function attemptSendButton(
   attachmentTimeoutMs?: number | null,
   Page?: ChromeClient["Page"],
   attachmentNavigationUrl?: string,
+  archiveRunId?: string,
 ): Promise<boolean> {
   const needAttachment = Array.isArray(attachmentNames) && attachmentNames.length > 0;
   if (needAttachment && !attachmentNavigationUrl) {
@@ -654,7 +681,6 @@ async function attemptSendButton(
     );
   }
   const script = `(() => {
-    ${buildClickDispatcher()}
     const selectors = ${JSON.stringify(SEND_BUTTON_SELECTORS)};
     const isVisible = (node) => {
       if (!(node instanceof HTMLElement)) return false;
@@ -695,9 +721,8 @@ async function attemptSendButton(
       if (!hit || !button.contains(hit)) return { status: 'settling' };
       return { status: 'point', x, y };
     }
-    // Last-resort fallback for unusual DOMs where the button is visible but has no useful rect.
-    dispatchClickSequence(button);
-    return { status: 'clicked' };
+    // A synthetic click cannot prove which run sent the first message.
+    return { status: 'settling' };
   })()`;
 
   const timeoutMs = sendButtonTimeoutMs(attachmentNames, attachmentTimeoutMs);
@@ -729,6 +754,7 @@ async function attemptSendButton(
           logger,
           attachmentNavigationUrl,
           attachmentNames,
+          archiveRunId,
         )
       ) {
         return true;
@@ -744,7 +770,7 @@ async function attemptSendButton(
     }
     const { result } = await Runtime.evaluate({ expression: script, returnByValue: true });
     const value = result.value as
-      | { status?: "clicked" | "missing" | "point" | "settling"; x?: number; y?: number }
+      | { status?: "missing" | "point" | "settling"; x?: number; y?: number }
       | string
       | undefined;
     const status = typeof value === "string" ? value : value?.status;
@@ -764,10 +790,8 @@ async function attemptSendButton(
         await delay(150);
         continue;
       }
-      await clickTrustedPoint(Runtime, Input, value.x, value.y);
-      return true;
-    }
-    if (status === "clicked") {
+      const { x, y } = value;
+      await dispatchSend(Runtime, archiveRunId, () => clickTrustedPoint(Runtime, Input, x, y));
       return true;
     }
     previousPoint = undefined;
@@ -801,6 +825,7 @@ async function activateExactAttachmentSendButton(
   logger?: BrowserLogger,
   attachmentNavigationUrl?: string,
   attachmentNames: AttachmentReadyInput[] = [],
+  archiveRunId?: string,
 ): Promise<boolean> {
   const exactSendSelectors = [
     'button[data-testid="send-button"]',
@@ -922,7 +947,7 @@ async function activateExactAttachmentSendButton(
       | undefined;
     assertComposerNavigationSnapshot(attachmentNavigationUrl, snapshot);
     if (snapshot?.focused !== true || snapshot.attachmentsReady !== true) return false;
-    await dispatchEnterKey(Input);
+    await dispatchSend(Runtime, archiveRunId, () => dispatchEnterKey(Input));
   } finally {
     const result = await withoutBrowserCancellation(() =>
       Runtime.evaluate({

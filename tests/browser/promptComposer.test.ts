@@ -961,7 +961,7 @@ describe("promptComposer", () => {
           return { result: { value: true } };
         }
         if (expression.includes("button.scrollIntoView")) {
-          return { result: { value: { status: "clicked" } } };
+          return { result: { value: { status: "point", x: 10, y: 20 } } };
         }
         return {
           result: {
@@ -981,7 +981,7 @@ describe("promptComposer", () => {
         };
       }),
     };
-    const input = { insertText: vi.fn(), dispatchKeyEvent: vi.fn() };
+    const input = { insertText: vi.fn(), dispatchKeyEvent: vi.fn(), dispatchMouseEvent: vi.fn() };
     const logger = Object.assign(vi.fn(), { verbose: false });
 
     await submitPrompt(
@@ -1169,6 +1169,64 @@ describe("promptComposer", () => {
         expect.objectContaining({ type: "keyUp", key: "Enter" }),
       );
       expect(input.dispatchMouseEvent).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test("waits for a disappearing Send button to settle before a tracked trusted click", async () => {
+    vi.useFakeTimers();
+    try {
+      let reads = 0;
+      const button = Object.assign(new FakeElement("button", { "data-testid": "send-button" }), {
+        getBoundingClientRect: () => ({
+          left: 0,
+          top: 0,
+          width: ++reads === 2 ? 0 : 100,
+          height: 24,
+        }),
+        dispatchEvent: vi.fn(),
+      });
+      const tracker = { runId: "run", dispatching: false };
+      const page = vm.createContext({
+        document: Object.assign(new FakeDocument([button]), { elementFromPoint: () => button }),
+        window: {
+          getComputedStyle: () => ({}),
+          innerWidth: 800,
+          innerHeight: 600,
+          __oracleCurrentTurnCompletionV1: tracker,
+        },
+        HTMLElement: FakeElement,
+        EventTarget: FakeElement,
+        MouseEvent: Event,
+      });
+      const runtime = {
+        evaluate: async ({ expression }: { expression: string }) => ({
+          result: { value: vm.runInContext(expression, page) },
+        }),
+      };
+      const events: string[] = [];
+      const input = {
+        dispatchMouseEvent: async ({ type }: { type: string }) => {
+          expect(tracker.dispatching).toBe(true);
+          events.push(type);
+        },
+      };
+      const result = promptComposer.attemptSendButton(
+        runtime as never,
+        input as never,
+        undefined,
+        [],
+        undefined,
+        undefined,
+        undefined,
+        "run",
+      );
+      await vi.advanceTimersByTimeAsync(500);
+      await expect(result).resolves.toBe(true);
+      expect(button.dispatchEvent).not.toHaveBeenCalled();
+      expect(events).toEqual(["mouseMoved", "mousePressed", "mouseReleased"]);
+      expect(tracker.dispatching).toBe(false);
     } finally {
       vi.useRealTimers();
     }
