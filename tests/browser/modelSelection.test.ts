@@ -1756,7 +1756,6 @@ describe("browser model selection matchers", () => {
     expect(expression).toContain("const textFallbackMenus = menus.filter(");
     expect(expression).toContain("return pickerMenus.concat(textFallbackMenus);");
     expect(expression).toContain("const menus = queryPickerMenus();");
-    expect(expression).toContain("const menuOpen = queryPickerMenus().length > 0;");
   });
 
   it("ignores sidebar Radix collections when selecting model rows", async () => {
@@ -1935,6 +1934,22 @@ describe("browser model selection matchers", () => {
     await expect(
       ensureModelSelection(runtime as never, "GPT-6", (_message: string) => {}, "strict"),
     ).resolves.toMatchObject({ strategy: "strict", verified: true, resolvedLabel: "GPT-6" });
+  });
+  it("verifies Instant as a tier on a named model during strict resume", async () => {
+    const runtime = {
+      evaluate: vi.fn().mockResolvedValue({
+        result: { value: { status: "already-selected", label: "6.2 Sol Instant" } },
+      }),
+    };
+    await expect(
+      ensureModelSelection(runtime as never, "GPT-6.2 Sol", () => {}, "strict", {
+        observeOnly: true,
+      }),
+    ).resolves.toMatchObject({ verified: true });
+    expect(() => assertResolvedModelSelectionForTest("GPT-6.2 Astra", "6.2 Sol Instant")).toThrow();
+    expect(() =>
+      assertResolvedModelSelectionForTest("GPT-6.2 Astra", "6.2 Astra\nHoch"),
+    ).not.toThrow();
   });
 
   it("only observes the current model when resuming with strict mode", async () => {

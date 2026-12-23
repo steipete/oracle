@@ -134,6 +134,8 @@ import { connectToExistingChatGptTab } from "./liveTabs.js";
 import { captureBrowserDiagnostics } from "./domDebug.js";
 import {
   archiveChatGptConversation,
+  readCreatedConversation,
+  type CreatedConversation,
   resolveBrowserArchiveDecision,
 } from "./actions/archiveConversation.js";
 import {
@@ -420,6 +422,7 @@ async function maybeArchiveCompletedConversation({
   logger,
   config,
   conversationUrl,
+  createdConversation,
   followUpCount,
   requiredArtifactsSaved,
 }: {
@@ -427,6 +430,7 @@ async function maybeArchiveCompletedConversation({
   logger: BrowserLogger;
   config: ResolvedBrowserConfig;
   conversationUrl?: string | null;
+  createdConversation?: CreatedConversation;
   followUpCount: number;
   requiredArtifactsSaved: boolean;
 }): Promise<BrowserArchiveResult> {
@@ -460,6 +464,7 @@ async function maybeArchiveCompletedConversation({
   return archiveChatGptConversation(Runtime, logger, {
     mode: decision.mode,
     conversationUrl,
+    createdConversation,
   }).catch((error) => {
     const message = error instanceof Error ? error.message : String(error);
     logger(`[browser] ChatGPT archive failed (${message}).`);
@@ -475,6 +480,7 @@ async function maybeArchiveCompletedConversation({
 }
 
 type BrowserSubmissionResult = {
+  createdConversation?: CreatedConversation;
   baselineTurns: number | null;
   baselineAssistantText: string | null;
   deepResearchTargetKeys?: string[];
@@ -830,6 +836,7 @@ async function recoverPromptEcho({
 }
 
 interface TurnArtifactContext {
+  createdConversation?: CreatedConversation;
   Runtime: ChromeClient["Runtime"];
   config: ResolvedBrowserConfig;
   logger: BrowserLogger;
@@ -840,6 +847,7 @@ interface TurnArtifactContext {
 }
 
 async function saveResearchArtifacts({
+  createdConversation,
   Runtime,
   config,
   logger,
@@ -886,6 +894,7 @@ async function saveResearchArtifacts({
     providerCapture.artifacts,
   );
   const archive = await maybeArchiveCompletedConversation({
+    createdConversation,
     Runtime,
     logger,
     config,
@@ -899,6 +908,7 @@ async function saveResearchArtifacts({
 type CapturedTurn = BrowserConversationTurn & { answerHtml: string; messageId?: string };
 
 async function saveAnswerArtifacts({
+  createdConversation,
   Runtime,
   config,
   logger,
@@ -989,6 +999,7 @@ async function saveAnswerArtifacts({
   );
   const savedArtifacts = appendArtifacts(browserArtifactsWithCapture, [transcriptArtifact]);
   const archive = await maybeArchiveCompletedConversation({
+    createdConversation,
     Runtime,
     logger,
     config,
@@ -1072,7 +1083,14 @@ async function configureComposer(
     const target = modelStrategy === "select" || modelStrategy === "strict" ? desiredModel : null;
     selection.thinkingSelection = await raceWithDisconnect(
       withRetries(
-        () => ensureThinkingTime(Runtime, config.thinkingTime, logger, target),
+        () =>
+          ensureThinkingTime(
+            Runtime,
+            config.thinkingTime,
+            logger,
+            target,
+            selection.modelSelection?.verified ? selection.modelSelection.resolvedLabel : undefined,
+          ),
         retryOptions(context, `Thinking time (${config.thinkingTime})`, 300),
       ),
     );
@@ -1180,6 +1198,14 @@ function createTurnSubmitter(
       ? await captureDeepResearchTargetBaseline(client, logger)
       : undefined;
     const previousUserMessageIds = await readUserMessageIds(Runtime, config.inputTimeoutMs);
+    const startUrl =
+      !config.resumeConversationUrl &&
+      config.archiveConversations !== "never" &&
+      baselineTurns === 0 &&
+      previousUserMessageIds?.length === 0
+        ? await readConversationUrl(Runtime)
+        : null;
+    if (startUrl) providerState.archiveRunId = targetClaimId;
     await runProviderSubmissionFlow(chatgptDomProvider, {
       prompt,
       evaluate: async () => undefined,
@@ -1226,6 +1252,9 @@ function createTurnSubmitter(
       }
     }
     return {
+      createdConversation: startUrl
+        ? await readCreatedConversation(Runtime, targetClaimId, startUrl, prompt)
+        : undefined,
       baselineTurns,
       baselineAssistantText,
       deepResearchTargetKeys: deepResearchTargetBaseline?.targetKeys,
@@ -2272,6 +2301,7 @@ async function runBrowserModeInternal(
       const durationMs = Date.now() - startedAt;
       const tokens = estimateTokenCount(researchResult.text);
       const { savedArtifacts, providerCapture, archive } = await saveResearchArtifacts({
+        createdConversation: submission.createdConversation,
         Runtime,
         config,
         logger,
@@ -2327,6 +2357,7 @@ async function runBrowserModeInternal(
       fileArtifacts,
       archive,
     } = await saveAnswerArtifacts({
+      createdConversation: submission.createdConversation,
       Runtime,
       config,
       logger,
@@ -3143,6 +3174,7 @@ async function runRemoteBrowserMode(
       const durationMs = Date.now() - startedAt;
       const tokens = estimateTokenCount(researchResult.text);
       const { savedArtifacts, providerCapture, archive } = await saveResearchArtifacts({
+        createdConversation: submission.createdConversation,
         Runtime,
         config,
         logger,
@@ -3193,6 +3225,7 @@ async function runRemoteBrowserMode(
       fileArtifacts,
       archive,
     } = await saveAnswerArtifacts({
+      createdConversation: submission.createdConversation,
       Runtime,
       config,
       logger,

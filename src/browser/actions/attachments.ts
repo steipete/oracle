@@ -1290,22 +1290,26 @@ function promptTokenText(token: Token): string {
 
 const USER_TURN_PREFIX_LENGTH = 80;
 
+export function renderedUserPrompt(prompt: string): string {
+  try {
+    return Lexer.lex(prompt).map(promptTokenText).join(" ");
+  } catch {
+    return prompt;
+  }
+}
+
 function userTurnPromptPrefixes(prompt: string): string[] {
   const prefix = (text: string) =>
     text.toLowerCase().replace(/\s+/g, " ").trim().slice(0, USER_TURN_PREFIX_LENGTH);
   const raw = prefix(prompt);
   if (!raw) return [];
   // Reference links can be defined anywhere in the submitted prompt.
-  try {
-    const rendered = prefix(Lexer.lex(prompt).map(promptTokenText).join(" "));
-    return rendered && rendered !== raw ? [raw, rendered] : [raw];
-  } catch {
-    // A parser failure after Send must still require the literal prompt.
-    return [raw];
-  }
+  const rendered = prefix(renderedUserPrompt(prompt));
+  return rendered && rendered !== raw ? [raw, rendered] : [raw];
 }
 
-function buildUserTurnAttachmentExpression(options: {
+export function buildUserTurnAttachmentExpression(options: {
+  readSubmission?: boolean;
   minTurnIndex: number | null;
   expectedPrompt: string;
   expectedConversationId: string | null;
@@ -1429,7 +1433,13 @@ function buildUserTurnAttachmentExpression(options: {
       }).join('');
     };
     const message = bubble ?? lastUser.node.querySelector?.(userSelector) ?? lastUser.node;
-    const promptText = normalize(readPrompt(message));
+    const renderedPrompt = readPrompt(message);
+    if (${Boolean(options.readSubmission)}) {
+      const user = lastUser.node.matches(userSelector) ? lastUser.node : lastUser.node.querySelector(userSelector);
+      return { text: renderedPrompt, hasBubble: Boolean(bubble), url: currentHref, messageId: user?.getAttribute('data-message-id') ||
+        user?.getAttribute('data-chatgpt-selection-message-id') || user?.getAttribute('data-chatgpt-search-message-ids')?.split(' ')[0] };
+    }
+    const promptText = normalize(renderedPrompt);
     const matchesPrompt = value => EXPECTED_PROMPT_PREFIXES.includes(value.slice(0, ${USER_TURN_PREFIX_LENGTH}));
     const promptMatches = EXPECTED_PROMPT_PREFIXES.length === 0 || matchesPrompt(promptText) ||
       (!bubble && promptText.startsWith('you said: ') && matchesPrompt(promptText.slice('you said: '.length)));

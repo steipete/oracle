@@ -18,6 +18,7 @@ interface ChatgptDomProviderState {
   attachmentNavigationUrl?: string;
   committedTurns?: number | null;
   onPromptSubmitted?: () => Promise<void> | void;
+  archiveRunId?: string;
   webSearch?: boolean;
 }
 
@@ -52,6 +53,7 @@ async function submitPromptViaAdapter(ctx: ProviderDomFlowContext): Promise<void
       inputTimeoutMs: state.inputTimeoutMs ?? undefined,
       attachmentTimeoutMs: state.attachmentTimeoutMs ?? undefined,
       onPromptSubmitted: state.onPromptSubmitted,
+      archiveRunId: state.archiveRunId,
       webSearch: state.webSearch,
     },
     ctx.prompt,
