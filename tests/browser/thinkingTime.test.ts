@@ -3236,6 +3236,198 @@ describe("unified Intelligence picker with Advanced -> Effort submenu", () => {
     return dom;
   }
 
+  function reportedPowerPicker(description: string) {
+    const dom = buildNestedPowerRowPicker(4);
+    dom.trigger.textContent = "Thinking effort";
+    dom.trigger.setAttribute("aria-label", "Select ChatGPT model");
+    const queryAll = dom.documentStub.querySelectorAll;
+    dom.documentStub.querySelectorAll = (selector) =>
+      selector.includes("Select ChatGPT model") ? [dom.trigger] : queryAll(selector);
+    dom.announcement.textContent = description;
+    const simple = dom.menu.children[0]!;
+    simple.children.unshift(new Node("6Pro", { role: "menuitem", "aria-label": "Select model" }));
+    dom.menu.children.splice(
+      1,
+      dom.menu.children.length - 1,
+      ...["Latest", "GPT-6.2", "GPT-6", "GPT-5.6"].map(
+        (label) =>
+          new Node(label, { role: "menuitemradio", "aria-checked": String(label === "Latest") }),
+      ),
+    );
+    return dom;
+  }
+
+  it("distinguishes the same six picker rows by their Power announcement (#649)", async () => {
+    const pro = reportedPowerPicker("Pro, 5 of 5.");
+    await expect(run(pro.documentStub, "pro", null)).resolves.toMatchObject({
+      status: "already-selected",
+      label: "Pro",
+    });
+    expect(pro.keys).toEqual([]);
+
+    const missing = reportedPowerPicker("");
+    const result = await run(missing.documentStub, "pro", null);
+    expect(result).toMatchObject({ status: "selection-unverified" });
+    expect(missing.keys).toEqual([]);
+    expect(result).toMatchObject({
+      diagnostic: {
+        menus: [
+          {
+            itemCount: 6,
+            items: [
+              { text: "6Pro" },
+              { ariaLabel: "Power", text: "" },
+              { text: "Latest", ariaChecked: "true" },
+              { text: "GPT-6.2", ariaChecked: "false" },
+              { text: "GPT-6", ariaChecked: "false" },
+              { text: "GPT-5.6", ariaChecked: "false" },
+            ],
+            sliders: [
+              {
+                ariaValueMin: "0",
+                ariaValueMax: "4",
+                ariaValueNow: "4",
+                controlVisible: true,
+                thumbVisible: false,
+                descriptions: [""],
+              },
+            ],
+          },
+        ],
+      },
+    });
+  });
+
+  it("reports conflicting slider evidence and bounds both description sources", async () => {
+    const dom = reportedPowerPicker("Pro, 5 of 5.");
+    dom.thumb.setAttribute("aria-valuenow", "3");
+    dom.thumb.setAttribute("aria-hidden", "false");
+    dom.thumb.setAttribute("aria-describedby", "note missing private excess");
+    const lookup = dom.documentStub.getElementById;
+    dom.documentStub.getElementById = (id) => {
+      if (id === "note") return new Node("Pro, person@example.com");
+      if (id === "private") return new Node("private conversation " + "x".repeat(300));
+      return lookup(id);
+    };
+    const result = await run(dom.documentStub, "pro", null);
+    expect(result).toMatchObject({
+      status: "selection-unverified",
+      diagnostic: {
+        menus: [
+          {
+            sliders: [
+              {
+                thumbVisible: true,
+                thumbPresent: true,
+                ariaValueNow: "3",
+                descriptions: ["Pro, 5 of 5."],
+                thumbDescriptions: ["Pro [redacted]", null, "[redacted]"],
+              },
+            ],
+          },
+        ],
+      },
+    });
+    expect(JSON.stringify(result)).not.toMatch(
+      /example\.com|private conversation|xxxx|slider-announcement/,
+    );
+    expect(dom.keys).toEqual([]);
+  });
+
+  it("captures a sibling thumb and distinguishes inherited and CSS hiding", async () => {
+    const dom = reportedPowerPicker("");
+    const container = dom.menu.children[0]!.children[1]!;
+    dom.control.children.pop();
+    container.children.push(dom.thumb);
+    dom.thumb.setAttribute("aria-hidden", "false");
+    dom.control.closest = (selector) =>
+      selector.includes("data-model-picker-power-slider") ? container : null;
+    dom.thumb.closest = (selector) => (selector.includes("aria-hidden") ? container : null);
+    Object.assign(dom.control, { checkVisibility: () => false });
+    expect(await run(dom.documentStub, "pro", null)).toMatchObject({
+      status: "selection-unverified",
+      diagnostic: {
+        menus: [
+          {
+            sliders: [
+              {
+                controlVisible: false,
+                thumbPresent: true,
+                thumbVisible: false,
+                ariaValueNow: "4",
+              },
+            ],
+          },
+        ],
+      },
+    });
+  });
+
+  it("keeps the thumb evidence while the keyboard owner is missing", async () => {
+    const dom = reportedPowerPicker("");
+    const container = dom.menu.children[0]!.children[1]!;
+    container.children.splice(0, 1, dom.thumb);
+    expect(await run(dom.documentStub, "pro", null)).toMatchObject({
+      status: "menu-not-found",
+      diagnostic: {
+        menus: [
+          {
+            sliders: [
+              {
+                controlPresent: false,
+                controlVisible: false,
+                thumbPresent: true,
+                ariaValueNow: "4",
+              },
+            ],
+          },
+        ],
+      },
+    });
+  });
+
+  it("records missing and hidden controls without trusting numeric position", async () => {
+    const dom = reportedPowerPicker("Pro, 5 of 5.");
+    dom.control.setAttribute("aria-hidden", "true");
+    dom.thumb.setAttribute("aria-valuemax", "unexpected private text");
+    const hidden = await run(dom.documentStub, "pro", null);
+    expect(hidden).toMatchObject({
+      status: "selection-unverified",
+      diagnostic: {
+        menus: [
+          {
+            sliders: [
+              {
+                controlVisible: false,
+                thumbPresent: true,
+                ariaValueMax: "[invalid]",
+              },
+            ],
+          },
+        ],
+      },
+    });
+    expect(JSON.stringify(hidden)).not.toContain("unexpected private text");
+    dom.control.children.splice(0);
+    expect(await run(dom.documentStub, "pro", null)).toMatchObject({
+      status: "selection-unverified",
+      diagnostic: {
+        menus: [
+          {
+            sliders: [
+              {
+                thumbPresent: false,
+                thumbVisible: false,
+                ariaValueNow: null,
+              },
+            ],
+          },
+        ],
+      },
+    });
+    expect(dom.keys).toEqual([]);
+  });
+
   it("finds the Power row nested inside the power-slider container", async () => {
     const pro = buildNestedPowerRowPicker(4);
     await expect(run(pro.documentStub, "pro", "GPT-6")).resolves.toEqual({

@@ -6,6 +6,7 @@
 
 - Serve: check remote project and conversation links before starting browser runs.
 - Browser: recover from a frozen ChatGPT tab during answers and Deep Research. Reattach to the saved conversation without sending the prompt again. Thanks @CandyButcher27 (#700).
+- Browser: include Power slider values, visibility and redacted tier announcements in picker diagnostics when effort selection fails. Thanks @bsidecreativeworks-creator (#649).
 
 - Browser: find GPT-6 under Older models and verify its Power slider. Prefer the exact model over Latest and recognize Light on the six-position Power slider. Thanks @postoso (#659) and @alexph-dev (#647).
 - Browser: archive only the chat created by the run and ignore unrelated Restore controls and unarchive notices. Thanks @SebTardif (#589).

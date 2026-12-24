@@ -549,6 +549,60 @@ function buildThinkingTimeExpression(
         rect,
       };
     };
+    const sliderDescriptions = (node) => describedIds(node).slice(0, 3).map(id => {
+      const description = document.getElementById?.(id);
+      if (!description) return null;
+      // Descriptions can point outside the picker. Keep tier labels and ordinal text only.
+      const text = redactDiagnosticText(description.textContent, 96).normalize('NFC');
+      if (!text) return '';
+      const tier = Object.values(TARGET_LEVEL_TOKENS).flat()
+        .sort((a, b) => b.length - a.length)
+        .find(label => text.toLowerCase().startsWith(label.toLowerCase()));
+      if (!tier) return '[redacted]';
+      const tail = text.slice(tier.length);
+      return tail.replace(/\\D/g, '').length <= 2 && /^(?:[\\s.,、。:()，/]|[0-9]|of|von|件中|件目|中|第|개 중)*$/iu.test(tail)
+        ? text : text.slice(0, tier.length) + ' [redacted]';
+    });
+    const sliderVisible = node => isVisible(node) &&
+      !node.closest?.('[aria-hidden="true"], [hidden]') &&
+      node.checkVisibility?.({ visibilityProperty: true, opacityProperty: true }) !== false;
+    const sliderParts = slider => ({
+      control: slider?.closest?.('[role="menuitem"]') ?? slider?.querySelector?.('[role="menuitem"][data-reasoning-slider]'),
+      thumb: slider?.querySelector?.('[role="slider"]'),
+    });
+    const describeSlider = ({control, thumb}) => {
+      const value = name => {
+        const raw = thumb?.getAttribute?.(name);
+        return raw == null ? null : /^\\d{1,3}$/.test(raw) ? raw : '[invalid]';
+      };
+      return {
+        controlPresent: Boolean(control),
+        controlVisible: sliderVisible(control),
+        thumbVisible: sliderVisible(thumb),
+        thumbPresent: Boolean(thumb),
+        ariaValueMin: value('aria-valuemin'),
+        ariaValueMax: value('aria-valuemax'),
+        ariaValueNow: value('aria-valuenow'),
+        descriptions: sliderDescriptions(control),
+        thumbDescriptions: sliderDescriptions(thumb),
+      };
+    };
+    const describeSliders = menu => {
+      const sliders = [];
+      // A container, its keyboard owner and the thumb can mount independently.
+      for (const el of menu.querySelectorAll('[data-model-picker-power-slider], [data-model-reasoning-effort-slider]')) {
+        sliders.push(sliderParts(el));
+        if (sliders.length === 3) break;
+      }
+      for (const row of menu.querySelectorAll('[role="menuitem"]')) {
+        if (sliders.length === 3) break;
+        if (sliders.some(({control}) => control === row)) continue;
+        if (row.getAttribute('data-reasoning-slider') != null || row.getAttribute('aria-label') === 'Power') {
+          sliders.push({control: row, thumb: row.querySelector?.('[role="slider"]')});
+        }
+      }
+      return sliders.map(describeSlider);
+    };
     const describeMenu = (menu) => {
       if (!menu || typeof menu.querySelectorAll !== 'function') return null;
       const items = Array.from(
@@ -561,6 +615,7 @@ function buildThinkingTimeExpression(
         testid: menu.getAttribute?.('data-testid') ?? null,
         itemCount: items.length,
         items,
+        sliders: describeSliders(menu),
       };
     };
     const collectPickerDiagnostic = () => {
@@ -1240,8 +1295,7 @@ function buildThinkingTimeExpression(
         if (!isActiveSimple(currentSimple)) return null;
         const slider = currentSimple.querySelector('[data-model-reasoning-effort-slider]') ??
           currentSimple.querySelector('[data-model-picker-power-slider]') ?? (currentSimple.getAttribute('data-reasoning-slider') != null ? currentSimple : null);
-        const control = slider?.closest?.('[role="menuitem"]') ?? slider?.querySelector?.('[role="menuitem"][data-reasoning-slider]');
-        const thumb = slider?.querySelector?.('[role="slider"]');
+        const { control, thumb } = sliderParts(slider);
         if (!control || !thumb || !isVisible(control)) return null;
         // The selected label leads localized aria-describedby prose, while punctuation
         // and ordinal grammar vary by locale. Match only that leading label and let
