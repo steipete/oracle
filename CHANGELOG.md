@@ -2,15 +2,13 @@
 
 ## Unreleased
 
-- Update Markdansi to keep streamed Markdown blocks intact, TokenTally to count cached input once in inferred totals, and Sweet Cookie to support custom Chromium data directories on macOS.
-
-- Serve: check remote project and conversation links before starting browser runs.
 - Browser: recover from a frozen ChatGPT tab during answers and Deep Research. Reattach to the saved conversation without sending the prompt again. Thanks @CandyButcher27 (#700).
-- Browser: include Power slider values, visibility and redacted tier announcements in picker diagnostics when effort selection fails. Thanks @bsidecreativeworks-creator (#649).
-
 - Browser: find GPT-6 under Older models and verify its Power slider. Prefer the exact model over Latest and recognize Light on the six-position Power slider. Thanks @postoso (#659) and @alexph-dev (#647).
-- Browser: archive only the chat created by the run and ignore unrelated Restore controls and unarchive notices. Thanks @SebTardif (#589).
 - Browser: use the checked model when the Advanced menu lists every option, so Oracle switches to the requested version and reports it accurately. Thanks @SebTardif (#583).
+- Browser: include Power slider values, visibility and redacted tier announcements in picker diagnostics when effort selection fails. Thanks @bsidecreativeworks-creator (#649).
+- Browser: archive only the chat created by the run and ignore unrelated Restore controls and unarchive notices. Thanks @SebTardif (#589).
+- Serve: check remote project and conversation links before starting browser runs.
+- Update Markdansi to keep streamed Markdown blocks intact and remove extra blank lines from code blocks, TokenTally to count cached input once and recognize camelCase cache reads, and Sweet Cookie to support custom Chromium data directories on macOS.
 
 ## 0.28.0 - 2026-12-23
 
