@@ -189,6 +189,14 @@ async function resumeBrowserSessionInternal(
         ),
       };
     };
+    const timeoutMs = config?.timeoutMs ?? 120_000;
+    const pingTimeoutMs = Math.min(5_000, Math.max(1_500, Math.floor(timeoutMs * 0.05)));
+    // Ping first: on a frozen tab the enable calls below never settle.
+    await withTimeout(
+      Runtime.evaluate({ expression: "1+1", returnByValue: true }),
+      pingTimeoutMs,
+      "Reattach target did not respond",
+    );
     if (Runtime?.enable) {
       await Runtime.enable();
     }
@@ -199,13 +207,6 @@ async function resumeBrowserSessionInternal(
       await Page.enable();
     }
 
-    const timeoutMs = config?.timeoutMs ?? 120_000;
-    const pingTimeoutMs = Math.min(5_000, Math.max(1_500, Math.floor(timeoutMs * 0.05)));
-    await withTimeout(
-      Runtime.evaluate({ expression: "1+1", returnByValue: true }),
-      pingTimeoutMs,
-      "Reattach target did not respond",
-    );
     const { result } = await Runtime.evaluate({ expression: "location.href", returnByValue: true });
     const href = typeof result?.value === "string" ? result.value : "";
     if (

@@ -54,6 +54,28 @@ describe("resumeBrowserSession", () => {
     await expect(stat(profileDir)).rejects.toMatchObject({ code: "ENOENT" });
   });
 
+  test("falls back when the saved tab is frozen and never answers", async () => {
+    const never = () => new Promise<never>(() => undefined);
+    const enable = vi.fn(never);
+    const recoverSession = vi.fn(async () => ({ answerText: "saved", answerMarkdown: "saved" }));
+    const connect = vi.fn(async () => ({
+      Runtime: { enable, evaluate: vi.fn(never) },
+      DOM: { enable },
+      Page: { enable },
+      close: vi.fn(async () => {}),
+    })) as unknown as (options?: unknown) => Promise<ChromeClient>;
+
+    const result = await resumeBrowserSession(
+      { chromePort: 9222, chromeTargetId: "frozen", tabUrl: "https://chatgpt.com/c/saved" },
+      { timeoutMs: 1_000 },
+      vi.fn() as BrowserLogger,
+      { listTargets: vi.fn(async () => []), connect, recoverSession },
+    );
+
+    expect(result.answerText).toBe("saved");
+    expect(recoverSession).toHaveBeenCalledOnce();
+  });
+
   test("cancels an in-flight response wait without falling back to a new browser", async () => {
     const cancellation = new AbortController();
     const close = vi.fn(async () => {});

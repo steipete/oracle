@@ -151,6 +151,7 @@ import {
   createConversationUrlMonitor,
   type ConversationUrlMonitor,
 } from "./conversationUrlMonitor.js";
+import { raceWithRendererWatchdog } from "./rendererWatchdog.js";
 import {
   extractStableConversationIdFromUrl as extractConversationIdFromUrl,
   isStableConversationUrl as isConversationUrl,
@@ -1395,23 +1396,28 @@ async function captureAssistantTurn(
     });
     try {
       return await raceWithDisconnect(
-        waitForAssistantOrGeneratedImageResponse({
+        raceWithRendererWatchdog(
           Runtime,
-          timeoutMs,
-          logger,
-          minTurnIndex,
-          expectedConversationId: expectedConversationId(),
-          imageOutputRequested,
-          waitForText: () =>
-            waitForAssistantResponseWithReload(
+          () =>
+            waitForAssistantOrGeneratedImageResponse({
               Runtime,
-              Page,
               timeoutMs,
               logger,
               minTurnIndex,
-              expectedConversationId(),
-            ),
-        }),
+              expectedConversationId: expectedConversationId(),
+              imageOutputRequested,
+              waitForText: () =>
+                waitForAssistantResponseWithReload(
+                  Runtime,
+                  Page,
+                  timeoutMs,
+                  logger,
+                  minTurnIndex,
+                  expectedConversationId(),
+                ),
+            }),
+          { buildRuntimeDiagnostics },
+        ),
       );
     } finally {
       stop();

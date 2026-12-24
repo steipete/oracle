@@ -5,6 +5,7 @@
 - Update Markdansi to keep streamed Markdown blocks intact, TokenTally to count cached input once in inferred totals, and Sweet Cookie to support custom Chromium data directories on macOS.
 
 - Serve: check remote project and conversation links before starting browser runs.
+- Browser: stop waiting on a ChatGPT tab that no longer responds and keep the session ready to reattach. Reattaching to such a tab now opens the saved conversation again instead of hanging.
 
 - Browser: find GPT-6 under Older models and verify its Power slider. Prefer the exact model over Latest and recognize Light on the six-position Power slider. Thanks @postoso (#659) and @alexph-dev (#647).
 - Browser: archive only the chat created by the run and ignore unrelated Restore controls and unarchive notices. Thanks @SebTardif (#589).
