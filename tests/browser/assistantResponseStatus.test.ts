@@ -574,6 +574,18 @@ describe("current ChatGPT search-unit action bars", () => {
       success: true,
       markdown: "Legacy **answer**",
     });
+    const latest = new FakeElement(
+      "article",
+      {
+        "data-testid": "conversation-turn-4",
+        "data-turn": "assistant",
+      },
+      [new FakeElement("div", { "data-message-author-role": "assistant" }, [], "New reply")],
+    );
+    await expect(copyMarkdown(page(legacyTurn, latest))).resolves.toMatchObject({
+      success: false,
+      status: "missing-button",
+    });
   });
 
   test.each(["复制", "Copy", "コピーする"])(

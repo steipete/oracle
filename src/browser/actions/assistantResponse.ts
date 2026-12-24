@@ -22,6 +22,8 @@ import {
   readThinkingActivity,
 } from "./thinkingStatus.js";
 import { delay } from "../utils.js";
+import { currentBrowserAbortSignal } from "../cancellation.js";
+import { rendererPollRemaining } from "../rendererWatchdog.js";
 import {
   logDomFailure,
   logConversationSnapshot,
@@ -216,6 +218,7 @@ export async function waitForAssistantResponse(
   logger: BrowserLogger,
   minTurnIndex?: number,
   expectedConversationId?: string,
+  startRecovery?: () => void,
 ): Promise<AssistantAnswerSnapshot> {
   const start = Date.now();
   logger("Waiting for ChatGPT response");
@@ -248,7 +251,11 @@ export async function waitForAssistantResponse(
   );
 
   const winner = await Promise.race([observer, pollerPromise]);
+  // A timed-out controller must not attempt renderer diagnostics or terminate page execution.
+  currentBrowserAbortSignal()?.throwIfAborted();
   if (winner.kind === "pollError" || winner.kind === "poll") {
+    // Only a settled poll can hand the controller deadline to recovery.
+    if (Date.now() - start >= timeoutMs) startRecovery?.();
     if (winner.kind === "poll" && winner.value)
       logger("Captured assistant response via snapshot watchdog");
     await terminateRuntimeExecution(Runtime);
@@ -260,63 +267,43 @@ export async function waitForAssistantResponse(
   const timeLeft = () => Math.max(0, timeoutMs - (Date.now() - start));
   const recover = () =>
     recoverAssistantResponse(Runtime, timeLeft(), logger, minTurnIndex, expectedConversationId);
+  try {
+    const parsed =
+      winner.kind === "evaluation" && winner.value
+        ? parseAssistantEvaluationResult(winner.value)
+        : null;
+    if (parsed && isGeneratedImageAssistantAnswer(parsed)) {
+      logger("Captured assistant generated image response");
+      return parsed;
+    }
+    // Keep one terminal gate across the observer, a shorter final reply and wake-up.
+    // Starting a second poll would lose the stability samples already collected.
+    if (parsed || (currentBrowserAbortSignal() && timeLeft() === 0)) {
+      if (parsed) logger("Confirming the capture is terminal (not a mid-stream/preamble capture)");
+      const polled = await pollerPromise;
+      currentBrowserAbortSignal()?.throwIfAborted();
+      if (polled.kind === "pollError") throw polled.error;
+      if (polled.value) return polled.value;
+      startRecovery?.();
+      if (parsed) {
+        await logDomFailure(Runtime, logger, "assistant-response-unconfirmed");
+        throw new Error(
+          "assistant-response could not be confirmed complete before timeout; refusing to finalize a possibly-incomplete capture",
+        );
+      }
+    }
+  } finally {
+    pollerAbort.abort();
+  }
+
+  const recovered = await recover();
+  if (recovered) return recovered;
+  await logDomFailure(Runtime, logger, "assistant-response");
   if (winner.kind === "observerError") {
-    const recovered = await recover();
-    if (recovered) return recovered;
-    await logDomFailure(Runtime, logger, "assistant-response");
     throw winner.error ?? new Error("Failed to capture assistant response");
   }
-
-  pollerAbort.abort();
-  const evaluation = winner.value;
-  if (!evaluation) {
-    await logDomFailure(Runtime, logger, "assistant-response");
-    throw new Error("Failed to capture assistant response");
-  }
-
-  const parsed = parseAssistantEvaluationResult(evaluation);
-  if (!parsed) {
-    const recovered = await recover();
-    if (recovered) return recovered;
-    const remainingMs = timeLeft();
-    if (remainingMs > 0) {
-      const polled = await Promise.race([pollerPromise, delay(remainingMs).then(() => null)]);
-      if (polled?.kind === "poll" && polled.value) return polled.value;
-    }
-    await logDomFailure(Runtime, logger, "assistant-response");
-    throw new Error("Unable to capture assistant response");
-  }
-
-  const refreshed = await refreshAssistantSnapshot(
-    Runtime,
-    parsed,
-    logger,
-    minTurnIndex,
-    expectedConversationId,
-  );
-  const candidate = refreshed ?? parsed;
-  if (isGeneratedImageAssistantAnswer(candidate)) {
-    logger("Captured assistant generated image response");
-    return candidate;
-  }
-  // The final answer can be shorter than the observed preamble.
-  const remainingMs = timeLeft();
-  if (remainingMs > 0) {
-    logger("Confirming the capture is terminal (not a mid-stream/preamble capture)");
-    const completed = await pollAssistantCompletion(
-      Runtime,
-      remainingMs,
-      minTurnIndex,
-      expectedConversationId,
-    );
-    if (completed) {
-      return completed;
-    }
-  }
-  await logDomFailure(Runtime, logger, "assistant-response-unconfirmed");
-  const limit = remainingMs > 0 ? "timeout" : "the deadline";
   throw new Error(
-    `assistant-response could not be confirmed complete before ${limit}; refusing to finalize a possibly-incomplete capture`,
+    winner.value ? "Unable to capture assistant response" : "Failed to capture assistant response",
   );
 }
 
@@ -440,57 +427,6 @@ function parseAssistantEvaluationResult({
   return text && !isAnswerNowPlaceholderText(text) ? { text, html: undefined, meta: {} } : null;
 }
 
-async function refreshAssistantSnapshot(
-  Runtime: ChromeClient["Runtime"],
-  current: AssistantAnswerSnapshot,
-  logger: BrowserLogger,
-  minTurnIndex?: number,
-  expectedConversationId?: string,
-): Promise<AssistantAnswerSnapshot | null> {
-  const deadline = Date.now() + 5_000;
-  let best: AssistantAnswerSnapshot | null = null;
-  let stableCycles = 0;
-  const stableTarget = 3;
-  while (Date.now() < deadline) {
-    // The message ID may arrive after the answer text.
-    const latestSnapshot = await readAssistantSnapshot(
-      Runtime,
-      minTurnIndex,
-      expectedConversationId,
-    ).catch(() => null);
-    const latest = normalizeAssistantSnapshot(latestSnapshot);
-    if (latest) {
-      if (
-        !best ||
-        latest.text.length > best.text.length ||
-        (!best.meta.messageId && latest.meta.messageId)
-      ) {
-        best = latest;
-        stableCycles = 0;
-      } else if (latest.text.trim() === best.text.trim()) {
-        stableCycles += 1;
-      }
-    }
-    if (best && stableCycles >= stableTarget) {
-      break;
-    }
-    await delay(300);
-  }
-  if (!best) {
-    return null;
-  }
-  const currentLength = cleanAssistantText(current.text).trim().length;
-  const latestLength = best.text.length;
-  const hasBetterId = !current.meta?.messageId && Boolean(best.meta.messageId);
-  const isLonger = latestLength > currentLength;
-  const hasDifferentText = best.text.trim() !== current.text.trim();
-  if (isLonger || hasBetterId || hasDifferentText) {
-    logger("Refreshed assistant response via latest snapshot");
-    return best;
-  }
-  return null;
-}
-
 async function terminateRuntimeExecution(Runtime: ChromeClient["Runtime"]): Promise<void> {
   if (typeof Runtime.terminateExecution !== "function") {
     return;
@@ -510,13 +446,13 @@ async function pollAssistantCompletion(
   abortSignal?: AbortSignal,
   logger: BrowserLogger = () => {},
 ): Promise<AssistantAnswerSnapshot | null> {
-  const watchdogDeadline = Date.now() + timeoutMs;
+  const remaining = rendererPollRemaining(timeoutMs);
   let gate = createTerminalGateState(Date.now());
   let announcementGate: CompletionAnnouncementGateState = {
     turnKey: null,
     sawIncomplete: false,
   };
-  while (Date.now() < watchdogDeadline) {
+  while (remaining() > 0) {
     if (abortSignal?.aborted) {
       return null;
     }
@@ -579,7 +515,7 @@ async function pollAssistantCompletion(
       // A rerender must not carry an old bar into the new turn.
       gate = createTerminalGateState(Date.now());
     }
-    await delay(400);
+    await delay(Math.min(400, remaining()));
   }
   return null;
 }
@@ -662,6 +598,15 @@ function buildTurnActionLocatorJs(fnName: string): string {
   };`;
 }
 
+const TURN_IDENTITY_CHECK = `      const identityNodes = [
+        lastAssistantTurn,
+        ...Array.from(lastAssistantTurn.querySelectorAll('[data-message-id], [data-testid], [data-content-search-unit-key], [data-chatgpt-search-unit-key], [data-turn-key]')),
+      ];
+      const identityMatches = identityNodes.some((node) =>
+        (EXPECTED_MESSAGE_ID && (node.getAttribute?.('data-message-id') || node.getAttribute?.('data-chatgpt-selection-message-id') || node.getAttribute?.('data-chatgpt-search-message-ids')?.split(' ')[0] || node.getAttribute?.('data-content-search-unit-key') || node.getAttribute?.('data-chatgpt-search-unit-key')) === EXPECTED_MESSAGE_ID) ||
+        (EXPECTED_TURN_ID && (node.getAttribute?.('data-turn-key') || node.getAttribute?.('data-testid')) === EXPECTED_TURN_ID),
+      );`;
+
 function buildCompletionVisibilityExpression(
   meta: { turnId?: string | null; messageId?: string | null },
   minTurnIndex?: number,
@@ -690,14 +635,7 @@ function buildCompletionVisibilityExpression(
 
     const hasExpectedIdentity = Boolean(EXPECTED_MESSAGE_ID || EXPECTED_TURN_ID);
     if (hasExpectedIdentity) {
-      const identityNodes = [
-        lastAssistantTurn,
-        ...Array.from(lastAssistantTurn.querySelectorAll('[data-message-id], [data-testid], [data-content-search-unit-key], [data-chatgpt-search-unit-key], [data-turn-key]')),
-      ];
-      const identityMatches = identityNodes.some((node) =>
-        (EXPECTED_MESSAGE_ID && (node.getAttribute?.('data-message-id') || node.getAttribute?.('data-chatgpt-selection-message-id') || node.getAttribute?.('data-chatgpt-search-message-ids')?.split(' ')[0] || node.getAttribute?.('data-content-search-unit-key') || node.getAttribute?.('data-chatgpt-search-unit-key')) === EXPECTED_MESSAGE_ID) ||
-        (EXPECTED_TURN_ID && (node.getAttribute?.('data-turn-key') || node.getAttribute?.('data-testid')) === EXPECTED_TURN_ID),
-      );
+      ${TURN_IDENTITY_CHECK}
       if (!identityMatches) return false;
     } else if (MIN_TURN_INDEX < 0 || lastAssistantIndex < MIN_TURN_INDEX) {
       // Fallback/project snapshots without an identity may use the new-turn baseline, but an
@@ -1276,53 +1214,23 @@ function buildCopyExpression(meta: { messageId?: string | null; turnId?: string 
   return `(() => {
     ${buildClickDispatcher()}
     const BUTTON_SELECTOR = '${COPY_BUTTON_SELECTOR}';
-    const lastCopyButton = (node) => node ? Array.from(node.querySelectorAll(BUTTON_SELECTOR)).at(-1) : null;
     const TIMEOUT_MS = 10000;
 
     const locateButton = () => {
-      const hint = ${JSON.stringify(meta ?? {})};
-      if (hint?.messageId) {
-        const node = Array.from(document.querySelectorAll('[data-message-id], [data-content-search-unit-key], [data-chatgpt-search-message-ids]')).find(node => (node.getAttribute('data-message-id') || node.getAttribute('data-chatgpt-search-message-ids')?.split(' ')[0] || node.getAttribute('data-content-search-unit-key')) === hint.messageId)?.closest('[data-turn-key]') || Array.from(document.querySelectorAll('[data-message-id]')).find(node => node.getAttribute('data-message-id') === hint.messageId);
-        const button = lastCopyButton(node);
-        if (button) {
-          return button;
-        }
-      }
-      if (hint?.turnId) {
-        const node = Array.from(document.querySelectorAll('[data-turn-key], [data-testid]')).find(node => (node.getAttribute('data-turn-key') || node.getAttribute('data-testid')) === hint.turnId);
-        const button = lastCopyButton(node);
-        if (button) {
-          return button;
-        }
-      }
-      const CONVERSATION_SELECTOR = ${JSON.stringify(CONVERSATION_TURN_SELECTOR)};
+      const EXPECTED_MESSAGE_ID = ${JSON.stringify(meta.messageId ?? null)};
+      const EXPECTED_TURN_ID = ${JSON.stringify(meta.turnId ?? null)};
       ${ASSISTANT_TURN_PREDICATE}
       ${buildTurnActionLocatorJs("findTurnAction")}
       const turns = ${buildConversationTurnListExpression()};
       const lastAssistantTurn = [...turns].reverse().find((turn) => isAssistantTurn(turn));
-      const actionBarButton = lastAssistantTurn
-        ? findTurnAction(lastAssistantTurn, BUTTON_SELECTOR, ${JSON.stringify(ACTION_BAR_COPY_BUTTON_SELECTOR)})
-        : null;
-      if (actionBarButton) return actionBarButton;
-      // Never copy an earlier exchange while the current search unit is still streaming.
-      if (lastAssistantTurn?.matches?.(${JSON.stringify(CONVERSATION_EXCHANGE_SELECTOR + ", " + CONVERSATION_UNIT_SELECTOR)})) return null;
-      for (let i = turns.length - 1; i >= 0; i -= 1) {
-        const turn = turns[i];
-        if (!isAssistantTurn(turn)) continue;
-        const button = turn.querySelector(BUTTON_SELECTOR);
-        if (button) {
-          return button;
-        }
+      if (!lastAssistantTurn) return null;
+      if (EXPECTED_MESSAGE_ID || EXPECTED_TURN_ID) {
+        ${TURN_IDENTITY_CHECK}
+        if (!identityMatches) return null;
       }
-      const all = Array.from(document.querySelectorAll(BUTTON_SELECTOR));
-      for (let i = all.length - 1; i >= 0; i -= 1) {
-        const button = all[i];
-        const turn = button?.closest?.(CONVERSATION_SELECTOR);
-        if (turn && isAssistantTurn(turn)) {
-          return button;
-        }
-      }
-      return null;
+      // A missing Copy action on this reply must never select an older answer.
+      const modern = lastAssistantTurn.matches?.(${JSON.stringify(CONVERSATION_EXCHANGE_SELECTOR + ", " + CONVERSATION_UNIT_SELECTOR)});
+      return findTurnAction(lastAssistantTurn, BUTTON_SELECTOR, modern ? ${JSON.stringify(ACTION_BAR_COPY_BUTTON_SELECTOR)} : BUTTON_SELECTOR);
     };
 
     const interceptClipboard = () => {

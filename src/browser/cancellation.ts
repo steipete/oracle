@@ -10,7 +10,7 @@ export const withoutBrowserCancellation = <T>(task: () => T): T =>
 
 /** Per-run cancellation, including polling and resources that arrive after their caller left. */
 export class BrowserCancellation {
-  private readonly aborted: Promise<never> | undefined;
+  private readonly waiters = new Set<() => void>();
   private readonly onAbort: (() => void) | undefined;
   private readonly proxies = new WeakMap<object, object>();
 
@@ -19,14 +19,11 @@ export class BrowserCancellation {
     private readonly log: (message: string) => void = () => {},
   ) {
     if (signal) {
-      let rejectAbort!: (reason: Error) => void;
-      this.aborted = new Promise<never>((_, reject) => {
-        rejectAbort = reject;
-      });
-      this.aborted.catch(() => undefined);
-      this.onAbort = () => rejectAbort(new BrowserRunCancelledError());
-      if (signal.aborted) this.onAbort();
-      else signal.addEventListener("abort", this.onAbort, { once: true });
+      this.onAbort = () => {
+        for (const cancel of this.waiters) cancel();
+        this.waiters.clear();
+      };
+      if (!signal.aborted) signal.addEventListener("abort", this.onAbort, { once: true });
     }
   }
   check(): void {
@@ -37,9 +34,17 @@ export class BrowserCancellation {
   }
   dispose(): void {
     if (this.onAbort) this.signal?.removeEventListener("abort", this.onAbort);
+    this.waiters.clear();
   }
   race<T>(pending: Promise<T>): Promise<T> {
-    return this.aborted ? Promise.race([pending, this.aborted]) : pending;
+    if (!this.signal) return pending;
+    // A shared abort promise retains every settled race (including large DOM snapshots).
+    return new Promise<T>((resolve, reject) => {
+      const cancel = () => reject(new BrowserRunCancelledError());
+      if (this.signal?.aborted) cancel();
+      else this.waiters.add(cancel);
+      void pending.then(resolve, reject).finally(() => this.waiters.delete(cancel));
+    });
   }
   call<T>(create: () => Promise<T>): Promise<T> {
     this.check();

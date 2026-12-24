@@ -13,6 +13,7 @@ import { captureAssistantMarkdown, readAssistantSnapshot } from "./actions/assis
 import { buildConversationTurnListExpression } from "./conversationTurns.js";
 import { extractStableConversationIdFromUrl } from "./conversationUrl.js";
 import { delay } from "./utils.js";
+import { withTimeout } from "./reattachHelpers.js";
 import {
   connectToRemoteChromeTarget,
   listRemoteChromeTargets,
@@ -313,6 +314,10 @@ export async function openChatGptTarget(
   }
 }
 
+function readTab<T>(task: Promise<T>): Promise<T> {
+  return withTimeout(task, 15_000, "ChatGPT tab did not respond to inspection");
+}
+
 async function connectToTarget(options: LiveChromeEndpoint, targetId: string) {
   const endpoint = normalizeHostPort(options);
   const { host, port } = endpoint;
@@ -328,10 +333,10 @@ async function connectToTarget(options: LiveChromeEndpoint, targetId: string) {
   const { Runtime, DOM } = client;
   try {
     if (Runtime?.enable) {
-      await Runtime.enable();
+      await readTab(Runtime.enable());
     }
     if (DOM?.enable) {
-      await DOM.enable();
+      await readTab(DOM.enable());
     }
     return client;
   } catch (error) {
@@ -368,13 +373,15 @@ export async function inspectChatGptTab(
   const client = await connectToTarget(options, targetId);
   try {
     const { Runtime } = client;
-    const evaluation = await Runtime.evaluate({
-      expression: buildTabInspectionExpression(),
-      returnByValue: true,
-      awaitPromise: true,
-    });
+    const evaluation = await readTab(
+      Runtime.evaluate({
+        expression: buildTabInspectionExpression(),
+        returnByValue: true,
+        awaitPromise: true,
+      }),
+    );
     const info = (evaluation.result?.value ?? {}) as Partial<ChatGptTabSummary>;
-    const snapshot = await readAssistantSnapshot(Runtime).catch(() => null);
+    const snapshot = await readTab(readAssistantSnapshot(Runtime).catch(() => null));
     const inspectedAssistantTurnIndex =
       typeof info.lastAssistantTurnIndex === "number" && info.lastAssistantTurnIndex >= 0
         ? info.lastAssistantTurnIndex
@@ -570,7 +577,7 @@ export async function harvestChatGptTab(
   const client = await connectToTarget(options, resolved.targetId);
   try {
     const { Runtime } = client;
-    const snapshot = await readAssistantSnapshot(Runtime).catch(() => null);
+    const snapshot = await readTab(readAssistantSnapshot(Runtime).catch(() => null));
     const inspectAgain = ({ targetId, title, url }: ChatGptTabSummary) =>
       inspectChatGptTab({ ...options, target: { targetId, title, url, type: "page" } });
     const nowSummary = await inspectAgain(resolved);
@@ -581,10 +588,12 @@ export async function harvestChatGptTab(
     );
     const assistantMarkdown =
       matched?.messageId || matched?.turnId
-        ? await captureAssistantMarkdown(
-            Runtime,
-            { messageId: matched.messageId, turnId: matched.turnId },
-            noopLogger,
+        ? await readTab(
+            captureAssistantMarkdown(
+              Runtime,
+              { messageId: matched.messageId, turnId: matched.turnId },
+              noopLogger,
+            ),
           ).catch(() => null)
         : null;
     const lastAssistantText = snapshotField(matched?.text)?.trim() || nowSummary.lastAssistantText;

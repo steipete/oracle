@@ -6,6 +6,7 @@ import { resumeBrowserSession, __test__ } from "../../src/browser/reattach.js";
 import * as chromeLifecycle from "../../src/browser/chromeLifecycle.js";
 import type { BrowserLogger, ChromeClient } from "../../src/browser/types.js";
 import { BrowserRunCancelledError } from "../../src/oracle/errors.js";
+import { browserPromptFingerprint } from "../../src/browser/promptFingerprint.js";
 
 type FakeTarget = { id?: string; targetId?: string; type?: string; url?: string };
 type FakeClient = {
@@ -52,6 +53,209 @@ describe("resumeBrowserSession", () => {
 
     expect(launchChrome).not.toHaveBeenCalled();
     await expect(stat(profileDir)).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  test.each(["ping", "enable"])(
+    "reopens the saved conversation once when %s stalls",
+    async (stage) => {
+      vi.useFakeTimers();
+      try {
+        const never = () => new Promise<never>(() => undefined);
+        const enable = vi.fn(never);
+        const close = vi.fn(async () => {});
+        const recoverSession = vi.fn(async () => ({
+          answerText: "saved",
+          answerMarkdown: "saved",
+        }));
+        const connect = vi.fn(async () => ({
+          Runtime: {
+            enable,
+            evaluate: stage === "ping" ? never : async () => ({ result: { value: 2 } }),
+          },
+          DOM: { enable },
+          Page: { enable },
+          close,
+        })) as unknown as (options?: unknown) => Promise<ChromeClient>;
+
+        const result = resumeBrowserSession(
+          { chromePort: 9222, chromeTargetId: "frozen", tabUrl: "https://chatgpt.com/c/saved" },
+          { timeoutMs: 1_000 },
+          vi.fn() as BrowserLogger,
+          { listTargets: vi.fn(async () => []), connect, recoverSession },
+        );
+
+        await vi.advanceTimersByTimeAsync(50_000);
+        expect((await result).answerText).toBe("saved");
+        expect(enable).toHaveBeenCalledTimes(stage === "ping" ? 0 : 1);
+        expect(close).toHaveBeenCalledOnce();
+        expect(recoverSession).toHaveBeenCalledOnce();
+        expect(vi.getTimerCount()).toBe(0);
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  test.each([
+    "match",
+    "missing",
+    "follow-up",
+    "ambiguous",
+    "older turns unmounted",
+    "prior answer",
+    "repeated prompt",
+    "saved URL only",
+  ])(
+    "checks available turn evidence before accepting a recovered answer (%s)",
+    async (scenario) => {
+      const matches =
+        scenario !== "missing" && scenario !== "prior answer" && scenario !== "repeated prompt";
+      const pending =
+        scenario === "ambiguous" ||
+        scenario === "prior answer" ||
+        scenario === "repeated prompt" ||
+        scenario === "older turns unmounted";
+      const followup = scenario === "follow-up" || pending;
+      const legacy = scenario === "saved URL only";
+      const browserWSEndpoint = legacy ? "wss://chrome.example/devtools/browser/test" : undefined;
+      vi.useFakeTimers();
+      const url = "https://chatgpt.com/c/saved";
+      const close = vi.fn(async () => {});
+      const evaluate = vi.fn(async ({ expression }: { expression: string }) => ({
+        result: {
+          value:
+            followup && expression.includes("messageId:")
+              ? {
+                  text: "next question",
+                  messageId: pending ? undefined : "next",
+                  index: 4,
+                  previousUserId: "previous",
+                }
+              : matches
+                ? 0
+                : null,
+        },
+      }));
+      const fresh = vi.spyOn(chromeLifecycle, "connectToRemoteChrome").mockResolvedValue({
+        client: { Runtime: { evaluate } } as never,
+        close,
+      });
+      // The turn list may settle before the message ID mounts on the saved prompt.
+      if (scenario === "follow-up") evaluate.mockResolvedValueOnce({ result: { value: null } });
+      const waitForAssistantResponse = vi.fn(async () => ({ text: "saved", meta: {} }));
+      const recoverSession = vi.fn();
+      try {
+        const result = resumeBrowserSession(
+          {
+            chromePort: legacy ? undefined : 9222,
+            chromeBrowserWSEndpoint: browserWSEndpoint,
+            chromeTargetId: "original",
+            tabUrl: legacy ? url : "https://chatgpt.com/",
+            promptSubmitted: legacy ? undefined : !pending,
+            pendingSubmission: pending
+              ? {
+                  promptHash: browserPromptFingerprint("next question", ""),
+                  minTurnIndex:
+                    scenario === "older turns unmounted"
+                      ? 8
+                      : matches
+                        ? 4
+                        : scenario === "repeated prompt"
+                          ? 2
+                          : 6,
+                  previousUserId: scenario === "older turns unmounted" ? "previous" : undefined,
+                }
+              : undefined,
+            submittedPromptHash:
+              followup && !pending ? browserPromptFingerprint("next question", "next") : undefined,
+          },
+          { timeoutMs: 5_000, manualLogin: true },
+          () => {},
+          {
+            listTargets: async () => [{ id: "original", url, type: "page" }],
+            connect: async () =>
+              ({
+                Runtime: { evaluate: () => new Promise(() => {}) },
+                close: async () => {},
+              }) as never,
+            promptPreview: legacy ? undefined : "original prompt",
+            waitForConversationHydration: async () => 2,
+            waitForAssistantResponse,
+            captureAssistantMarkdown: async () => null,
+            recoverSession,
+          },
+        );
+        const done = matches
+          ? expect(result).resolves.toMatchObject({ answerText: "saved" })
+          : expect(result).rejects.toThrow(/submitted prompt/);
+        await vi.advanceTimersByTimeAsync(2_000);
+        await done;
+        expect(fresh).toHaveBeenCalledWith(
+          "127.0.0.1",
+          9222,
+          expect.any(Function),
+          url,
+          browserWSEndpoint,
+          expect.objectContaining({ fallbackToDefault: false }),
+        );
+        expect(waitForAssistantResponse).toHaveBeenCalledTimes(matches ? 1 : 0);
+        if (matches)
+          expect(waitForAssistantResponse).toHaveBeenCalledWith(
+            expect.any(Object),
+            5_000,
+            expect.any(Function),
+            followup ? 4 : 0,
+          );
+        expect(close).toHaveBeenCalledOnce();
+        expect(recoverSession).not.toHaveBeenCalled();
+        expect(vi.getTimerCount()).toBe(0);
+      } finally {
+        fresh.mockRestore();
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  test("does not relaunch or capture a different reply if the conversation has advanced", async () => {
+    const url = "https://chatgpt.com/c/saved";
+    const recoverSession = vi.fn();
+    const waitForAssistantResponse = vi.fn();
+    const close = vi.fn(async () => {});
+    await expect(
+      resumeBrowserSession(
+        {
+          chromePort: 9222,
+          chromeTargetId: "saved",
+          tabUrl: url,
+          submittedPromptHash: browserPromptFingerprint("first", "old"),
+        },
+        {},
+        () => {},
+        {
+          listTargets: async () => [{ id: "saved", type: "page", url }],
+          connect: async () =>
+            ({
+              Runtime: {
+                evaluate: async ({ expression }: { expression: string }) => ({
+                  result: {
+                    value:
+                      expression === "location.href"
+                        ? url
+                        : { text: "later", messageId: "new", index: 4 },
+                  },
+                }),
+              },
+              close,
+            }) as never,
+          waitForConversationHydration: async () => 6,
+          waitForAssistantResponse,
+          recoverSession,
+        },
+      ),
+    ).rejects.toThrow(/latest user message/);
+    expect(waitForAssistantResponse).not.toHaveBeenCalled();
+    expect(recoverSession).not.toHaveBeenCalled();
+    expect(close).toHaveBeenCalledOnce();
   });
 
   test("cancels an in-flight response wait without falling back to a new browser", async () => {
@@ -369,7 +573,7 @@ describe("resumeBrowserSession", () => {
 
     expect(result.answerMarkdown).toBe("Deep report body");
     expect(waitForDeepResearchCompletion).toHaveBeenCalledWith(
-      expect.objectContaining({ evaluate }),
+      expect.objectContaining({ evaluate: expect.any(Function) }),
       logger,
       2000,
       2,
