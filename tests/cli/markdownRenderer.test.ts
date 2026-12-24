@@ -41,6 +41,27 @@ afterEach(() => {
 });
 
 describe("renderMarkdownAnsi", () => {
+  test("keeps the same code rows in a saved answer and a streamed fence", async () => {
+    const { stripVTControlCharacters } = await import("node:util");
+    const { createMarkdownStreamer } = await import("markdansi");
+    const { renderMarkdownAnsi } = await import("../../src/cli/markdownRenderer.js");
+    const parts = ["```\nonly\n", "\n```\n"];
+    const stream = createMarkdownStreamer({
+      render: renderMarkdownAnsi,
+      spacing: "single",
+      mode: "hybrid",
+    });
+    const streamed = parts.map((part) => stream.push(part)).join("") + stream.finish();
+    for (const text of [renderMarkdownAnsi(parts.join("")), streamed]) {
+      const rows = stripVTControlCharacters(text)
+        .split("\n")
+        .filter((row) => row.startsWith("│"));
+      expect(rows).toHaveLength(2);
+      expect(rows[0]).toContain("only");
+      expect(rows[1]).toMatch(/^│\s+│$/);
+    }
+  });
+
   test("invokes highlighter for supported fenced code blocks", async () => {
     codeToTokens.mockReturnValue({
       tokens: [
