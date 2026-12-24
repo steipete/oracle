@@ -160,6 +160,28 @@ describe("live tab transport", () => {
     expect(browser.Target.closeTarget).not.toHaveBeenCalled();
   });
 
+  test.each(["enable", "evaluate"] as const)(
+    "detaches when %s stalls during inspection",
+    async (method) => {
+      vi.useFakeTimers();
+      try {
+        const browser = browserClient();
+        browser.Runtime[method].mockImplementation(() => new Promise<never>(() => undefined));
+        cdp.mockResolvedValue(browser);
+        const failure = expect(
+          inspectChatGptTab({ ...endpoint, target: { id: "saved" } }),
+        ).rejects.toThrow(/did not respond/);
+        await vi.advanceTimersByTimeAsync(16_000);
+        await failure;
+        expect(browser.Target.detachFromTarget).toHaveBeenCalledOnce();
+        expect(browser.Target.closeTarget).not.toHaveBeenCalled();
+        expect(vi.getTimerCount()).toBe(0);
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
   test("closes failed inspections and preserves HTTP target connections", async () => {
     const browser = browserClient();
     browser.Runtime.enable.mockRejectedValue(new Error("enable failed"));

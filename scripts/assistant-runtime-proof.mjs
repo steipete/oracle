@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // Built CLI and isolated Chrome profiles; synthetic pages, no provider account.
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
+import { promisify } from "node:util";
 import { existsSync } from "node:fs";
 import fs from "node:fs/promises";
 import http from "node:http";
@@ -34,7 +35,7 @@ const assistantTurn = (id, text) =>
 
 function page(name, state) {
   const stale = name.endsWith("stale");
-  const recovered = state.sends > 0 && state.loads >= 3;
+  const recovered = state.sends > 0 && state.loads >= (name === "remote-frozen" ? 2 : 3);
   const expired = recovered && name.endsWith("expired");
   return `<!doctype html><meta charset="utf-8"><title>Synthetic response recovery</title>
 <style>body{font:18px system-ui;margin:30px}textarea{width:600px;height:100px}button{padding:8px}article{padding:12px}</style>
@@ -54,6 +55,14 @@ document.querySelector('form').onsubmit=event=>event.preventDefault();
 document.querySelector('#send').onclick=async()=>{
   const prompt=editor.value; await fetch('/sent/'+name,{method:'POST'});
   turns.insertAdjacentHTML('beforeend',${JSON.stringify(userTurn(2, "__PROMPT__"))}.replace('__PROMPT__',prompt)); editor.value='';
+  // Block only the disposable page, when Oracle installs its response observer.
+  if(name==='remote-frozen') window.MutationObserver=class extends MutationObserver {
+    observe(...args) {
+      super.observe(...args);
+      const until=performance.now()+30000;
+      while(performance.now()<until) {}
+    }
+  };
   if(stale){addAnswer(${JSON.stringify(baseline)});setTimeout(()=>{document.querySelector('[data-message-id="answer-3"] .markdown').textContent=${JSON.stringify(marker)};},8000);}
 };
 </script>`;
@@ -95,6 +104,7 @@ async function launch(profile) {
       "--no-sandbox",
       "--disable-dev-shm-usage",
       "--disable-extensions",
+      "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1",
     ],
   });
   await chrome.launch();
@@ -134,7 +144,17 @@ async function interceptHomepage(port) {
     });
   });
   client.on("Fetch.requestPaused", (event, sessionId) => {
-    const auth = new URL(event.request.url).pathname === "/api/auth/session";
+    const pathname = new URL(event.request.url).pathname;
+    const auth = pathname === "/api/auth/session";
+    const frozen = states.get("remote-frozen");
+    let content = page("warmup", { sends: 0, loads: 1 });
+    if (frozen && pathname === "/sent/remote-frozen") {
+      frozen.sends++;
+      content = "ok";
+    } else if (frozen && pathname === "/c/remote-frozen") {
+      frozen.loads++;
+      content = page("remote-frozen", frozen);
+    }
     void client
       .send(
         "Fetch.fulfillRequest",
@@ -145,9 +165,7 @@ async function interceptHomepage(port) {
             { name: "Content-Type", value: auth ? "application/json" : "text/html" },
           ],
           body: Buffer.from(
-            auth
-              ? JSON.stringify({ user: { name: "Synthetic" } })
-              : page("warmup", { sends: 0, loads: 1 }),
+            auth ? JSON.stringify({ user: { name: "Synthetic" } }) : content,
           ).toString("base64"),
         },
         sessionId,
@@ -168,7 +186,7 @@ async function interceptHomepage(port) {
 const remote = await launch(path.join(root, "remote-profile"));
 try {
   for (const route of ["remote", "local"]) {
-    for (const mode of ["stale", "recheck", "expired"]) {
+    for (const mode of ["stale", "recheck", "expired", ...(route === "remote" ? ["frozen"] : [])]) {
       const name = `${route}-${mode}`;
       const state = { sends: 0, loads: 0 };
       states.set(name, state);
@@ -186,9 +204,11 @@ try {
         "--browser-archive",
         "never",
         "--chatgpt-url",
-        `http://127.0.0.1:${server.address().port}/c/${name}`,
+        mode === "frozen"
+          ? "https://chatgpt.com/c/remote-frozen"
+          : `http://127.0.0.1:${server.address().port}/c/${name}`,
         "--browser-timeout",
-        mode === "stale" ? "20s" : "2s",
+        mode === "stale" ? "20s" : mode === "frozen" ? "5s" : "2s",
         "--browser-input-timeout",
         "10s",
         "--browser-recheck-delay",
@@ -203,8 +223,10 @@ try {
       ];
       let attaching;
       let interceptor;
-      if (route === "remote") args.push("--remote-chrome", `127.0.0.1:${remote.port}`);
-      else {
+      if (route === "remote") {
+        args.push("--remote-chrome", `127.0.0.1:${remote.port}`);
+        if (mode === "frozen") interceptor = await interceptHomepage(remote.port);
+      } else {
         const profile = path.join(home, "profile");
         const primer = await launch(profile);
         await Promise.resolve(primer.kill());
@@ -252,22 +274,54 @@ try {
         }
         assert.equal(code, mode === "expired" ? 1 : 0, output);
         assert.equal(state.sends, 1, JSON.stringify(state));
-        assert.match(
-          output,
-          mode === "stale" ? /Detected stale assistant response/ : /waiting 1s before rechecking/,
-        );
-        if (mode === "expired") assert.match(output, /ChatGPT session expired during recheck/);
-        else {
-          assert.match(output, new RegExp(marker));
-          if (mode === "recheck")
-            assert.match(output, /Recovered assistant response after delayed recheck/);
+        if (mode === "frozen") {
+          assert.equal(state.loads, 1);
+          assert.match(output, /marking capture incomplete for reattach/);
+          assert.match(output, /oracle session .* --render/);
+        } else {
+          assert.match(
+            output,
+            mode === "stale" ? /Detected stale assistant response/ : /waiting 1s before rechecking/,
+          );
+          if (mode === "expired") assert.match(output, /ChatGPT session expired during recheck/);
+          else {
+            assert.match(output, new RegExp(marker));
+            if (mode === "recheck")
+              assert.match(output, /Recovered assistant response after delayed recheck/);
+          }
         }
         const sessions = await fs.readdir(path.join(home, "sessions"));
         assert.equal(sessions.length, 1);
-        const metadata = JSON.parse(
+        let metadata = JSON.parse(
           await fs.readFile(path.join(home, "sessions", sessions[0], "meta.json"), "utf8"),
         );
-        assert.equal(metadata.status, mode === "expired" ? "error" : "completed");
+        assert.equal(
+          metadata.status,
+          mode === "expired" || mode === "frozen" ? "error" : "completed",
+        );
+        if (mode === "frozen") {
+          assert.equal(metadata.response.incompleteReason, "incomplete-capture");
+          assert.equal(metadata.error.details.rendererUnresponsive, true);
+          const runtime = metadata.browser.runtime;
+          assert.equal(runtime.promptSubmitted, true);
+          assert.equal(runtime.conversationId, name);
+          const targets = await CDP.List({ port: remote.port });
+          assert(targets.some((target) => target.id === runtime.chromeTargetId));
+          const { stdout } = await promisify(execFile)(
+            process.execPath,
+            [args[0], "session", sessions[0], "--render"],
+            { cwd: repo, env: { ...process.env, ORACLE_HOME_DIR: home }, timeout: 20_000 },
+          );
+          interceptor.check();
+          assert.match(stdout, /same conversation in a fresh tab/);
+          assert.match(stdout, new RegExp(marker));
+          assert.equal(state.sends, 1);
+          assert.equal(state.loads, 2);
+          metadata = JSON.parse(
+            await fs.readFile(path.join(home, "sessions", sessions[0], "meta.json"), "utf8"),
+          );
+          assert.equal(metadata.status, "completed");
+        }
         console.log(
           JSON.stringify({ case: name, code, ...state, session: metadata.status, passed: true }),
         );
@@ -275,7 +329,7 @@ try {
         clearTimeout(timer);
         child.kill("SIGKILL");
         if (interceptor) {
-          await interceptor.client.Browser.close().catch(() => {});
+          if (route === "local") await interceptor.client.Browser.close().catch(() => {});
           await interceptor.client.close().catch(() => {});
         }
       }

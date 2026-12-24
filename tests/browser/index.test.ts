@@ -149,7 +149,15 @@ describe("shouldPreserveBrowserOnErrorForTest", () => {
     expect(classifyPreservedBrowserErrorForTest(uiError, false)).toBe("reattachable-capture");
   });
 
-  test("does not preserve assistant capture errors in headless mode", () => {
+  test("preserves an unresponsive headless tab for recovery", () => {
+    const error = new BrowserAutomationError("frozen", {
+      stage: "assistant-timeout",
+      rendererUnresponsive: true,
+    });
+    expect(shouldPreserveBrowserOnErrorForTest(error, true)).toBe(true);
+  });
+
+  test("does not preserve ordinary assistant capture errors in headless mode", () => {
     const error = new BrowserAutomationError("assistant timed out", {
       stage: "assistant-timeout",
     });

@@ -468,6 +468,10 @@ Programmatic `BrowserRunOptions.signal` requests cancellation explicitly even on
 
 Browser responses use `--browser-timeout` (default `20m`), independently of the API's `--timeout`. For example, `--browser-timeout 10m --browser-auto-reattach-timeout 0` bounds the initial wait and disables automatic recovery attempts. The heartbeat's “last change” tracks visible status changes, not backend reasoning progress, so a stale hint alone does not end a Pro run. `--zombie-timeout` controls session status display rather than browser execution.
 
+If a ChatGPT tab freezes while answering or doing Deep Research, Oracle enforces the response deadline outside Chrome. The tab gets the full configured wait plus five seconds for pending replies after wake-up. A stuck capture is marked incomplete. Run `oracle session <id> --render` to read the answer. When the unresponsive tab still points to the saved ChatGPT conversation, Oracle opens it in a fresh tab in the same browser without sending the prompt again. Copied profiles cannot be reattached. For `oracle serve`, check the conversation on the browser host.
+
+Recover the answer before continuing the conversation in ChatGPT. The browser reader captures the latest reply. If the latest user message conflicts with the saved prompt fingerprint, Oracle stops so it cannot save another turn’s answer. You can still read the earlier reply directly in the conversation.
+
 For a visible Cloudflare challenge, complete verification in the retained browser and rerun after checking the saved session's submission state. Oracle cannot guarantee that a persistent profile will prevent future challenges. To diagnose recurrence, use an unmodified current release and include the OS, Chrome version, exact flags, and redacted challenge/submission state; do not share cookies or profile data.
 
 ## Upload verification

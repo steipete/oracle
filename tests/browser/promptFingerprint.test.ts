@@ -1,11 +1,36 @@
 import { expect, test } from "vitest";
 import {
   browserPromptFingerprint,
+  pendingPromptFingerprint,
   readSubmittedPromptFingerprint,
+  readSubmittedPromptTurn,
   readUserMessageIds,
 } from "../../src/browser/promptFingerprint.js";
 import type { ChromeClient } from "../../src/browser/types.js";
 import { FakeDocument, FakeElement } from "./domFixture.js";
+
+test("matches a pending multiline prompt while preserving the committed fingerprint", async () => {
+  const user = {
+    textContent: "firstsecond",
+    innerText: "first\nsecond",
+    getAttribute: () => "message",
+    querySelector: () => null,
+  };
+  const runtime = {
+    evaluate: async ({ expression }: { expression: string }) => ({
+      result: {
+        value: new Function("document", `return ${expression}`)({
+          querySelectorAll: () => [{ matches: () => false, querySelector: () => user }],
+        }),
+      },
+    }),
+  } as unknown as ChromeClient["Runtime"];
+  expect(await readSubmittedPromptTurn(runtime, [])).toEqual({
+    fingerprint: browserPromptFingerprint("firstsecond", "message"),
+    promptHash: pendingPromptFingerprint("first\n`second`"),
+    index: 0,
+  });
+});
 
 test("captures a new message when earlier turns unmount during submission", async () => {
   const user = (text: string, id: string) => ({

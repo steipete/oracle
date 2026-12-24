@@ -7,7 +7,7 @@ import { randomUUID } from "node:crypto";
 import { sessionStore } from "../sessionStore.js";
 import { connectToRemoteChromeTarget } from "./chromeLifecycle.js";
 import { resolveBrowserApprovalWait, resolveBrowserNoFocus } from "./config.js";
-import { extractConversationIdFromUrl } from "./reattachHelpers.js";
+import { extractConversationIdFromUrl, withTimeout } from "./reattachHelpers.js";
 import { STOP_BUTTON_SELECTORS } from "./constants.js";
 import type { BrowserLogger } from "./types.js";
 import { hasActiveBrowserTargetLease } from "./tabLeaseRegistry.js";
@@ -164,10 +164,14 @@ async function retireOwnedBrowserTarget(
       approvalWaitMs: resolveBrowserApprovalWait(metadata.browser?.config?.approvalWaitMs),
     });
     const { Runtime, Target } = connection.client;
-    const state = await Runtime.evaluate({
-      expression: `(() => ({ url: location.href, generating: Array.from(document.querySelectorAll(${JSON.stringify(STOP_BUTTON_SELECTORS.join(","))})).some(node => node.getBoundingClientRect().width > 0 && node.getBoundingClientRect().height > 0) }))()`,
-      returnByValue: true,
-    });
+    const state = await withTimeout(
+      Runtime.evaluate({
+        expression: `(() => ({ url: location.href, generating: Array.from(document.querySelectorAll(${JSON.stringify(STOP_BUTTON_SELECTORS.join(","))})).some(node => node.getBoundingClientRect().width > 0 && node.getBoundingClientRect().height > 0) }))()`,
+        returnByValue: true,
+      }),
+      5_000,
+      "Recovery tab identity unavailable",
+    );
     const value = state.result?.value as { url?: string; generating?: boolean } | undefined;
     if (
       !value ||
@@ -187,12 +191,21 @@ async function retireOwnedBrowserTarget(
     }
     if (await targetHasActiveController(metadata, capture)) return;
     lockedClaim = claimId;
-    const locked = await Runtime.evaluate({
-      expression: buildTargetRetirementExpression(claimId, capture.conversationId!, reservationId, {
-        allowGenerating: !options.requireIdle,
+    const locked = await withTimeout(
+      Runtime.evaluate({
+        expression: buildTargetRetirementExpression(
+          claimId,
+          capture.conversationId!,
+          reservationId,
+          {
+            allowGenerating: !options.requireIdle,
+          },
+        ),
+        returnByValue: true,
       }),
-      returnByValue: true,
-    });
+      5_000,
+      "Recovery tab ownership unavailable",
+    );
     if (locked.exceptionDetails || locked.result?.value !== true) return;
     const result = await Target.closeTarget({ targetId: capture.targetId });
     if (!result.success) throw new Error("Chrome refused target retirement");
@@ -208,9 +221,13 @@ async function retireOwnedBrowserTarget(
     );
   } finally {
     if (connection && lockedClaim && !retired) {
-      await connection.client.Runtime.evaluate({
-        expression: buildTargetRetirementRollbackExpression(lockedClaim, reservationId),
-      }).catch(() => undefined);
+      await withTimeout(
+        connection.client.Runtime.evaluate({
+          expression: buildTargetRetirementRollbackExpression(lockedClaim, reservationId),
+        }),
+        5_000,
+        "Recovery tab rollback timed out",
+      ).catch(() => undefined);
     }
     await connection?.close().catch(() => undefined);
   }

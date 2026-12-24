@@ -61,6 +61,8 @@ export interface BrowserRuntimeMetadata {
   promptSubmitted?: boolean;
   /** Fingerprint of committed user text and stable message ID; null until commitment is confirmed. */
   submittedPromptHash?: string | null;
+  /** When dispatch stalled before commitment, require this prompt on a new turn during recovery. */
+  pendingSubmission?: { promptHash: string; minTurnIndex: number | null; previousUserId?: string };
   /** Latest Deep Research plan captured from ChatGPT's out-of-process iframe. */
   researchPlan?: BrowserResearchPlanMetadata;
   /** PID of the controller process that launched this browser run. Helps detect orphaned sessions. */

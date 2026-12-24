@@ -70,6 +70,7 @@ export async function submitPrompt(
     baselineTurns?: number | null;
     inputTimeoutMs?: number | null;
     attachmentTimeoutMs?: number | null;
+    onSendDispatch?: () => void;
     onPromptSubmitted?: () => Promise<void> | void;
     archiveRunId?: string;
     webSearch?: boolean;
@@ -335,9 +336,15 @@ export async function submitPrompt(
     deps.activateBeforeTrustedInput === false ? undefined : deps.page,
     deps.attachmentNavigationUrl,
     deps.archiveRunId,
+    deps.onSendDispatch,
   );
   if (!clicked) {
-    await dispatchSend(runtime, deps.archiveRunId, () => dispatchEnterKey(input));
+    await dispatchSend(
+      runtime,
+      deps.archiveRunId,
+      () => dispatchEnterKey(input),
+      deps.onSendDispatch,
+    );
     logger("Submitted prompt via Enter key");
   } else {
     logger("Activated send button");
@@ -359,14 +366,19 @@ async function dispatchSend(
   runtime: ChromeClient["Runtime"],
   runId: string | undefined,
   send: () => Promise<void>,
+  onSendDispatch?: () => void,
 ) {
-  if (!runId) return send();
+  if (!runId) {
+    onSendDispatch?.();
+    return send();
+  }
   const mark = (active: boolean) =>
     runtime
       .evaluate({ expression: buildArchiveDispatchExpression(runId, active), returnByValue: true })
       .catch(() => undefined);
   await mark(true);
   try {
+    onSendDispatch?.();
     await send();
   } finally {
     await mark(false);
@@ -669,6 +681,7 @@ async function attemptSendButton(
   Page?: ChromeClient["Page"],
   attachmentNavigationUrl?: string,
   archiveRunId?: string,
+  onSendDispatch?: () => void,
 ): Promise<boolean> {
   const needAttachment = Array.isArray(attachmentNames) && attachmentNames.length > 0;
   if (needAttachment && !attachmentNavigationUrl) {
@@ -755,6 +768,7 @@ async function attemptSendButton(
           attachmentNavigationUrl,
           attachmentNames,
           archiveRunId,
+          onSendDispatch,
         )
       ) {
         return true;
@@ -791,7 +805,12 @@ async function attemptSendButton(
         continue;
       }
       const { x, y } = value;
-      await dispatchSend(Runtime, archiveRunId, () => clickTrustedPoint(Runtime, Input, x, y));
+      await dispatchSend(
+        Runtime,
+        archiveRunId,
+        () => clickTrustedPoint(Runtime, Input, x, y),
+        onSendDispatch,
+      );
       return true;
     }
     previousPoint = undefined;
@@ -826,6 +845,7 @@ async function activateExactAttachmentSendButton(
   attachmentNavigationUrl?: string,
   attachmentNames: AttachmentReadyInput[] = [],
   archiveRunId?: string,
+  onSendDispatch?: () => void,
 ): Promise<boolean> {
   const exactSendSelectors = [
     'button[data-testid="send-button"]',
@@ -947,7 +967,7 @@ async function activateExactAttachmentSendButton(
       | undefined;
     assertComposerNavigationSnapshot(attachmentNavigationUrl, snapshot);
     if (snapshot?.focused !== true || snapshot.attachmentsReady !== true) return false;
-    await dispatchSend(Runtime, archiveRunId, () => dispatchEnterKey(Input));
+    await dispatchSend(Runtime, archiveRunId, () => dispatchEnterKey(Input), onSendDispatch);
   } finally {
     const result = await withoutBrowserCancellation(() =>
       Runtime.evaluate({

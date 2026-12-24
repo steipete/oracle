@@ -19,7 +19,7 @@ Use a signed-in test profile and a visible browser for live ChatGPT checks. Allo
 
 ### Assistant response recovery (no login)
 
-Run `pnpm build && node scripts/assistant-runtime-proof.mjs` with Chrome installed (`CHROME_PATH` can select Chromium on Linux). The built CLI exercises stale-answer replacement, delayed recheck recovery, and expired-session errors through both local and remote Chrome runners. Each synthetic consultation submits exactly once and records the expected completed or error session. Use `--captures <directory>` to retain CLI output. These disposable profiles and local pages do not establish signed-in provider behavior.
+Run `pnpm build && node scripts/assistant-runtime-proof.mjs` with Chrome installed (`CHROME_PATH` can select Chromium on Linux). The built CLI exercises stale-answer replacement, delayed recheck recovery, and expired-session errors through both local and remote Chrome runners. The remote fixture also blocks a renderer, checks for an incomplete capture, then runs `oracle session <id> --render` and verifies that a fresh tab recovers the saved answer. Each synthetic consultation submits exactly once. Use `--captures <directory>` to retain CLI output. These disposable profiles and local pages do not establish signed-in provider behavior.
 
 ### Recovered tab retirement
 
