@@ -70,7 +70,7 @@
     "dotenv": "^18.0.10",
     "fast-glob": "^3.3.3",
     "gpt-tokenizer": "^4.1.2",
-    "inquirer": "14.3.2",
+    "inquirer": "16.0.2",
     "json5": "^2.2.3",
     "kleur": "^4.1.5",
     "markdansi": "^0.4.0",
