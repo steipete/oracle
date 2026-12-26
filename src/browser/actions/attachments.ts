@@ -958,15 +958,20 @@ export async function waitForAttachmentCompletion(
     }
     const composerScope = composerRoot;
     let button = null;
+    let hasSendControl = false;
     for (const selector of ${JSON.stringify(SEND_BUTTON_SELECTORS)}) {
-      button = Array.from(composerRoot.querySelectorAll(selector)).find(node => {
-        if (!(node instanceof HTMLElement)) return false;
+      const candidates = Array.from(composerRoot.querySelectorAll(selector)).filter(node => node instanceof HTMLElement);
+      hasSendControl ||= candidates.length > 0;
+      button = candidates.find(node => {
         const rect = node.getBoundingClientRect();
         const style = window.getComputedStyle(node);
         return rect.width > 0 && rect.height > 0 && style.display !== 'none' && style.visibility !== 'hidden';
       }) ?? null;
       if (button) break;
     }
+    // A hidden control is still present but unavailable. Keep waiting even if
+    // no upload spinner is rendered; only a genuinely absent Send may use the
+    // existing pre-prompt attachment-evidence fallback.
     const disabled = button
       ? button.hasAttribute('disabled') ||
         button.getAttribute('aria-disabled') === 'true' ||
@@ -1062,7 +1067,7 @@ export async function waitForAttachmentCompletion(
     const confirmed = ${buildAttachmentEvidenceExpression(expectedNormalized)};
     const filesAttached = attachedNames.length > 0;
     return {
-      state: button ? (disabled ? 'disabled' : 'ready') : 'missing',
+      state: button ? (disabled ? 'disabled' : 'ready') : (hasSendControl ? 'disabled' : 'missing'),
       uploading,
       filesAttached,
       attachedNames,

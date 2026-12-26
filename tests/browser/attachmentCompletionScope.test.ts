@@ -19,14 +19,21 @@ function fixture(
   activeAttachment = true,
   foreignFileInput = false,
   activeName = filename,
+  activeHidden = false,
+  activeSendMounted = true,
 ) {
   const form = new FakeElement("form", { "data-testid": "composer" }, [
     new FakeElement("textarea", { id: "prompt-textarea" }),
     ...(activeAttachment ? [chip(activeName)] : []),
-    new FakeElement("button", {
-      "data-testid": "send-button",
-      ...(activeDisabled ? { disabled: "" } : {}),
-    }),
+    ...(activeSendMounted
+      ? [
+          new FakeElement("button", {
+            "data-testid": "send-button",
+            ...(activeDisabled ? { disabled: "" } : {}),
+            ...(activeHidden ? { "data-fixture-hidden": "true" } : {}),
+          }),
+        ]
+      : []),
   ]);
   const foreign = new FakeElement("form", {}, [
     ...(activeAttachment && activeName === filename
@@ -50,9 +57,9 @@ function fixture(
           "window",
           `return ${expression};`,
         )(document, FakeElement, FakeInputElement, {
-          getComputedStyle: () => ({
+          getComputedStyle: (node: FakeElement) => ({
             pointerEvents: "auto",
-            display: "block",
+            display: node.hasAttribute("data-fixture-hidden") ? "none" : "block",
             visibility: "visible",
           }),
         }),
@@ -62,49 +69,59 @@ function fixture(
   return runtime;
 }
 
+const uploadTimeout = "Attachments did not finish uploading before timeout.";
+
+async function completeOrTimeout(runtime: ChromeClient["Runtime"], shouldComplete: boolean) {
+  const outcome = waitForAttachmentCompletion(runtime, 5_000, [filename]);
+  const assertion = shouldComplete
+    ? expect(outcome).resolves.toBeUndefined()
+    : expect(outcome).rejects.toThrow(uploadTimeout);
+  await vi.advanceTimersByTimeAsync(6_000);
+  await assertion;
+}
+
 test.each([
-  [false, true, true, "resolved"],
-  [true, false, true, "timed-out"],
-  [false, false, false, "timed-out"],
+  [false, true, true, false, true, true],
+  [true, false, true, false, true, false],
+  [true, false, true, true, true, false],
+  [false, false, true, true, true, false],
+  [false, true, true, false, false, true],
+  [false, false, false, false, true, false],
 ] as const)(
-  "attachment readiness belongs to the active composer (active disabled=%s, foreign disabled=%s, active file=%s)",
-  async (activeDisabled, foreignDisabled, activeAttachment, expected) => {
+  "attachment readiness belongs to active composer (disabled=%s, foreign disabled=%s, active file=%s, hidden=%s, mounted=%s)",
+  async (
+    activeDisabled,
+    foreignDisabled,
+    activeAttachment,
+    activeHidden,
+    mounted,
+    shouldComplete,
+  ) => {
     vi.useFakeTimers();
     vi.setSystemTime(0);
-    const runtime = fixture(activeDisabled, foreignDisabled, activeAttachment);
-    const outcome = waitForAttachmentCompletion(runtime, 5_000, [filename]).then(
-      () => "resolved",
-      () => "timed-out",
+    await completeOrTimeout(
+      fixture(
+        activeDisabled,
+        foreignDisabled,
+        activeAttachment,
+        false,
+        filename,
+        activeHidden,
+        mounted,
+      ),
+      shouldComplete,
     );
-    await vi.advanceTimersByTimeAsync(6_000);
-    expect(await outcome).toBe(expected);
   },
 );
 
 test("a matching native file input belonging to another form is not attachment evidence", async () => {
   vi.useFakeTimers();
   vi.setSystemTime(0);
-  const outcome = waitForAttachmentCompletion(fixture(false, false, false, true), 5_000, [
-    filename,
-  ]).then(
-    () => "resolved",
-    () => "timed-out",
-  );
-  await vi.advanceTimersByTimeAsync(6_000);
-  expect(await outcome).toBe("timed-out");
+  await completeOrTimeout(fixture(false, false, false, true), false);
 });
 
 test("attachment text outside the active composer cannot supply a missing filename", async () => {
   vi.useFakeTimers();
   vi.setSystemTime(0);
-  const outcome = waitForAttachmentCompletion(
-    fixture(false, false, true, false, "different.jpg"),
-    5_000,
-    [filename],
-  ).then(
-    () => "resolved",
-    () => "timed-out",
-  );
-  await vi.advanceTimersByTimeAsync(6_000);
-  expect(await outcome).toBe("timed-out");
+  await completeOrTimeout(fixture(false, false, true, false, "different.jpg"), false);
 });

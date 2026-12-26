@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Browser: scope attachment upload readiness to the active composer so unrelated send controls and stale attachment cards/inputs cannot cause false timeouts or false readiness.
+- Browser: scope attachment upload readiness to the active composer so unrelated send controls and stale attachment cards/inputs cannot cause false timeouts or false readiness; a hidden or disabled active Send remains unavailable until it is ready.
 
 - Browser: recover from a frozen ChatGPT tab during answers and Deep Research. Reattach to the saved conversation without sending the prompt again. Thanks @CandyButcher27 (#700).
 - Browser: find GPT-6 under Older models and verify its Power slider. Prefer the exact model over Latest and recognize Light on the six-position Power slider. Thanks @postoso (#659) and @alexph-dev (#647).
