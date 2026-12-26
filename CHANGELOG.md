@@ -8,6 +8,7 @@
 - Browser: include Power slider values, visibility and redacted tier announcements in picker diagnostics when effort selection fails. Thanks @bsidecreativeworks-creator (#649).
 - Browser: archive only the chat created by the run and ignore unrelated Restore controls and unarchive notices. Thanks @SebTardif (#589).
 - Serve: check remote project and conversation links before starting browser runs.
+- Files: follow Git's `.gitignore` rules for directory and glob `--file` inputs. Rules such as `*.log` or `secrets.json` now cover subdirectories, and `!` rules bring files back. Oracle warns when it skips an ignored path you named.
 - Update Markdansi to keep streamed Markdown blocks intact and remove extra blank lines from code blocks, TokenTally to count cached input once and recognize camelCase cache reads, and Sweet Cookie to support custom Chromium data directories on macOS.
 
 ## 0.28.0 - 2026-12-23

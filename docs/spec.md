@@ -26,8 +26,8 @@ This page captures the design constraints. The README and the rest of the docs d
 The bundle Oracle ships is deterministic given the same args and same files. That means:
 
 - Files are read in glob expansion order, then de-duplicated.
-- `.gitignore` is honored. Discovery is limited to the requested roots and their ancestors under the working directory; rules never leak into sibling directories with a shared name prefix.
-- Default-ignored dirs: `node_modules`, `dist`, `coverage`, `.git`, `.turbo`, `.next`, `build`, `tmp`. They apply below the directory or glob base you pass, not to its parents. Pass them explicitly to override.
+- `.gitignore` is honored with Git's matching rules, including `!` rules and nested files. Files passed on their own, without a directory or glob, bypass it; an ignored path named next to one is skipped with a warning. Discovery is limited to the requested roots and their ancestors under the working directory; rules never leak into sibling directories with a shared name prefix.
+- Default-ignored dirs: `node_modules`, `dist`, `coverage`, `.git`, `.turbo`, `.next`, `build`, `tmp`. They apply below the directory or glob base you pass, not to its parents. Pass them explicitly to override, unless `.gitignore` also covers them.
 - Symlinks are not followed.
 - Dotfiles are filtered unless the glob has a dot-segment (`--file ".github/**"`).
 - File size cap defaults to 1 MB. Override with `ORACLE_MAX_FILE_SIZE_BYTES` or `maxFileSizeBytes` in config.
