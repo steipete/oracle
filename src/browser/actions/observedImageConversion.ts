@@ -308,10 +308,26 @@ function buildInstallImageConversionObservationExpression(original: string, toke
         // each recorded old value, in order, and the final current label. Do
         // not manufacture an observed processing marker for historical labels.
         const history = labelHistory(seen.control);
+        let ordinaryHistory = [...history, name];
+        // A generic card can acquire an incomplete/noun-prefixed ordinary
+        // display label before receiving its ordinary per-file receipt. Keep
+        // the already-bound physical control and permanently disallow WebP
+        // attribution from this ordinary-only transition, even if it later
+        // displays an exact source label. Only an initial run of generic labels
+        // can precede the transition; a named source, incompatible intermediate
+        // label or subsequent return to generic still invalidates the trace.
+        if (seen.ordinaryOnlyName === null && !seen.sourceNameSeen && seen.optimizedName === null) {
+          const firstNamed = ordinaryHistory.findIndex(label => label !== '');
+          const candidate = ordinaryHistory[firstNamed];
+          if (firstNamed >= 0 && candidate !== null && !ordinaryPattern.test(candidate) && incompletePattern.test(candidate)) {
+            seen.ordinaryOnlyName = candidate;
+            ordinaryHistory = ordinaryHistory.slice(firstNamed);
+          }
+        }
         if (seen.ordinaryOnlyName !== null) {
           // Keep this source physically bound, but let the established ordinary
           // per-file receipt/readiness path decide its unchanged incomplete UI.
-          if ([...history, name].some(label => label !== seen.ordinaryOnlyName &&
+          if (ordinaryHistory.some(label => label !== seen.ordinaryOnlyName &&
               (label === null || !ordinaryPattern.test(label)))) { seen.invalidated = true; return; }
         } else {
           if (history.length) {
@@ -634,6 +650,15 @@ export class ImageConversionTracker {
 
     if (this.phase === "source") {
       this.ordinaryOnlyName ??= snapshot.ordinaryOnlyName;
+      if (
+        this.ordinaryOnlyName === undefined &&
+        !this.sourceNameSeen &&
+        name !== "" &&
+        !imageAliasOf(this.originalName, name, "same") &&
+        incompleteOrdinaryNamePattern(this.originalName)?.test(name)
+      ) {
+        this.ordinaryOnlyName = name;
+      }
       if (this.ordinaryOnlyName !== undefined) {
         if (name !== this.ordinaryOnlyName && !imageAliasOf(this.originalName, name, "same"))
           return invalidate();

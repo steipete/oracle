@@ -1297,3 +1297,83 @@ test.skipIf(process.platform === "win32").each([
     await assertion;
   },
 );
+
+test.each(["attachment reference.jpg", "ref…jpg"])(
+  "a physically bound generic card may transition to an ordinary-only label with a valid owner receipt (%s)",
+  async (label) => {
+    vi.useFakeTimers();
+    vi.setSystemTime(0);
+    const initial = observation([""], true),
+      final = { ...observation([label], false), confirmedNames: ["reference.jpg"] };
+    const runtime = {
+      evaluate: vi.fn(async () => ({ result: { value: Date.now() < 500 ? initial : final } })),
+    } as unknown as ChromeClient["Runtime"];
+    const result = waitForAttachmentCompletion(
+      runtime,
+      5_000,
+      ["reference.jpg"],
+      undefined,
+      "one-composer",
+    );
+    const assertion = expect(result).resolves.toBeUndefined();
+    await vi.advanceTimersByTimeAsync(6_000);
+    await assertion;
+  },
+);
+
+test.each(
+  ["attachment reference.jpg", "ref…jpg"].flatMap((label) =>
+    ["input-only", "direct-webp", "named-webp", "replacement", "generic-reversion"].map(
+      (mode) => [label, mode] as const,
+    ),
+  ),
+)(
+  "generic to ordinary-only never permits unowned, converted or discontinuous evidence (%s, %s)",
+  async (label, mode) => {
+    vi.useFakeTimers();
+    vi.setSystemTime(0);
+    const initial = observation([""], true),
+      ordinary = {
+        ...observation([label], mode !== "input-only"),
+        confirmedNames: mode === "input-only" ? [] : ["reference.jpg"],
+        inputNames: mode === "input-only" ? ["reference.jpg"] : [],
+      };
+    const converted = observation(["reference.webp"], false);
+    const states = [
+      initial,
+      ordinary,
+      ...(mode === "input-only"
+        ? []
+        : mode === "named-webp"
+          ? [observation(["reference.jpg"], true), converted]
+          : mode === "replacement"
+            ? [
+                observation([], true),
+                {
+                  ...converted,
+                  imageConversion: { ...converted.imageConversion, controlId: "different" },
+                },
+              ]
+            : mode === "generic-reversion"
+              ? [observation([""], true), converted]
+              : [converted]),
+    ];
+    const runtime = {
+      evaluate: vi.fn(async () => ({
+        result: { value: states[Math.min(Math.floor(Date.now() / 500), states.length - 1)] },
+      })),
+    } as unknown as ChromeClient["Runtime"];
+    const result = waitForAttachmentCompletion(
+      runtime,
+      5_000,
+      ["reference.jpg"],
+      undefined,
+      "one-composer",
+    );
+    const assertion = expect(result).rejects.toThrow(
+      "Attachments did not finish uploading before timeout",
+    );
+    await vi.advanceTimersByTimeAsync(6_000);
+    await assertion;
+  },
+);
