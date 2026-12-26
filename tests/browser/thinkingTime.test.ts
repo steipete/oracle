@@ -3052,7 +3052,12 @@ describe("unified Intelligence picker with Advanced -> Effort submenu", () => {
     };
   }
 
-  function run(documentStub: unknown, level: string, model: string | null = "gpt-5.6-sol") {
+  function run(
+    documentStub: unknown,
+    level: string,
+    model: string | null = "gpt-5.6-sol",
+    verifiedModel?: string,
+  ) {
     let now = 0;
     const performanceStub = {
       now: () => {
@@ -3070,7 +3075,7 @@ describe("unified Intelligence picker with Advanced -> Effort submenu", () => {
       "MouseEvent",
       "HTMLElement",
       "KeyboardEvent",
-      `return ${buildThinkingTimeExpressionForTest(level as ThinkingTimeLevel, model)};`,
+      `return ${buildThinkingTimeExpressionForTest(level as ThinkingTimeLevel, model, verifiedModel)};`,
     ) as (...args: unknown[]) => Promise<{ status: string; label: string | null }>;
     return evaluate(
       documentStub,
@@ -3497,6 +3502,26 @@ describe("unified Intelligence picker with Advanced -> Effort submenu", () => {
     });
     expect(dom.keys).toEqual(["ArrowRight"]);
   });
+  it.each([true, false])(
+    "checks version-only Astra evidence after moving (fixed=%s)",
+    async (fixed) => {
+      const dom = buildDirectSlider(
+        1,
+        fixed
+          ? ["軽", "中程度", "高い", "超高", "最大", "Pro"]
+          : ["Light", "Medium", "High", "Medium", "High", "Pro"],
+        5,
+      );
+      dom.pill.textContent = "6.3";
+      const result = await run(dom.documentStub, "pro", "GPT-6.3 Astra", "GPT-6.3 Astra");
+      expect(dom.keys).toEqual(Array(4).fill(RIGHT));
+      expect(result).toMatchObject(
+        fixed
+          ? { status: "switched", label: "Pro" }
+          : { status: "selection-unverified", modelUnverified: true },
+      );
+    },
+  );
   it("moves Japanese Astra 6.3 from Medium through Extra High and Max to Pro", async () => {
     const dom = buildDirectSlider(1, ["軽", "中程度", "高い", "超高", "最大", "Pro"], 5);
     dom.pill.textContent = "6.3 Astra";

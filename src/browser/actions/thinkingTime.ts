@@ -1340,11 +1340,14 @@ function buildThinkingTimeExpression(
       };
       let current = resolve();
       let sharedSlider = current?.maximum === 5;
+      // Only the fixed Astra layout announces Max immediately before Pro.
+      // The Pro endpoint itself is identical on shared-family sliders.
+      let fixedAstraTransition = false;
       // Six-stop sliders can cross another model's slots. Verify ownership at
       // the destination while still observing each intermediate arrow press.
       const finish = (result) => {
         const view = simpleView();
-        if ((TARGET_IS_ASTRA_GPT6 || named) && (!view || !matchesSelectedModel(view, sharedSlider) ||
+        if ((TARGET_IS_ASTRA_GPT6 || named) && (!view || !matchesSelectedModel(view, sharedSlider && !fixedAstraTransition) ||
             (simple.getAttribute('data-model-picker-view') === 'simple' && view.getAttribute('data-model-picker-view') !== 'simple'))) {
           result = failure('selection-unverified', { modelUnverified: true });
         }
@@ -1415,7 +1418,10 @@ function buildThinkingTimeExpression(
         if (current.goal < 0) return restoreAndFail(start, current);
         if (presses >= maxPresses || performance.now() >= deadline) return finish(failure('selection-unverified'));
         if (isOptionDisabled(current.control)) return finish(failure('option-disabled', { label: current.label }));
+        const fromMax = requested === '6 3 astra' && target === 'pro' &&
+          current.maximum === 5 && current.index === 4 && current.level === 'max';
         current = await press(current, current.goal > current.index ? 'ArrowRight' : 'ArrowLeft', deadline);
+        fixedAstraTransition = fromMax && current?.index === 5 && current.level === 'pro';
         if (!current) return finish(failure('selection-unverified'));
       }
     };

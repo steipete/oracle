@@ -1658,6 +1658,7 @@ function buildModelSelectionExpression(
       let initialized = false;
       const attempt = async () => {
         if (performance.now() - start > MAX_WAIT_MS) {
+          if (observeAstraRow) closeMenu();
           resolve({
             status: 'option-not-found',
             hint: { temporaryChat: detectTemporaryChat(), availableOptions: collectAvailableOptions() },
@@ -1672,6 +1673,11 @@ function buildModelSelectionExpression(
         const choice = modelViewChoice(findVersionMenu());
         // Strict follow-ups may navigate the picker, never change a saved chat's model
         // or fall back to matching its collapsed badge.
+        // The simple view can unmount before the model list appears.
+        if (observeAstraRow && !choice) {
+          setTimeout(attempt, REOPEN_INTERVAL_MS / 2);
+          return;
+        }
         if (observeAstraRow && !choice?.verified && !choice?.opener && !choice?.toggle) {
           closeMenu();
           resolve({ status: 'option-not-found' });

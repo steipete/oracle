@@ -19,7 +19,7 @@ class Control extends FakeElement {
   }
 }
 
-function evaluate(document: FakeDocument, expression: string) {
+function evaluate(document: FakeDocument, expression: string, advance?: (ms: number) => void) {
   let now = 0;
   return vm.runInNewContext(expression, {
     document: Object.assign(document, {
@@ -34,6 +34,7 @@ function evaluate(document: FakeDocument, expression: string) {
     performance: { now: () => now },
     setTimeout: (callback: () => void, delay: number) => {
       now += delay;
+      advance?.(delay);
       callback();
     },
   });
@@ -59,6 +60,7 @@ async function select({
   openSubmenu = false,
   observe = false,
   strictFollowup = false,
+  mountDelay = 0,
   controlsOnly = false,
   openerLabel = "Older models",
   badge = checked === "GPT-6" || checked === "Latest" ? "6 Pro" : "6.2 Sol Instant",
@@ -81,6 +83,7 @@ async function select({
   openSubmenu?: boolean;
   observe?: boolean;
   strictFollowup?: boolean;
+  mountDelay?: number;
   controlsOnly?: boolean;
   openerLabel?: string;
   badge?: string;
@@ -93,6 +96,7 @@ async function select({
   });
   if (startingPill) button.append(new FakeElement("span", {}, [], startingPill));
   const document = new FakeDocument([button]);
+  let mounting = false;
   if (controlsOnly) button.setAttribute("aria-controls", "picker-menu");
   const root = new Control(
     "div",
@@ -148,7 +152,8 @@ async function select({
       clicks.push("model");
       summary?.remove();
       if (!keepSimple) simple.remove();
-      if (!view.isConnected) root.append(view);
+      if (mountDelay) mounting = true;
+      else if (!view.isConnected) root.append(view);
     };
     const opener = new Control(
       "button",
@@ -205,6 +210,14 @@ async function select({
       observe || strictFollowup ? "current" : "select",
       strictFollowup,
     ),
+    (ms) => {
+      if (!mounting) return;
+      mountDelay -= ms;
+      if (mountDelay <= 0) {
+        mounting = false;
+        root.append(view);
+      }
+    },
   );
   return { result, clicks };
 }
@@ -377,13 +390,21 @@ describe("ChatGPT model views", () => {
       expect(result).toMatchObject({ status: switchWorks ? "switched" : "option-not-found" });
     },
   );
-  it.each(["Default", "GPT-6.3 Astra", "missing"])(
-    "only observes the explicit Astra row on strict follow-up (checked=%s)",
-    async (checked) => {
+  it.each([
+    ["Default", 0, false],
+    ["GPT-6.3 Astra", 0, true],
+    ["missing", 0, false],
+    ["Default", 600, false],
+    ["GPT-6.3 Astra", 600, true],
+    ["GPT-6.3 Astra", 30000, false],
+  ] as const)(
+    "only observes the explicit Astra row on strict follow-up (checked=%s, delay=%i)",
+    async (checked, mountDelay, accepted) => {
       const target = "GPT-6.3 Astra";
       const { result, clicks } = await select({
         target,
         strictFollowup: true,
+        mountDelay,
         startingPill: "6.3 Astra Pro",
         badge: "6.3 Astra Pro",
         top: ["Default", target],
@@ -391,9 +412,7 @@ describe("ChatGPT model views", () => {
       });
       expect(clicks).toEqual(["model"]);
       expect(result).toMatchObject(
-        checked === target
-          ? { status: "already-selected", label: target }
-          : { status: "option-not-found" },
+        accepted ? { status: "already-selected", label: target } : { status: "option-not-found" },
       );
     },
   );
