@@ -74,10 +74,10 @@ function buildRemovalControlNameExpression(): string {
   return `(node, raw, target = node, historicalScope) => {
     if (!(node instanceof HTMLElement) || typeof raw !== 'string' || historicalScope?.editor ||
         (!historicalScope?.recordedRemoval && node.closest('textarea,[contenteditable="true"]')) ||
-        target?.closest?.('textarea,[contenteditable="true"]')) return null;
+        (!historicalScope?.recordedTargetOutside && target?.closest?.('textarea,[contenteditable="true"]'))) return null;
     const isButton = node.matches('button');
     const japaneseScope = isButton && Boolean((!historicalScope?.recordedRemoval && node.closest('[data-composer-attachments]')) ||
-      target?.closest?.('[data-composer-attachments]') || historicalScope?.japanese);
+      (!historicalScope?.recordedTargetOutside && target?.closest?.('[data-composer-attachments]')) || historicalScope?.japanese);
     const label = raw.toLowerCase().replace(/\\s+/g, ' ').trim();
     const matchLiteral = globalThis.__oracleImageConversionObservation?.matchesLiteralName;
     // Exclude literal filename wrappers, but never erase an actionable
@@ -85,7 +85,7 @@ function buildRemovalControlNameExpression(): string {
     // A preview button with that ambiguous label is deliberately fail-closed.
     if (matchLiteral?.(label) && !(node.matches('button,[role="button"]') && /^remove(?: |$)/.test(label))) return null;
     const scoped = Boolean((!historicalScope?.recordedRemoval && node.closest('[data-testid*="chip"],[data-testid*="attachment"],[data-testid*="upload"]')) ||
-        target?.closest?.('[data-testid*="chip"],[data-testid*="attachment"],[data-testid*="upload"]') || historicalScope?.chip);
+        (!historicalScope?.recordedTargetOutside && target?.closest?.('[data-testid*="chip"],[data-testid*="attachment"],[data-testid*="upload"]')) || historicalScope?.chip);
     const englishEvidence = (${buildEnglishRemovalEvidenceExpression()})(node, label, scoped, matchLiteral);
     if (!isButton && !englishEvidence) return null;
     const name = (${buildRemovalNameParserExpression()})(raw, japaneseScope, matchLiteral);
@@ -210,7 +210,7 @@ function buildInstallImageConversionObservationExpression(original: string, toke
     // MutationRecord nodes can be detached or hidden by the time the observer
     // runs. Keep physical identity for continuity only; never use structural
     // presence as the visible source/progress/ready proof required to send.
-    const controlsIn = (root, target, records = [], historicalScopeFor, recordedRemoval = false) => {
+    const controlsIn = (root, target, records = [], historicalScopeFor, recordedRemoval = false, targetChain) => {
       const candidates = new Set([
         ...(root?.matches?.('[aria-label]') ? [root] : []),
         ...Array.from(root?.querySelectorAll?.('[aria-label]') ?? []),
@@ -222,13 +222,37 @@ function buildInstallImageConversionObservationExpression(original: string, toke
         const labels = [node.getAttribute('aria-label'), ...records.filter(record =>
           record.type === 'attributes' && record.attributeName === 'aria-label' && record.target === node)
           .map(record => record.oldValue)];
-        const historicalScope = historicalScopeFor?.(node, target, recordedRemoval ? root : undefined);
+        const historicalScope = historicalScopeFor?.(node, target, recordedRemoval ? root : undefined, targetChain);
         return labels.some(label => removalControlName(node, label, target, historicalScope) !== null);
       });
     };
     const structuralHistory = records => {
       const scoped = new Set();
       const detached = [];
+      const editorSelector = 'textarea,[contenteditable="true"]';
+      // Read each MutationRecord target's ancestry at its own delivery-order
+      // position. Replay the concrete added/removed edges backwards from the
+      // current DOM so a wrapper later moved into the editor does not erase
+      // earlier outside-editor removals (and editor-origin records stay out).
+      const targetAncestries = new Map(), replayParents = new Map();
+      const recordedChain = target => {
+        const chain = [], visited = new Set();
+        for (let node = target; node && !visited.has(node);
+             node = replayParents.has(node) ? replayParents.get(node) : node.parentElement) {
+          visited.add(node); chain.push(node);
+          if (node === seen.composer) break;
+        }
+        return chain;
+      };
+      for (let index = records.length - 1; index >= 0; index--) {
+        const record = records[index];
+        targetAncestries.set(record, recordedChain(record.target));
+        if (record.type !== 'childList') continue;
+        for (const node of Array.from(record.addedNodes || [])) replayParents.set(node, null);
+        for (const node of Array.from(record.removedNodes || [])) replayParents.set(node, record.target);
+      }
+      const recordedOutside = chain => chain?.includes(seen.composer) &&
+        !chain.some(node => node.matches?.(editorSelector));
       // An earlier record's target may now be inside a subtree that was
       // removed by a later record. Resolve all such scopes before inspecting
       // the controls, never counting records belonging to another composer.
@@ -236,10 +260,15 @@ function buildInstallImageConversionObservationExpression(original: string, toke
       while (changed) {
         changed = false;
         for (const record of records) {
-          if (record.type !== 'childList' || scoped.has(record) ||
-              record.target?.closest?.('textarea,[contenteditable="true"]')) continue;
-          if (record.target !== seen.composer && !seen.composer.contains(record.target) &&
-              !detached.some(node => node === record.target || node.contains?.(record.target))) continue;
+          if (record.type !== 'childList' || scoped.has(record)) continue;
+          const chain = targetAncestries.get(record);
+          if (chain?.some(node => node.matches?.(editorSelector))) continue;
+          // Detached continuation records can still contribute rejection
+          // history, but a target in the current editor requires exact prior
+          // outside-editor ancestry, never an inferred cross-editor path.
+          if (record.target?.closest?.(editorSelector) && !recordedOutside(chain)) continue;
+          if (!recordedOutside(chain) &&
+              !detached.some(node => node === record.target || node.contains?.(record.target) || chain?.includes(node))) continue;
           scoped.add(record);
           detached.push(...Array.from(record.removedNodes || []));
           changed = true;
@@ -277,17 +306,23 @@ function buildInstallImageConversionObservationExpression(original: string, toke
         flags.japanese ||= japanese;
         oldAttachmentScope.set(record.target, flags);
       }
-      const historicalScopeFor = (node, target, removedRoot) => {
-        const flags = {chip:false,japanese:false,editor:false,recordedRemoval:Boolean(removedRoot)};
-        const pending = [node,target], visited = new Set();
+      const historicalScopeFor = (node, target, removedRoot, targetChain) => {
+        const recordedTargetOutside = Boolean(removedRoot && recordedOutside(targetChain));
+        const flags = {chip:false,japanese:false,editor:false,recordedRemoval:Boolean(removedRoot),recordedTargetOutside};
+        const collectFlags = ancestor => {
+          const oldScope = oldAttachmentScope.get(ancestor);
+          flags.chip ||= oldScope?.chip === true || ancestor.matches?.('[data-testid*="chip"],[data-testid*="attachment"],[data-testid*="upload"]') === true;
+          flags.japanese ||= oldScope?.japanese === true || ancestor.matches?.('[data-composer-attachments]') === true;
+          flags.editor ||= ancestor.matches?.(editorSelector) === true;
+        };
+        if (recordedTargetOutside) for (const ancestor of targetChain) collectFlags(ancestor);
+        const pending = recordedTargetOutside ? [node] : [node,target], visited = new Set();
         while (pending.length) {
           const ancestor = pending.pop();
           if (!ancestor || visited.has(ancestor) || !scopeInBatch(ancestor)) continue;
           visited.add(ancestor);
-          const oldScope = oldAttachmentScope.get(ancestor);
-          flags.chip ||= oldScope?.chip === true || ancestor.matches?.('[data-testid*="chip"],[data-testid*="attachment"],[data-testid*="upload"]') === true;
-          flags.japanese ||= oldScope?.japanese === true || ancestor.matches?.('[data-composer-attachments]') === true;
-          flags.editor ||= ancestor.matches?.('textarea,[contenteditable="true"]') === true;
+          if (recordedTargetOutside && targetChain.includes(ancestor)) continue;
+          collectFlags(ancestor);
           // The composer root itself may supply the supported attachment
           // scope. Read its flags, then stop: unrelated outer ancestors
           // are not part of this assignment's historical scope.
@@ -297,7 +332,7 @@ function buildInstallImageConversionObservationExpression(original: string, toke
           // Preserve the editor exclusion when the recorded parent is itself
           // inside the editor; use this ancestry only to reject lost controls.
           if (ancestor === removedRoot) {
-            pending.push(target);
+            if (!recordedTargetOutside) pending.push(target);
             continue;
           }
           if (ancestor.parentElement && scopeInBatch(ancestor.parentElement)) pending.push(ancestor.parentElement);
@@ -311,7 +346,7 @@ function buildInstallImageConversionObservationExpression(original: string, toke
           for (const node of controlsIn(root, record.target, records, historicalScopeFor))
             if (!seen.beforeControls.has(node)) added.add(node);
         for (const root of Array.from(record.removedNodes || []))
-          for (const node of controlsIn(root, record.target, records, historicalScopeFor, true))
+          for (const node of controlsIn(root, record.target, records, historicalScopeFor, true, targetAncestries.get(record)))
             if (!seen.beforeControls.has(node)) removed.add(node);
       }
       // A previously mounted, named role-button can transiently gain (then
@@ -722,25 +757,35 @@ function sourceMatchingOrdinaryOnlyName(original: string, candidate: string): bo
     candidate.replace(/^(?:file|attachment|image|photo)(?: [0-9]+)? /iu, ""),
   ];
   return variants.some((value) => {
-    const truncated = value.match(/^(.+?)(?:…|⋯|\.{3,})(.*?)$/u);
-    if (!truncated || !truncated[1] || /…|⋯|\.{3,}/u.test(truncated[2])) return false;
+    const truncated = value.match(/^(.*?)(?:…|⋯|\.{3,})(.*?)$/u);
+    if (!truncated || /…|⋯|\.{3,}/u.test(truncated[2])) return false;
     const prefix = truncated[1];
     const suffix = truncated[2];
-    const sourceNames = [original];
+    const sourceNames = [{ name: original, insertedSuffixLength: 0 }];
     const renamed = suffix.match(/(\s*\([0-9]+(?:-[0-9]+)*\))\.(jpe?g|png)$/iu);
     if (renamed && renamed[2].toLowerCase() === match[2].toLowerCase()) {
-      sourceNames.push(match[1] + renamed[1] + "." + match[2]);
+      sourceNames.push({
+        name: match[1] + renamed[1] + "." + match[2],
+        insertedSuffixLength: renamed[1].length,
+      });
     }
     // The complete strict numeric collision suffix can also precede the
     // marker, with none or part of the source's original extension visible.
     // The full reconstructed basename must match both retained pieces.
     const prefixAlias = prefix.match(/(\s*\([0-9]+(?:-[0-9]+)*\))(?:\.[a-z0-9]*)?$/iu);
-    if (prefixAlias) sourceNames.push(match[1] + prefixAlias[1] + "." + match[2]);
+    if (prefixAlias)
+      sourceNames.push({
+        name: match[1] + prefixAlias[1] + "." + match[2],
+        insertedSuffixLength: prefixAlias[1].length,
+      });
     return sourceNames.some(
-      (source) =>
-        source.startsWith(prefix) &&
-        source.endsWith(suffix) &&
-        prefix.length + suffix.length < source.length,
+      ({ name, insertedSuffixLength }) =>
+        name.startsWith(prefix) &&
+        name.endsWith(suffix) &&
+        prefix.length + suffix.length < name.length &&
+        // A leading abbreviation must retain part of the original stem,
+        // not merely an extension or a synthetic numeric collision suffix.
+        (prefix.length > 0 || suffix.length > match[2].length + 1 + insertedSuffixLength),
     );
   });
 }

@@ -1964,6 +1964,16 @@ test.each([
   ["reference(1).j…", true],
   ["attachment reference (2-1)…", true],
   ["ref…(1).jpg", true],
+  ["…ference.jpg", true],
+  ["⋯ference(2).jpg", true],
+  ["...ference.jpg", true],
+  ["attachment …ference.jpg", true],
+  ["…unrelated.jpg", false],
+  ["…ference.webp", false],
+  ["….jpg", false],
+  ["…jpg", false],
+  ["…(2).jpg", false],
+  ["…", false],
   ["other(1)…", false],
   ["reference(1).p…", false],
   ["reference(non-numeric)…", false],
@@ -2309,6 +2319,53 @@ test.each([
       uploading: false,
       invalidated: false,
       controlId: sample?.controlId,
+    });
+  },
+);
+
+test.each(["outside-to-editor", "editor-only", "editor-to-outside", "foreign-to-inside"] as const)(
+  "recorded mutation-target ancestry survives a wrapper moving across the editor boundary (%s)",
+  async (mode) => {
+    const editor = new FakeElement("div", {
+      id: "prompt-textarea",
+      contenteditable: "true",
+      role: "textbox",
+    });
+    const wrapper = new FakeElement("div", { "data-testid": "attachment-chip" });
+    const composer = new FakeElement("form", { "data-testid": "composer" }, [
+      editor,
+      new FakeElement("button", { "data-testid": "send-button" }),
+    ]);
+    const foreign = new FakeElement("aside");
+    const initialParent =
+      mode === "outside-to-editor" ? composer : mode === "foreign-to-inside" ? foreign : editor;
+    initialParent.append(wrapper);
+    const fixture = imageObserverFixture(composer);
+    fixture.doc.body.append(foreign);
+    const token = await fixture.start();
+    const a = new FakeElement("span", { role: "button", "aria-label": "Remove reference.jpg" });
+    const b = new FakeElement("button", { "aria-label": "Remove file 1: reference.jpg" });
+    wrapper.append(a);
+    a.remove();
+    const records = [childRecord(wrapper, [a], []), childRecord(wrapper, [], [a])];
+    if (mode !== "editor-only") {
+      const newParent = mode === "outside-to-editor" ? editor : composer;
+      wrapper.remove();
+      newParent.append(wrapper);
+      records.push(
+        childRecord(initialParent, [], [wrapper]),
+        childRecord(newParent, [wrapper], []),
+      );
+    }
+    composer.append(b);
+    records.push(childRecord(composer, [b], []));
+    expect(wrapper.isConnected).toBe(true);
+    expect(a.isConnected).toBe(false);
+    const first = fixture.sample(records);
+    expect(first).toMatchObject({
+      composerId: token,
+      visibleRemovalNames: ["reference.jpg"],
+      invalidated: mode === "outside-to-editor",
     });
   },
 );
