@@ -1377,3 +1377,111 @@ test.each(
     await assertion;
   },
 );
+
+test.each([true, false])(
+  "named to generic completion requires ordinary owner evidence, not native input (%s)",
+  async (owned) => {
+    vi.useFakeTimers();
+    vi.setSystemTime(0);
+    const initial = observation(["reference.jpg"], true);
+    const final = {
+      ...observation([""], false),
+      confirmedNames: owned ? ["reference.jpg"] : [],
+      inputNames: ["reference.jpg"],
+    };
+    const runtime = {
+      evaluate: vi.fn(async () => ({ result: { value: Date.now() < 500 ? initial : final } })),
+    } as unknown as ChromeClient["Runtime"];
+    const result = waitForAttachmentCompletion(
+      runtime,
+      5_000,
+      ["reference.jpg"],
+      undefined,
+      "one-composer",
+    );
+    const assertion = owned
+      ? expect(result).resolves.toBeUndefined()
+      : expect(result).rejects.toThrow("Attachments did not finish uploading before timeout");
+    await vi.advanceTimersByTimeAsync(6_000);
+    await assertion;
+  },
+);
+
+test.each(["webp", "named-webp", "replacement", "gap", "coalesced"] as const)(
+  "a named source downgraded to generic cannot acquire any conversion receipt (%s)",
+  (mode) => {
+    const tracker = new ImageConversionTracker("reference.jpg", "one-composer");
+    const source = (
+      name: string,
+      controlId = "source-control",
+      uploading = true,
+    ): ImageConversionSnapshot => ({
+      composerId: "one-composer",
+      controlId,
+      visibleRemovalNames: [name],
+      state: "ready",
+      uploading,
+      sourceAttributed: true,
+    });
+    if (mode === "coalesced") {
+      expect(
+        tracker.observe({ ...source("", "source-control", false), ordinaryOnlyName: "" }, 0),
+      ).toEqual({ wait: false, requireOrdinaryReceipt: true });
+    } else {
+      tracker.observe(source("reference.jpg"), 0);
+      expect(tracker.observe(source(""), 500)).toEqual({
+        wait: true,
+        requireOrdinaryReceipt: true,
+      });
+    }
+    if (mode === "named-webp" || mode === "coalesced")
+      tracker.observe(source("reference.jpg"), 1000);
+    if (mode === "gap")
+      tracker.observe({ ...source(""), visibleRemovalNames: [], controlId: undefined }, 1000);
+    const converted = source(
+      "reference.webp",
+      mode === "replacement" ? "other" : "source-control",
+      false,
+    );
+    tracker.observe(converted, 1500);
+    expect(tracker.observe(converted, 3500)).toEqual({ wait: true });
+  },
+);
+
+test.each([true, false])("final generic downgrade requires owner receipt (%s)", (valid) => {
+  const control = new FakeElement("button", { "aria-label": "Remove attachment" });
+  const composer = new FakeElement("form", { "data-testid": "composer" }, [
+    new FakeElement("textarea", { id: "prompt-textarea" }),
+    control,
+  ]);
+  new FakeDocument([composer]);
+  const renderer = {
+    __oracleImageConversionObservation: {
+      assigned: true,
+      composer,
+      control,
+      ordinaryOnlyName: "",
+      ordinaryReceiptControl: valid ? control : null,
+      matchesOrdinarySource: (label: string) => label === "reference.jpg",
+      invalidated: false,
+      unavailable: false,
+    },
+  };
+  const expression = buildIncompleteOrdinaryReceiptGuardExpression(
+    "composer",
+    JSON.stringify([valid]),
+  );
+  const actual = new Function(
+    "composer",
+    "HTMLElement",
+    "window",
+    "globalThis",
+    `return ${expression};`,
+  )(
+    composer,
+    FakeElement,
+    { getComputedStyle: () => ({ display: "block", visibility: "visible" }) },
+    renderer,
+  );
+  expect(actual).toBe(valid);
+});

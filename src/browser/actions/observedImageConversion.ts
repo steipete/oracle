@@ -373,6 +373,26 @@ function buildInstallImageConversionObservationExpression(original: string, toke
             ordinaryHistory = ordinaryHistory.slice(firstNamed);
           }
         }
+        // A previously named upload can lose its display name while the
+        // exact same removal control remains. Preserve ordinary completion
+        // only through the established per-file owner's receipt; this trace
+        // can no longer prove a WebP transformation, even if it names itself
+        // again. Validate the entire pre-transition history before latching.
+        if (seen.ordinaryOnlyName === null && seen.optimizedName === null) {
+          let named = seen.sourceNameSeen;
+          for (let i = 0; i < ordinaryHistory.length; i++) {
+            const label = ordinaryHistory[i];
+            if (label === null) break;
+            if (ordinaryPattern.test(label)) named = true;
+            else if (label === '') {
+              if (named) {
+                seen.ordinaryOnlyName = '';
+                ordinaryHistory = ordinaryHistory.slice(i);
+                break;
+              }
+            } else break;
+          }
+        }
         if (seen.ordinaryOnlyName !== null) {
           // Keep this source physically bound, but let the established ordinary
           // per-file receipt/readiness path decide its unchanged incomplete UI.
@@ -670,7 +690,8 @@ export class ImageConversionTracker {
         this.controlId = snapshot.controlId;
         this.ordinaryOnlyName = snapshot.ordinaryOnlyName ?? (incomplete ? name : undefined);
         this.sourceAttributed =
-          !this.ordinaryOnlyName && (namedSource || snapshot.sourceAttributed === true);
+          this.ordinaryOnlyName === undefined &&
+          (namedSource || snapshot.sourceAttributed === true);
         this.sourceNameSeen = namedSource;
         this.sourceProcessingSeen =
           this.sourceAttributed && this.sourceNameSeen && snapshot.uploading;
@@ -707,6 +728,11 @@ export class ImageConversionTracker {
         incompleteOrdinaryNamePattern(this.originalName)?.test(name)
       ) {
         this.ordinaryOnlyName = name;
+      }
+      // A named source that becomes generic is ordinary-owner-only on this
+      // continuously observed control. Empty string is a real permanent latch.
+      if (this.ordinaryOnlyName === undefined && this.sourceNameSeen && name === "") {
+        this.ordinaryOnlyName = "";
       }
       if (this.ordinaryOnlyName !== undefined) {
         if (name !== this.ordinaryOnlyName && !imageAliasOf(this.originalName, name, "same"))
