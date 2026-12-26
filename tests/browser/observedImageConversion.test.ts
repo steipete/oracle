@@ -1916,3 +1916,90 @@ test.each(["same", "editor-gap", "editor-replacement", "control-replacement"])(
     } else expect(restored).toMatchObject({ invalidated: true });
   },
 );
+
+test.each(["scoped", "outside", "unsupported"])(
+  "pre-source records include already-mounted attribute-only removal identities (%s)",
+  async (scope) => {
+    const candidate = new FakeElement("span", { role: "button" });
+    const wrapper = new FakeElement(
+      "div",
+      scope === "unsupported" ? {} : { "data-testid": "attachment-chip" },
+      [candidate],
+    );
+    const composer = new FakeElement("form", { "data-testid": "composer" }, [
+      new FakeElement("textarea", { id: "prompt-textarea" }),
+      new FakeElement("button", { "data-testid": "send-button" }),
+      ...(scope === "outside" ? [] : [wrapper]),
+    ]);
+    const fixture = imageObserverFixture(composer);
+    if (scope === "outside") fixture.doc.body.append(wrapper);
+    const token = await fixture.start();
+    // The exact existing node acquired and lost its recognized label with
+    // no childList change to that node. Another same-named card was added.
+    candidate.setAttribute("aria-label", "Remove reference.jpg");
+    candidate.setAttribute("aria-label", "");
+    const source = new FakeElement("button", { "aria-label": "Remove file 1: reference.jpg" });
+    composer.append(source);
+    const observed = fixture.sample([
+      { type: "attributes", attributeName: "aria-label", target: candidate, oldValue: null },
+      {
+        type: "attributes",
+        attributeName: "aria-label",
+        target: candidate,
+        oldValue: "Remove reference.jpg",
+      },
+      childRecord(composer, [source], []),
+    ]);
+    expect(candidate.isConnected).toBe(true);
+    expect(observed).toMatchObject({ composerId: token, invalidated: scope === "scoped" });
+  },
+);
+
+test.each([
+  ["reference(1)…", true],
+  ["reference(1).j…", true],
+  ["attachment reference (2-1)…", true],
+  ["ref…(1).jpg", true],
+  ["other(1)…", false],
+  ["reference(1).p…", false],
+  ["reference(non-numeric)…", false],
+  ["refer(1)…jpg", false],
+  ["reference(1)…(2).jpg", false],
+] as const)(
+  "collision suffix on either retained side of a truncation remains ordinary only (%s)",
+  (label, allowed) => {
+    for (const claimed of [false, true]) {
+      const tracker = new ImageConversionTracker("reference.jpg", "one-composer");
+      const first: ImageConversionSnapshot = {
+        composerId: "one-composer",
+        controlId: "same-control",
+        visibleRemovalNames: ["reference.jpg"],
+        uploading: true,
+        state: "disabled",
+        sourceAttributed: true,
+      };
+      tracker.observe(first, 0);
+      const downgraded = tracker.observe(
+        {
+          ...first,
+          visibleRemovalNames: [label],
+          uploading: false,
+          state: "ready",
+          ...(claimed ? { ordinaryOnlyName: label } : {}),
+        },
+        500,
+      );
+      expect(downgraded).toEqual(
+        allowed ? { wait: false, requireOrdinaryReceipt: true } : { wait: true },
+      );
+      const webp = {
+        ...first,
+        visibleRemovalNames: ["reference.webp"],
+        uploading: false,
+        state: "ready" as const,
+      };
+      expect(tracker.observe(webp, 1000)).toEqual({ wait: true });
+      expect(tracker.observe(webp, 3000)).toEqual({ wait: true });
+    }
+  },
+);

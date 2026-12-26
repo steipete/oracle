@@ -281,6 +281,22 @@ function buildInstallImageConversionObservationExpression(original: string, toke
           for (const node of controlsIn(root, record.target, records, historicalScopeFor))
             if (!seen.beforeControls.has(node)) removed.add(node);
       }
+      // A pre-existing, initially unlabelled element can become a removal
+      // control and lose its label without any childList mutation. Include
+      // the actual scoped aria-label mutation targets in the same physical
+      // identity set, including old recognized values. This evidence can
+      // only reject ambiguity/continuity loss, not attest upload or readiness.
+      const relabelled = new Set(records.filter(record => record.type === 'attributes' &&
+        record.attributeName === 'aria-label' && scopeInBatch(record.target)).map(record => record.target));
+      for (const node of relabelled) {
+        if (seen.beforeControls.has(node)) continue;
+        const historicalScope = historicalScopeFor(node, node);
+        const currentLabel = removalControlName(node, node.getAttribute?.('aria-label'), node, historicalScope);
+        const hadLabel = records.some(record => record.type === 'attributes' && record.attributeName === 'aria-label' &&
+          record.target === node && removalControlName(node, record.oldValue, node, historicalScope) !== null);
+        if (currentLabel !== null || hadLabel) added.add(node);
+        if (hadLabel && currentLabel === null) removed.add(node);
+      }
       return {added, removed, scoped};
     };
     seen.sample = (records = []) => {
@@ -637,6 +653,11 @@ function sourceMatchingOrdinaryOnlyName(original: string, candidate: string): bo
     if (renamed && renamed[2].toLowerCase() === match[2].toLowerCase()) {
       sourceNames.push(match[1] + renamed[1] + "." + match[2]);
     }
+    // The complete strict numeric collision suffix can also precede the
+    // marker, with none or part of the source's original extension visible.
+    // The full reconstructed basename must match both retained pieces.
+    const prefixAlias = prefix.match(/(\s*\([0-9]+(?:-[0-9]+)*\))(?:\.[a-z0-9]*)?$/iu);
+    if (prefixAlias) sourceNames.push(match[1] + prefixAlias[1] + "." + match[2]);
     return sourceNames.some(
       (source) =>
         source.startsWith(prefix) &&
