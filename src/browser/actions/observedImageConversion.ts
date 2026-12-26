@@ -155,6 +155,8 @@ function buildInstallImageConversionObservationExpression(original: string, toke
     const ordinaryPattern = new RegExp(${JSON.stringify(imageAliasPattern(original, "same")?.source)}, 'iu');
     const webpPattern = new RegExp(${JSON.stringify(imageAliasPattern(original, "webp")?.source)}, 'iu');
     const incompletePattern = new RegExp(${JSON.stringify(incompleteOrdinaryNamePattern(original)?.source)}, 'iu');
+    const matchesSpecificOrdinaryOnly = label =>
+      (${sourceMatchingOrdinaryOnlyName.toString()})(${JSON.stringify(original)}, label);
     const removalControlName = ${buildRemovalControlNameExpression()};
     const seen = {
       token: ${JSON.stringify(token)}, original: ${JSON.stringify(original)},
@@ -380,8 +382,15 @@ function buildInstallImageConversionObservationExpression(original: string, toke
         if (seen.ordinaryOnlyName !== null) {
           // Keep this source physically bound, but let the established ordinary
           // per-file receipt/readiness path decide its unchanged incomplete UI.
-          if (ordinaryHistory.some(label => label !== seen.ordinaryOnlyName &&
-              (label === null || !ordinaryPattern.test(label)))) { seen.invalidated = true; return; }
+          for (const label of ordinaryHistory) {
+            if (label === seen.ordinaryOnlyName || (label !== null && ordinaryPattern.test(label))) continue;
+            // The owner can keep its ordinary-only latch through a later
+            // source-matching abbreviation. Track the current supported
+            // label, not a permanently frozen display string. A generic
+            // reversion or unrelated abbreviation does not qualify.
+            if (label !== null && matchesSpecificOrdinaryOnly(label)) seen.ordinaryOnlyName = label;
+            else { seen.invalidated = true; return; }
+          }
         } else {
           if (history.length) {
             let named = seen.sourceNameSeen;
@@ -563,6 +572,47 @@ function incompleteOrdinaryNamePattern(original: string): RegExp | undefined {
     `^(?:${noun}${stem}${suffix}\\.${match[2]}|${stem}${suffix}|(?!.*${ellipsis}webp$)(?!.*\\.[a-z0-9]+$).+|.*${ellipsis}.*\\.?${match[2]})$`,
     "iu",
   );
+}
+
+/**
+ * A later ordinary-only relabel must specifically describe the original image,
+ * not just be an arbitrary extensionless display name. Self-contained so both
+ * the renderer expression and Node tracker use the exact same predicate.
+ */
+function sourceMatchingOrdinaryOnlyName(original: string, candidate: string): boolean {
+  const match = original.match(/^(.+)\.(jpe?g|png)$/iu);
+  if (!match || !match[1] || !match[2] || !candidate) return false;
+  const stem = match[1].replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const collision = "(?:\\s*\\([0-9]+(?:-[0-9]+)*\\))?";
+  const noun = "(?:file|attachment|image|photo)(?: [0-9]+)? ";
+  const direct = new RegExp(
+    `^(?:${stem}${collision}|${noun}${stem}${collision}\\.${match[2]})$`,
+    "iu",
+  );
+  if (direct.test(candidate)) return true;
+  // For a visibly truncated name, both retained pieces must fit the source
+  // (including a shown strict numeric collision suffix, if present).
+  const variants = [
+    candidate,
+    candidate.replace(/^(?:file|attachment|image|photo)(?: [0-9]+)? /iu, ""),
+  ];
+  return variants.some((value) => {
+    const truncated = value.match(/^(.+?)(?:…|⋯|\.{3,})(.*?)$/u);
+    if (!truncated || !truncated[1] || /…|⋯|\.{3,}/u.test(truncated[2])) return false;
+    const prefix = truncated[1];
+    const suffix = truncated[2];
+    const sourceNames = [original];
+    const renamed = suffix.match(/(\s*\([0-9]+(?:-[0-9]+)*\))\.(jpe?g|png)$/iu);
+    if (renamed && renamed[2].toLowerCase() === match[2].toLowerCase()) {
+      sourceNames.push(match[1] + renamed[1] + "." + match[2]);
+    }
+    return sourceNames.some(
+      (source) =>
+        source.startsWith(prefix) &&
+        source.endsWith(suffix) &&
+        prefix.length + suffix.length < source.length,
+    );
+  });
 }
 
 /** Retain an already-confirmed per-file owner only through continuously
@@ -752,8 +802,10 @@ export class ImageConversionTracker {
         this.ordinaryOnlyName = "";
       }
       if (this.ordinaryOnlyName !== undefined) {
-        if (name !== this.ordinaryOnlyName && !imageAliasOf(this.originalName, name, "same"))
-          return invalidate();
+        if (name !== this.ordinaryOnlyName && !imageAliasOf(this.originalName, name, "same")) {
+          if (!sourceMatchingOrdinaryOnlyName(this.originalName, name)) return invalidate();
+          this.ordinaryOnlyName = name;
+        }
         return { wait: snapshot.uploading, requireOrdinaryReceipt: name === this.ordinaryOnlyName };
       }
       this.sourceAttributed ||= snapshot.sourceAttributed === true;

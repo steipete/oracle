@@ -99,6 +99,16 @@ const imageCases = new Set([
   "image-retained-alias-abbrev-webp",
   "image-retained-alias-wrong-abbrev",
   "image-retained-alias-replacement-abbrev",
+  "image-ordinary-sequence-noun",
+  "image-ordinary-sequence-batched",
+  "image-ordinary-sequence-truncated",
+  "image-ordinary-sequence-collision-noun",
+  "image-ordinary-sequence-ellipsis",
+  "image-ordinary-sequence-wrong-stem",
+  "image-ordinary-sequence-wrong-extension",
+  "image-ordinary-sequence-generic",
+  "image-ordinary-sequence-webp",
+  "image-ordinary-sequence-replacement",
   "image-first-label-alias-gap",
   "image-first-label-alias-success",
   "image-first-label-alias-ordinary",
@@ -341,6 +351,27 @@ fileInput.onchange=async event=>{
         },850);
       },120);
     };setTimeout(afterOriginalReceipt,25);
+   }
+   if(mode.startsWith('image-ordinary-sequence-')){
+    const until=Date.now()+5000;
+    const afterReceipt=()=>{
+      const receipt=[...(globalThis.__oracleAttachmentEvidence?.values()??[])].find(e=>e.control===remove&&e.label===remove.getAttribute('aria-label'));
+      if(!receipt){if(Date.now()<until)setTimeout(afterReceipt,20);return;}
+      state.sequenceOwnerConfirmed=true;report();
+      const first=mode.endsWith('-truncated')?'fi…png':'first';
+      const second=mode.endsWith('-collision-noun')?'attachment first(1).png':mode.endsWith('-ellipsis')?'fi…png':mode.endsWith('-wrong-stem')?'unrelated':mode.endsWith('-wrong-extension')?'fi…jpg':mode.endsWith('-generic')?'<generic>':'attachment first.png';
+      const change=(label,control=remove)=>{control.setAttribute('aria-label',label==='<generic>'?'Remove attachment':label.startsWith('attachment ')?'Remove '+label:'Remove file 1: '+label);state.labels.push(label);report();};
+      setTimeout(()=>{
+        change(first);
+        const next=()=>{
+          state.sequenceOwnerAfterFirst=[...(globalThis.__oracleAttachmentEvidence?.values()??[])].some(e=>e.control===remove);report();
+          if(mode.endsWith('-replacement')){tile.remove();state.labels.push('<empty>');const repl=tile.cloneNode(true);document.querySelector('#chips').append(repl);change(second,repl.querySelector('button'));return;}
+          change(second);
+          if(mode.endsWith('-webp'))setTimeout(()=>rename(remove,'first.webp'),350);
+        };
+        if(mode.endsWith('-batched'))next();else setTimeout(next,650);
+      },120);
+    };setTimeout(afterReceipt,25);
    }
    if(mode.startsWith('image-literal-')){
     if(mode.endsWith('-webp'))setTimeout(()=>rename(remove,mode.endsWith('-stripped-webp')?'first.webp':file.name.replace(/\\.png$/,'.webp')),500);
@@ -796,6 +827,11 @@ try {
           "image-retained-alias-abbrev-webp",
           "image-retained-alias-wrong-abbrev",
           "image-retained-alias-replacement-abbrev",
+          "image-ordinary-sequence-wrong-stem",
+          "image-ordinary-sequence-wrong-extension",
+          "image-ordinary-sequence-generic",
+          "image-ordinary-sequence-webp",
+          "image-ordinary-sequence-replacement",
           "image-first-label-alias-gap",
           "image-first-label-unknown-gap",
           "image-first-label-unobservable-gap",
@@ -860,6 +896,11 @@ try {
             run.mode === "image-retained-alias-abbrev-webp" ||
             run.mode === "image-retained-alias-wrong-abbrev" ||
             run.mode === "image-retained-alias-replacement-abbrev" ||
+            run.mode === "image-ordinary-sequence-wrong-stem" ||
+            run.mode === "image-ordinary-sequence-wrong-extension" ||
+            run.mode === "image-ordinary-sequence-generic" ||
+            run.mode === "image-ordinary-sequence-webp" ||
+            run.mode === "image-ordinary-sequence-replacement" ||
             run.mode === "image-first-label-alias-gap" ||
             run.mode === "image-first-label-unknown-gap" ||
             run.mode === "image-first-label-unobservable-gap" ||
@@ -978,6 +1019,34 @@ try {
             );
           } else {
             assert.deepEqual(state.labels, ["<generic>", label]);
+            assert.deepEqual(state.sentFiles, ["first.png"]);
+            assert.doesNotMatch(output, /Verified image optimization/);
+          }
+        } else if (run.mode.startsWith("image-ordinary-sequence-")) {
+          assert.equal(state.sequenceOwnerConfirmed, true);
+          assert.equal(state.sequenceOwnerAfterFirst, true);
+          const first = run.mode.endsWith("-truncated") ? "fi…png" : "first";
+          const second = run.mode.endsWith("-collision-noun")
+            ? "attachment first(1).png"
+            : run.mode.endsWith("-ellipsis")
+              ? "fi…png"
+              : run.mode.endsWith("-wrong-stem")
+                ? "unrelated"
+                : run.mode.endsWith("-wrong-extension")
+                  ? "fi…jpg"
+                  : run.mode.endsWith("-generic")
+                    ? "<generic>"
+                    : "attachment first.png";
+          assert.deepEqual(
+            state.labels,
+            run.mode.endsWith("-replacement")
+              ? ["first.png", first, "<empty>", second]
+              : run.mode.endsWith("-webp")
+                ? ["first.png", first, second, "first.webp"]
+                : ["first.png", first, second],
+          );
+          if (refused) assert.equal(state.sends, 0);
+          else {
             assert.deepEqual(state.sentFiles, ["first.png"]);
             assert.doesNotMatch(output, /Verified image optimization/);
           }

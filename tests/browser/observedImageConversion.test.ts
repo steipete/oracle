@@ -1598,3 +1598,73 @@ test.each([
     expect(Boolean(result.verified)).toBe(mode === "late-owner" || mode === "during-progress");
   },
 );
+
+test.each([
+  ["reference", "attachment reference.jpg", true],
+  ["ref…jpg", "reference", true],
+  ["reference", "attachment reference(1).jpg", true],
+  ["reference", "ref…jpg", true],
+  ["reference", "ref…(2).jpg", true],
+  ["reference", "reference (2-3)", true],
+  ["reference", "unrelated", false],
+  ["reference", "copy…jpg", false],
+  ["reference", "ref…png", false],
+  ["reference", "ref…webp", false],
+  ["reference", "", false],
+  ["reference", "reference.webp", false],
+] as [string, string, boolean][])(
+  "permanent ordinary-only latch may follow a later source-matching abbreviated label (%s, %s)",
+  (first, latest, valid) => {
+    const t = new ImageConversionTracker("reference.jpg", "one-composer");
+    const sample = (name: string, uploading = true): ImageConversionSnapshot => ({
+      composerId: "one-composer",
+      controlId: "same-control",
+      visibleRemovalNames: [name],
+      uploading,
+      state: "ready",
+      sourceAttributed: true,
+    });
+    t.observe(sample("reference.jpg"), 0);
+    expect(t.observe(sample(first), 100)).toEqual({ wait: true, requireOrdinaryReceipt: true });
+    expect(t.observe(sample(latest, false), 200)).toEqual(
+      valid ? { wait: false, requireOrdinaryReceipt: true } : { wait: true },
+    );
+    if (valid) t.observe(sample("reference.jpg"), 300);
+    t.observe(sample("reference.webp", false), 400);
+    expect(t.observe(sample("reference.webp", false), 2000)).toEqual({ wait: true });
+  },
+);
+
+test.each([true, false])(
+  "latest source-matching ordinary-only relabel still needs the established owner receipt (%s)",
+  async (owned) => {
+    vi.useFakeTimers();
+    vi.setSystemTime(0);
+    const states = [
+      observation(["reference.jpg"], true),
+      observation(["reference"], true),
+      {
+        ...observation(["attachment reference.jpg"], false),
+        confirmedNames: owned ? ["reference.jpg"] : [],
+        inputNames: ["reference.jpg"],
+      },
+    ];
+    const runtime = {
+      evaluate: vi.fn(async () => ({
+        result: { value: states[Math.min(Math.floor(Date.now() / 500), states.length - 1)] },
+      })),
+    } as unknown as ChromeClient["Runtime"];
+    const result = waitForAttachmentCompletion(
+      runtime,
+      5000,
+      ["reference.jpg"],
+      undefined,
+      "one-composer",
+    );
+    const assertion = owned
+      ? expect(result).resolves.toBeUndefined()
+      : expect(result).rejects.toThrow("Attachments did not finish uploading before timeout");
+    await vi.advanceTimersByTimeAsync(6000);
+    await assertion;
+  },
+);
