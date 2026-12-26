@@ -37,18 +37,40 @@ function buildRemovalNameParserExpression(): string {
   }`;
 }
 
+/** Use the same English removal affordances as ordinary per-file evidence,
+ * including non-button elements and scoped chip controls. Keep legacy native
+ * button names. A scoped but unparseable label is only an opaque generic
+ * control: its physical owner must attest it before any named-source proof. */
+function buildRemovalControlNameExpression(): string {
+  return `(node, raw, target = node) => {
+    if (!(node instanceof HTMLElement) || typeof raw !== 'string' ||
+        node.closest('textarea,[contenteditable="true"]') ||
+        target?.closest?.('textarea,[contenteditable="true"]')) return null;
+    const isButton = node.matches('button');
+    const japaneseScope = isButton && Boolean(node.closest('[data-composer-attachments]') ||
+      target?.closest?.('[data-composer-attachments]'));
+    const label = raw.toLowerCase().replace(/\\s+/g, ' ').trim();
+    const englishEvidence = /remove/i.test(raw) && (/^remove (?:file|attachment|image|photo)(?: |$)/.test(label) ||
+      Boolean(node.closest('[data-testid*="chip"],[data-testid*="attachment"],[data-testid*="upload"]') ||
+        target?.closest?.('[data-testid*="chip"],[data-testid*="attachment"],[data-testid*="upload"]')));
+    if (!isButton && !englishEvidence) return null;
+    const name = (${buildRemovalNameParserExpression()})(raw, japaneseScope);
+    return name === null && englishEvidence ? '' : name;
+  }`;
+}
+
 /** Return physical DOM controls and parsed labels without counting a control twice. */
 function buildVisibleRemovalControlsExpression(scope: string): string {
   return `(() => {
     const removalScope = ${scope};
     if (!removalScope) return [];
-    const parseRemovalName = ${buildRemovalNameParserExpression()};
-    return Array.from(removalScope.querySelectorAll('button[aria-label]')).flatMap(node => {
+    const removalControlName = ${buildRemovalControlNameExpression()};
+    return Array.from(removalScope.querySelectorAll('[aria-label]')).flatMap(node => {
       if (!(node instanceof HTMLElement) || node.closest('textarea,[contenteditable="true"]')) return [];
       const rect = node.getBoundingClientRect();
       const style = window.getComputedStyle(node);
       if (rect.width <= 0 || rect.height <= 0 || style.display === 'none' || style.visibility === 'hidden') return [];
-      const name = parseRemovalName(node.getAttribute('aria-label'), Boolean(node.closest('[data-composer-attachments]')));
+      const name = removalControlName(node, node.getAttribute('aria-label'));
       return name === null ? [] : [{node, name}];
     });
   })()`;
@@ -126,7 +148,7 @@ function buildInstallImageConversionObservationExpression(original: string, toke
     const ordinaryPattern = new RegExp(${JSON.stringify(imageAliasPattern(original, "same")?.source)}, 'iu');
     const webpPattern = new RegExp(${JSON.stringify(imageAliasPattern(original, "webp")?.source)}, 'iu');
     const incompletePattern = new RegExp(${JSON.stringify(incompleteOrdinaryNamePattern(original)?.source)}, 'iu');
-    const parseRemovalName = ${buildRemovalNameParserExpression()};
+    const removalControlName = ${buildRemovalControlNameExpression()};
     const seen = {
       token: ${JSON.stringify(token)}, original: ${JSON.stringify(original)},
       composer: initial.composerNode, control: null, assigned: false, unavailable: false,
@@ -139,19 +161,18 @@ function buildInstallImageConversionObservationExpression(original: string, toke
     // runs. Keep physical identity for continuity only; never use structural
     // presence as the visible source/progress/ready proof required to send.
     const controlsIn = (root, target, records = []) => {
-      const candidates = [
-        ...(root?.matches?.('button') ? [root] : []),
-        ...Array.from(root?.querySelectorAll?.('button') ?? []),
-      ];
-      return candidates.filter(node => {
-        if (node.closest?.('textarea,[contenteditable="true"]') ||
-            target?.closest?.('textarea,[contenteditable="true"]')) return false;
-        const japaneseScope = Boolean(node.closest?.('[data-composer-attachments]') ||
-          target?.closest?.('[data-composer-attachments]'));
+      const candidates = new Set([
+        ...(root?.matches?.('[aria-label]') ? [root] : []),
+        ...Array.from(root?.querySelectorAll?.('[aria-label]') ?? []),
+        // An added/removed node may have lost its aria-label before the batch was delivered.
+        ...records.filter(record => record.type === 'attributes' && record.attributeName === 'aria-label' &&
+          (record.target === root || root?.contains?.(record.target))).map(record => record.target),
+      ]);
+      return Array.from(candidates).filter(node => {
         const labels = [node.getAttribute('aria-label'), ...records.filter(record =>
           record.type === 'attributes' && record.attributeName === 'aria-label' && record.target === node)
           .map(record => record.oldValue)];
-        return labels.some(label => parseRemovalName(label, japaneseScope) !== null);
+        return labels.some(label => removalControlName(node, label, target) !== null);
       });
     };
     const structuralHistory = records => {
@@ -201,7 +222,7 @@ function buildInstallImageConversionObservationExpression(original: string, toke
       }
       const labelHistory = control => records.filter(record => record.type === 'attributes' &&
           record.attributeName === 'aria-label' && record.target === control)
-        .map(record => parseRemovalName(record.oldValue, Boolean(control.closest('[data-composer-attachments]'))));
+        .map(record => removalControlName(control, record.oldValue));
       if (!seen.control) {
         // Do not bind whichever source happens to survive a coalesced batch.
         // Keep first structurally observed identity even if its card is still

@@ -1059,3 +1059,71 @@ test.each([
     expect(actual).toBe(expected);
   },
 );
+
+// A single-file verified conversion must count the same non-button removal
+// affordances as ordinary per-file evidence, even after FileList is consumed.
+test.each([
+  ["span", "Remove attachment", true, false, false],
+  ["div", "Remove file 2: other.jpg", true, false, false],
+  ["span", "Remove other.jpg", true, false, false],
+  ["div", "Click to Remove this file", true, false, false],
+  ["span", "Remove attachment", false, false, true],
+  ["span", "Remove attachment", true, true, true],
+  ["span", "Open attachment", true, false, true],
+] as const)(
+  "final observed-image guard counts supported supplementary removal controls (%s, %s, %s, %s)",
+  (tag, label, inside, hidden, expected) => {
+    const source = new FakeElement("button", { "aria-label": "Remove reference.webp" });
+    const extra = new FakeElement(tag, {
+      role: "button",
+      "aria-label": label,
+      ...(hidden ? { "data-hidden": "true" } : {}),
+    });
+    const otherCard = new FakeElement("div", { "data-testid": "attachment-chip" }, [extra]);
+    const composer = new FakeElement("form", { "data-testid": "composer" }, [
+      new FakeElement("textarea", { id: "prompt-textarea" }),
+      source,
+      ...(inside ? [otherCard] : []),
+      new FakeElement("button", { "data-testid": "send-button" }),
+    ]);
+    const doc = new FakeDocument([composer, ...(!inside ? [otherCard] : [])]);
+    const renderer = {
+      __oracleImageConversionObservation: {
+        assigned: true,
+        assignmentId: "fixture-assignment",
+        token: "one-composer",
+        composer,
+        control: source,
+        invalidated: false,
+        optimizedName: "reference.webp",
+        sourceProcessingSeen: true,
+        sourceAttributed: true,
+        sourceNameSeen: true,
+      },
+      __oracleImageCompletionIdentities: { map: new WeakMap([[source, "source-control"]]) },
+    };
+    const window = {
+      getComputedStyle: (node: FakeElement) => ({
+        pointerEvents: "auto",
+        display: node.hasAttribute("data-hidden") ? "none" : "block",
+        visibility: "visible",
+      }),
+    };
+    const expr = buildAttachmentReadyExpressionForTest([
+      {
+        name: "reference.webp",
+        verifiedVisibleName: true,
+        receipt: { composerId: "one-composer", controlId: "source-control" },
+      },
+    ]);
+    const actual = new Function(
+      "document",
+      "HTMLElement",
+      "HTMLInputElement",
+      "window",
+      "globalThis",
+      `return ${expr};`,
+    )(doc, FakeElement, FakeInputElement, window, renderer);
+    expect(actual).toBe(expected);
+  },
+);

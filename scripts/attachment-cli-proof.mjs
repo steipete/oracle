@@ -60,6 +60,11 @@ const imageCases = new Set([
   "image-pre-source-hidden-same",
   "image-pre-source-existing-hidden",
   "image-pre-source-outside-batch",
+  "image-supported-extra-role",
+  "image-supported-extra-named",
+  "image-supported-transient-role",
+  "image-supported-outside-role",
+  "image-supported-named-source",
   "image-incomplete-truncated-ordinary",
   "image-incomplete-stem-ordinary",
   "image-incomplete-named-ordinary",
@@ -121,7 +126,7 @@ fileInput.onchange=async event=>{
   const tile=document.createElement('div');tile.className='tile';tile.dataset.testid='attachment-chip';
   if(mode==='image-pre-source-hidden-replacement'||mode==='image-pre-source-hidden-same')tile.style.display='none';
   const img=document.createElement('img');img.alt='Image preview';img.src=URL.createObjectURL(file);tile.append(img);
-  const remove=document.createElement(unobservableFirst?'span':'button');if(unobservableFirst)remove.setAttribute('role','button');remove.type='button';remove.setAttribute('aria-label',imageMode&&!genericImageMode&&!unobservableFirst?'Remove file 1: '+(incompleteImageMode?incompleteLabel:mode==='image-batch-first-unknown'?'first-copy.png':firstLabelMode?(mode.endsWith('unknown-gap')?'first-copy.png':'first(1).png'):file.name):'Remove attachment');remove.textContent='×';remove.onclick=()=>tile.remove();tile.append(remove);document.querySelector('#chips').append(tile);
+  const remove=document.createElement(unobservableFirst||mode==='image-supported-named-source'?'span':'button');if(unobservableFirst||mode==='image-supported-named-source')remove.setAttribute('role','button');remove.type='button';remove.setAttribute('aria-label',imageMode&&!genericImageMode&&!unobservableFirst?'Remove file 1: '+(incompleteImageMode?incompleteLabel:mode==='image-batch-first-unknown'?'first-copy.png':firstLabelMode?(mode.endsWith('unknown-gap')?'first-copy.png':'first(1).png'):file.name):'Remove attachment');remove.textContent='×';remove.onclick=()=>tile.remove();tile.append(remove);document.querySelector('#chips').append(tile);
   if(imageMode){
    const rename=(control,name)=>{control.setAttribute('aria-label','Remove file 1: '+name);state.labels.push(name);state.displayedName=name;report();};
    if(incompleteImageMode){
@@ -188,6 +193,13 @@ fileInput.onchange=async event=>{
      }
     };
     setTimeout(afterGenericReceipt,25);
+   }
+   if(mode.startsWith('image-supported-')){
+    const extra=()=>{const holder=document.createElement('div');holder.dataset.testid='attachment-chip';const control=document.createElement('span');control.setAttribute('role','button');control.setAttribute('aria-label',mode==='image-supported-extra-named'?'Remove second.png':'Remove attachment');control.textContent='×';holder.append(control);return holder;};
+    if(mode==='image-supported-transient-role'){const second=extra();document.querySelector('#chips').append(second);second.remove();state.supportedExtra=true;report();}
+    if(mode==='image-supported-outside-role'){document.querySelector('aside').append(extra());state.supportedOutside=true;report();}
+    if(mode==='image-supported-extra-role'||mode==='image-supported-extra-named')setTimeout(()=>{document.querySelector('#chips').append(extra());state.supportedExtra=true;report();},300);
+    setTimeout(()=>rename(remove,'first.webp'),700);
    }
    if(mode==='image-fast-webp'||mode==='image-send-remount')setTimeout(()=>rename(remove,'first(1).webp'),100);
    if(mode==='image-batch-optimized-aba'){
@@ -589,6 +601,9 @@ try {
           "image-pre-source-same-batch-ambiguity",
           "image-pre-source-hidden-replacement",
           "image-pre-source-existing-hidden",
+          "image-supported-extra-role",
+          "image-supported-extra-named",
+          "image-supported-transient-role",
           "image-incomplete-direct-webp",
           "image-incomplete-replacement-webp",
           "image-incomplete-named-webp",
@@ -623,6 +638,9 @@ try {
             run.mode === "image-pre-source-same-batch-ambiguity" ||
             run.mode === "image-pre-source-hidden-replacement" ||
             run.mode === "image-pre-source-existing-hidden" ||
+            run.mode === "image-supported-extra-role" ||
+            run.mode === "image-supported-extra-named" ||
+            run.mode === "image-supported-transient-role" ||
             run.mode === "image-incomplete-direct-webp" ||
             run.mode === "image-incomplete-replacement-webp" ||
             run.mode === "image-incomplete-named-webp"
@@ -803,6 +821,17 @@ try {
           assert.deepEqual(state.labels, ["first.png", "first.webp"]);
           assert.deepEqual(state.sentFiles, ["first.webp"]);
           assert.match(output, /Verified image optimization/);
+        } else if (run.mode.startsWith("image-supported-")) {
+          assert.deepEqual(state.labels, ["first.png", "first.webp"]);
+          if (refused) {
+            assert.equal(state.supportedExtra, true);
+            assert.equal(state.sends, 0);
+          } else {
+            if (run.mode === "image-supported-outside-role")
+              assert.equal(state.supportedOutside, true);
+            assert.deepEqual(state.sentFiles, ["first.webp"]);
+            assert.match(output, /Verified image optimization/);
+          }
         } else if (run.mode.startsWith("image-incomplete-")) {
           assert.equal(state.incompleteReceiptConfirmed, true);
           const initial = run.mode === "image-incomplete-stem-ordinary" ? "first" : "fi…png";
