@@ -2,6 +2,7 @@ import { afterEach, expect, test, vi } from "vitest";
 import { waitForAttachmentCompletion } from "../../src/browser/actions/attachments.js";
 import {
   buildImageConversionSnapshotExpression,
+  buildIncompleteOrdinaryReceiptGuardExpression,
   captureImageConversionBaseline,
   ImageConversionTracker,
   type ImageConversionSnapshot,
@@ -901,3 +902,160 @@ test("unobserved source cannot issue a WebP receipt, while a delayed same-extens
   delayed.observe(webp, 1000);
   expect(delayed.observe(webp, 3000).verified?.receipt.controlId).toBe("control");
 });
+
+test.each(["ref…jpg", "reference", "ref...jpg"])(
+  "valid ordinary per-file receipt permits the unchanged incomplete removal label %s",
+  async (label) => {
+    vi.useFakeTimers();
+    vi.setSystemTime(0);
+    const runtime = {
+      evaluate: vi.fn(async () => ({
+        result: {
+          value: {
+            ...observation([label], Date.now() < 500),
+            confirmedNames: ["reference.jpg"],
+          },
+        },
+      })),
+    } as unknown as ChromeClient["Runtime"];
+    const result = waitForAttachmentCompletion(
+      runtime,
+      5_000,
+      ["reference.jpg"],
+      undefined,
+      "one-composer",
+    );
+    const assertion = expect(result).resolves.toBeUndefined();
+    await vi.advanceTimersByTimeAsync(6_000);
+    await assertion;
+  },
+);
+
+test.each([false, true])(
+  "incomplete label cannot complete on input-only or missing ordinary receipt (%s)",
+  async (input) => {
+    vi.useFakeTimers();
+    vi.setSystemTime(0);
+    const runtime = {
+      evaluate: vi.fn(async () => ({
+        result: {
+          value: {
+            ...observation(["reference"], Date.now() < 500),
+            inputNames: input ? ["reference.jpg"] : [],
+            confirmedNames: [],
+          },
+        },
+      })),
+    } as unknown as ChromeClient["Runtime"];
+    const result = waitForAttachmentCompletion(
+      runtime,
+      5_000,
+      ["reference.jpg"],
+      undefined,
+      "one-composer",
+    );
+    const assertion = expect(result).rejects.toThrow(
+      "Attachments did not finish uploading before timeout",
+    );
+    await vi.advanceTimersByTimeAsync(6_000);
+    await assertion;
+  },
+);
+
+test.each(["direct", "named", "replacement"])(
+  "an incomplete ordinary label cannot earn a conversion receipt (%s)",
+  async (mode) => {
+    vi.useFakeTimers();
+    vi.setSystemTime(0);
+    const initial = observation(["ref…jpg"], true);
+    const normal = observation(["reference.jpg"], true);
+    const converted = observation(["reference.webp"], false);
+    const states = [
+      { ...initial, confirmedNames: ["reference.jpg"] },
+      ...(mode === "direct"
+        ? []
+        : mode === "replacement"
+          ? [
+              observation([], true),
+              {
+                ...normal,
+                imageConversion: { ...normal.imageConversion, controlId: "replacement" },
+              },
+            ]
+          : [normal]),
+      {
+        ...converted,
+        imageConversion: {
+          ...converted.imageConversion,
+          controlId: mode === "replacement" ? "replacement" : "source-control",
+        },
+      },
+    ];
+    const runtime = {
+      evaluate: vi.fn(async () => ({
+        result: { value: states[Math.min(Math.floor(Date.now() / 500), states.length - 1)] },
+      })),
+    } as unknown as ChromeClient["Runtime"];
+    const result = waitForAttachmentCompletion(
+      runtime,
+      5_000,
+      ["reference.jpg"],
+      undefined,
+      "one-composer",
+    );
+    const assertion = expect(result).rejects.toThrow(
+      "Attachments did not finish uploading before timeout",
+    );
+    await vi.advanceTimersByTimeAsync(6_000);
+    await assertion;
+  },
+);
+
+test.each([
+  { name: "ref…jpg", same: true, owned: true, evidence: true, expected: true },
+  { name: "ref…jpg", same: true, owned: true, evidence: false, expected: false },
+  { name: "ref…jpg", same: true, owned: false, evidence: true, expected: false },
+  { name: "ref…jpg", same: false, owned: true, evidence: true, expected: false },
+  { name: "reference.jpg", same: true, owned: false, evidence: false, expected: true },
+  { name: "reference.webp", same: true, owned: true, evidence: true, expected: false },
+])(
+  "final incomplete ordinary guard needs the same physical owner receipt (%j)",
+  ({ name, same, owned, evidence, expected }) => {
+    const visible = new FakeElement("button", { "aria-label": `Remove ${name}` });
+    const original = same ? visible : new FakeElement("button", { "aria-label": "Remove ref…jpg" });
+    const composer = new FakeElement("form", { "data-testid": "composer" }, [
+      new FakeElement("textarea", { id: "prompt-textarea" }),
+      visible,
+    ]);
+    new FakeDocument([composer]);
+    const renderer = {
+      __oracleImageConversionObservation: {
+        assigned: true,
+        composer,
+        control: original,
+        ordinaryOnlyName: "ref…jpg",
+        ordinaryReceiptControl: owned ? original : null,
+        matchesOrdinarySource: (label: string) => label === "reference.jpg",
+        invalidated: false,
+        unavailable: false,
+      },
+    };
+    const expression = buildIncompleteOrdinaryReceiptGuardExpression(
+      "composer",
+      JSON.stringify([evidence]),
+    );
+    const actual = new Function(
+      "composer",
+      "HTMLElement",
+      "window",
+      "globalThis",
+      `return ${expression};`,
+    )(
+      composer,
+      FakeElement,
+      { getComputedStyle: () => ({ display: "block", visibility: "visible" }) },
+      renderer,
+    );
+    expect(actual).toBe(expected);
+  },
+);

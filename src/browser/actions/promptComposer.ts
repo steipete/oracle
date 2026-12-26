@@ -30,6 +30,7 @@ import { buildAttachmentProgressExpression } from "./attachmentProgress.js";
 import { buildActiveComposerRootExpression } from "./composerRoot.js";
 import {
   buildVerifiedImageReceiptExpression,
+  buildIncompleteOrdinaryReceiptGuardExpression,
   type VerifiedImageConversion,
 } from "./observedImageConversion.js";
 import {
@@ -666,6 +667,7 @@ function buildAttachmentReadyExpression(attachmentNames: AttachmentReadyInput[])
         : collectLabelHaystack(node);
     });
     const uploadEvidence = ${buildAttachmentEvidenceExpression(attachmentExpectations.map((item) => item.name))};
+    if (!${buildIncompleteOrdinaryReceiptGuardExpression("composer", "uploadEvidence")}) return false;
     const chipsReady = (() => {
       const used = new Set();
       return expected.every((item, expectedIndex) => {

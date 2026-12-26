@@ -10,6 +10,7 @@ export interface ImageConversionSnapshot {
   visibleRemovalNames: string[];
   uploading: boolean;
   sourceAttributed?: boolean;
+  ordinaryOnlyName?: string;
   state: "ready" | "disabled" | "missing";
   invalidated?: boolean;
   history?: ImageConversionSnapshot[];
@@ -89,6 +90,7 @@ function buildImageConversionReadCoreExpression(): string {
       controlId: controls.length === 1 ? id(controls[0].node) : undefined,
       visibleRemovalNames: controls.map(entry => entry.name),
       sourceAttributed: observation?.composer === composerNode && observation.assigned && observation.sourceAttributed === true,
+      ordinaryOnlyName: observation?.composer === composerNode && observation.assigned ? observation.ordinaryOnlyName ?? undefined : undefined,
       uploading: ${buildAttachmentProgressExpression("composerNode")},
       state,
     }};
@@ -123,12 +125,14 @@ function buildInstallImageConversionObservationExpression(original: string, toke
         typeof MutationObserver !== 'function') return null;
     const ordinaryPattern = new RegExp(${JSON.stringify(imageAliasPattern(original, "same")?.source)}, 'iu');
     const webpPattern = new RegExp(${JSON.stringify(imageAliasPattern(original, "webp")?.source)}, 'iu');
+    const incompletePattern = new RegExp(${JSON.stringify(incompleteOrdinaryNamePattern(original)?.source)}, 'iu');
     const parseRemovalName = ${buildRemovalNameParserExpression()};
     const seen = {
       token: ${JSON.stringify(token)}, original: ${JSON.stringify(original)},
       composer: initial.composerNode, control: null, assigned: false, unavailable: false,
       invalidated: false, history: [], signature: null, optimizedName: null,
       sourceProcessingSeen: false, sourceAttributed: false, sourceNameSeen: false,
+      ordinaryOnlyName: null, ordinaryReceiptControl: null, matchesOrdinarySource: name => ordinaryPattern.test(name),
       preSourceControl: null, beforeControls: new Set(),
     };
     // MutationRecord nodes can be detached or hidden by the time the observer
@@ -233,7 +237,11 @@ function buildInstallImageConversionObservationExpression(original: string, toke
           const firstName = history.length ? history[0] : first.name;
           if (firstName === null) { seen.unavailable = true; return; }
           const namedSource = ordinaryPattern.test(firstName);
-          if (!namedSource && firstName !== '') { seen.invalidated = true; return; }
+          const incomplete = !namedSource && firstName !== '' && incompletePattern.test(firstName);
+          if (!namedSource && firstName !== '' && !incomplete) { seen.invalidated = true; return; }
+          // An incomplete display label is ordinary-evidence-only, never a
+          // source name for conversion even if the same card later names itself.
+          if (incomplete) seen.ordinaryOnlyName = firstName;
           seen.control = first.node;
           seen.preSourceControl = null;
           seen.beforeControls.clear();
@@ -252,46 +260,53 @@ function buildInstallImageConversionObservationExpression(original: string, toke
         // each recorded old value, in order, and the final current label. Do
         // not manufacture an observed processing marker for historical labels.
         const history = labelHistory(seen.control);
-        if (history.length) {
-          let named = seen.sourceNameSeen;
-          let optimized = seen.optimizedName;
-          for (const label of [...history, name]) {
-            if (label === null) { seen.invalidated = true; return; }
-            if (optimized !== null) {
-              if (label !== optimized) { seen.invalidated = true; return; }
-            } else if (webpPattern.test(label)) {
-              if (!seen.sourceAttributed || !named || !seen.sourceProcessingSeen) { seen.invalidated = true; return; }
-              optimized = label;
-            } else if (label === '' && !named) {
-              // An unlabelled candidate can become a named source once.
-            } else if (ordinaryPattern.test(label)) {
-              named = true;
-            } else { seen.invalidated = true; return; }
-          }
-        }
-        if (seen.optimizedName !== null) {
-          if (name !== seen.optimizedName) { seen.invalidated = true; return; }
-        } else if (webpPattern.test(name)) {
-          if (!seen.sourceAttributed || !seen.sourceNameSeen || !seen.sourceProcessingSeen) {
-            seen.invalidated = true; return;
-          }
-          seen.optimizedName = name;
-        } else if (name === '' && !seen.sourceNameSeen) {
-          // The attributed card may still have a generic removal label. This
-          // is not a filename or proof of named source processing.
-        } else if (!ordinaryPattern.test(name)) {
-          seen.invalidated = true; return;
+        if (seen.ordinaryOnlyName !== null) {
+          // Keep this source physically bound, but let the established ordinary
+          // per-file receipt/readiness path decide its unchanged incomplete UI.
+          if ([...history, name].some(label => label !== seen.ordinaryOnlyName &&
+              (label === null || !ordinaryPattern.test(label)))) { seen.invalidated = true; return; }
         } else {
-          seen.sourceNameSeen = true;
-          if (seen.sourceAttributed && current.snapshot.uploading) seen.sourceProcessingSeen = true;
+          if (history.length) {
+            let named = seen.sourceNameSeen;
+            let optimized = seen.optimizedName;
+            for (const label of [...history, name]) {
+              if (label === null) { seen.invalidated = true; return; }
+              if (optimized !== null) {
+                if (label !== optimized) { seen.invalidated = true; return; }
+              } else if (webpPattern.test(label)) {
+                if (!seen.sourceAttributed || !named || !seen.sourceProcessingSeen) { seen.invalidated = true; return; }
+                optimized = label;
+              } else if (label === '' && !named) {
+                // An unlabelled candidate can become a named source once.
+              } else if (ordinaryPattern.test(label)) {
+                named = true;
+              } else { seen.invalidated = true; return; }
+            }
+          }
+          if (seen.optimizedName !== null) {
+            if (name !== seen.optimizedName) { seen.invalidated = true; return; }
+          } else if (webpPattern.test(name)) {
+            if (!seen.sourceAttributed || !seen.sourceNameSeen || !seen.sourceProcessingSeen) {
+              seen.invalidated = true; return;
+            }
+            seen.optimizedName = name;
+          } else if (name === '' && !seen.sourceNameSeen) {
+            // The attributed card may still have a generic removal label. This
+            // is not a filename or proof of named source processing.
+          } else if (!ordinaryPattern.test(name)) {
+            seen.invalidated = true; return;
+          } else {
+            seen.sourceNameSeen = true;
+            if (seen.sourceAttributed && current.snapshot.uploading) seen.sourceProcessingSeen = true;
+          }
+          // A same-extension label, even when idle, does not itself establish
+          // ordinary completion. The wait loop will return via its normal matcher
+          // when readiness is established; until then it may legitimately optimize.
         }
-        // A same-extension label, even when idle, does not itself establish
-        // ordinary completion. The wait loop will return via its normal matcher
-        // when readiness is established; until then it may legitimately optimize.
       }
       // Keep only distinct observations. The bound fails closed instead of
       // silently dropping a section of the sequence.
-      const sample = {...current.snapshot, sourceAttributed:seen.sourceAttributed};
+      const sample = {...current.snapshot, sourceAttributed:seen.sourceAttributed, ordinaryOnlyName:seen.ordinaryOnlyName ?? undefined};
       const signature = JSON.stringify(sample);
       if (signature !== seen.signature) {
         seen.signature = signature;
@@ -328,8 +343,9 @@ function buildInstallImageConversionObservationExpression(original: string, toke
       // This hook only supplies identity for a previously unnamed candidate.
       // A fully observed named source (including fast WebP optimization)
       // does not need, and must not depend on, late ordinary confirmation.
-      if (seen.sourceAttributed) {
+      if (seen.sourceAttributed || seen.ordinaryOnlyName !== null) {
         if (seen.control !== control) seen.invalidated = true;
+        else if (seen.ordinaryOnlyName !== null) seen.ordinaryReceiptControl = control;
         return;
       }
       if (!seen.control) {
@@ -391,12 +407,48 @@ export function buildVerifiedImageReceiptExpression(
     const seen = globalThis.__oracleImageConversionObservation;
     seen?.sample?.(seen.observer?.takeRecords?.() ?? []);
     if (!expectedReceipt?.receipt || !seen?.assigned || !seen.assignmentId || seen.unavailable || seen.invalidated ||
-        !seen.sourceAttributed || !seen.sourceNameSeen || !seen.sourceProcessingSeen || seen.token !== expectedReceipt.receipt.composerId || seen.composer !== rootNode || !seen.control?.isConnected ||
+        seen.ordinaryOnlyName != null || !seen.sourceAttributed || !seen.sourceNameSeen || !seen.sourceProcessingSeen || seen.token !== expectedReceipt.receipt.composerId || seen.composer !== rootNode || !seen.control?.isConnected ||
         seen.optimizedName !== expectedReceipt.name) return false;
     const controls = ${buildVisibleRemovalControlsExpression("rootNode")};
     const controlId = globalThis.__oracleImageCompletionIdentities?.map.get(seen.control);
     return controls.length === 1 && controls[0].node === seen.control && controlId === expectedReceipt.receipt.controlId &&
       controls[0].name === expectedReceipt.name && !${buildAttachmentProgressExpression("rootNode")};
+  })()`;
+}
+
+/** An incomplete display name may use ordinary owner evidence, never conversion. */
+function incompleteOrdinaryNamePattern(original: string): RegExp | undefined {
+  const match = original.match(/^(.+)\.(jpe?g|png)$/iu);
+  if (!match || !match[1] || !match[2]) return undefined;
+  const stem = match[1].replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const suffix = "(?:\\s*\\([0-9]+(?:-[0-9]+)*\\))?";
+  const ellipsis = "(?:…|⋯|\\.{3,})";
+  // Accept a literal source stem without its extension, a display label with
+  // no visible extension, or an explicitly truncated same-extension label.
+  // A visible different extension, and optimized-only WebP, stay outside this path.
+  return new RegExp(
+    `^(?:${stem}${suffix}|(?!.*${ellipsis}webp$)(?!.*\\.[a-z0-9]+$).+|.*${ellipsis}.*\\.?${match[2]})$`,
+    "iu",
+  );
+}
+
+/** Preserve ordinary owner readiness for a bound incomplete label, not a conversion. */
+export function buildIncompleteOrdinaryReceiptGuardExpression(
+  composerExpression: string,
+  uploadEvidenceExpression: string,
+): string {
+  return `(() => {
+    const seen = globalThis.__oracleImageConversionObservation;
+    seen?.sample?.(seen.observer?.takeRecords?.() ?? []);
+    if (!seen || seen.ordinaryOnlyName == null) return true;
+    const root = ${composerExpression};
+    const evidence = ${uploadEvidenceExpression};
+    if (!seen.assigned || seen.unavailable || seen.invalidated || seen.composer !== root || !seen.control?.isConnected) return false;
+    const controls = ${buildVisibleRemovalControlsExpression("root")};
+    if (controls.length !== 1 || controls[0].node !== seen.control) return false;
+    const name = controls[0].name;
+    if (name === seen.ordinaryOnlyName) return seen.ordinaryReceiptControl === seen.control && evidence.length === 1 && evidence[0] === true;
+    return seen.matchesOrdinarySource?.(name) === true;
   })()`;
 }
 
@@ -451,6 +503,7 @@ export class ImageConversionTracker {
   private sourceProcessingSeen = false;
   private sourceAttributed = false;
   private sourceNameSeen = false;
+  private ordinaryOnlyName: string | undefined;
 
   constructor(
     private readonly originalName: string,
@@ -460,7 +513,7 @@ export class ImageConversionTracker {
   observe(
     snapshot: ImageConversionSnapshot | null | undefined,
     now: number,
-  ): { wait: boolean; verified?: VerifiedImageConversion } {
+  ): { wait: boolean; verified?: VerifiedImageConversion; requireOrdinaryReceipt?: boolean } {
     if (this.phase === "invalidated" || snapshot?.invalidated) {
       this.phase = "invalidated";
       return { wait: true };
@@ -481,18 +534,24 @@ export class ImageConversionTracker {
         // original. A generic card still needs the existing owner's receipt;
         // an unexpected first label cannot be replaced by a later source.
         const namedSource = imageAliasOf(this.originalName, name, "same");
-        if (!snapshot?.controlId || (!namedSource && name !== "")) {
+        const incomplete =
+          !namedSource &&
+          name !== "" &&
+          incompleteOrdinaryNamePattern(this.originalName)?.test(name);
+        if (!snapshot?.controlId || (!namedSource && name !== "" && !incomplete)) {
           this.phase = "invalidated";
           return { wait: true };
         }
         this.phase = "source";
         this.displayedName = name;
         this.controlId = snapshot.controlId;
-        this.sourceAttributed = namedSource || snapshot.sourceAttributed === true;
+        this.ordinaryOnlyName = snapshot.ordinaryOnlyName ?? (incomplete ? name : undefined);
+        this.sourceAttributed =
+          !this.ordinaryOnlyName && (namedSource || snapshot.sourceAttributed === true);
         this.sourceNameSeen = namedSource;
         this.sourceProcessingSeen =
           this.sourceAttributed && this.sourceNameSeen && snapshot.uploading;
-        return { wait: snapshot.uploading };
+        return { wait: snapshot.uploading, requireOrdinaryReceipt: this.ordinaryOnlyName === name };
       }
       // A WebP seen without its original processing chip is not a receipt.
       // Do not let a later same-named upload re-arm this assignment.
@@ -516,6 +575,12 @@ export class ImageConversionTracker {
       return invalidate();
 
     if (this.phase === "source") {
+      this.ordinaryOnlyName ??= snapshot.ordinaryOnlyName;
+      if (this.ordinaryOnlyName !== undefined) {
+        if (name !== this.ordinaryOnlyName && !imageAliasOf(this.originalName, name, "same"))
+          return invalidate();
+        return { wait: snapshot.uploading, requireOrdinaryReceipt: name === this.ordinaryOnlyName };
+      }
       this.sourceAttributed ||= snapshot.sourceAttributed === true;
       if (name === "" && !this.sourceNameSeen) return { wait: snapshot.uploading };
       if (imageAliasOf(this.originalName, name, "same")) {

@@ -1123,7 +1123,12 @@ export async function waitForAttachmentCompletion(
         logger?.(`Verified image optimization: ${JSON.stringify(conversion.verified)}`);
         return conversion.verified;
       }
-      if (conversion?.wait || value.uploading) {
+      if (
+        conversion?.wait ||
+        value.uploading ||
+        (conversion?.requireOrdinaryReceipt &&
+          !expectedNormalized.every((expected) => value.confirmedNames?.includes(expected)))
+      ) {
         attachmentMatchSince = null;
         inputMatchSince = null;
         await delay(250);

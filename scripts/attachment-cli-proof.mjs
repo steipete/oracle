@@ -60,6 +60,12 @@ const imageCases = new Set([
   "image-pre-source-hidden-same",
   "image-pre-source-existing-hidden",
   "image-pre-source-outside-batch",
+  "image-incomplete-truncated-ordinary",
+  "image-incomplete-stem-ordinary",
+  "image-incomplete-named-ordinary",
+  "image-incomplete-direct-webp",
+  "image-incomplete-replacement-webp",
+  "image-incomplete-named-webp",
   "image-delayed-webp",
   "image-collision",
   "image-gap-replacement",
@@ -87,7 +93,7 @@ ${mode === "localized-chat" ? '<button type="button" aria-pressed="true">Work</b
 <input id="upload" type="file"><div id="chips"></div><div id="progress" style="display:none" data-state="uploading">Uploading</div>
 <button type="button" ${mode === "missing-send" ? 'aria-label="Send prompt"' : 'data-testid="send-button"'} id="send">Send</button></form></main>
 <script>
-const mode=${JSON.stringify(mode).replace(/</g, "\\u003c")};const imageMode=mode.startsWith('image-');const genericImageMode=mode.startsWith('image-generic-source-');const firstLabelMode=mode.startsWith('image-first-label-');const unobservableFirst=mode.startsWith('image-first-label-unobservable-');const state={mode,assignments:[],sends:0,editorEnters:0,genericClicks:0,sendKeys:[],busy:false,focusRecoveries:0,secureContext:window.isSecureContext,labels:[]};
+const mode=${JSON.stringify(mode).replace(/</g, "\\u003c")};const imageMode=mode.startsWith('image-');const genericImageMode=mode.startsWith('image-generic-source-');const firstLabelMode=mode.startsWith('image-first-label-');const unobservableFirst=mode.startsWith('image-first-label-unobservable-');const incompleteImageMode=mode.startsWith('image-incomplete-');const incompleteLabel=mode==='image-incomplete-stem-ordinary'?'first':'fi…png';const state={mode,assignments:[],sends:0,editorEnters:0,genericClicks:0,sendKeys:[],busy:false,focusRecoveries:0,secureContext:window.isSecureContext,labels:[]};
 const report=()=>fetch('/events/'+mode,{method:'POST',body:JSON.stringify(state)});
 const editor=document.querySelector('#prompt-textarea'), send=document.querySelector('#send'), progress=document.querySelector('#progress');
 if(mode.startsWith('contenteditable'))Object.defineProperty(editor,'value',{get(){return this.innerText;},set(value){this.textContent=value;}});
@@ -115,10 +121,27 @@ fileInput.onchange=async event=>{
   const tile=document.createElement('div');tile.className='tile';tile.dataset.testid='attachment-chip';
   if(mode==='image-pre-source-hidden-replacement'||mode==='image-pre-source-hidden-same')tile.style.display='none';
   const img=document.createElement('img');img.alt='Image preview';img.src=URL.createObjectURL(file);tile.append(img);
-  const remove=document.createElement(unobservableFirst?'span':'button');if(unobservableFirst)remove.setAttribute('role','button');remove.type='button';remove.setAttribute('aria-label',imageMode&&!genericImageMode&&!unobservableFirst?'Remove file 1: '+(mode==='image-batch-first-unknown'?'first-copy.png':firstLabelMode?(mode.endsWith('unknown-gap')?'first-copy.png':'first(1).png'):file.name):'Remove attachment');remove.textContent='×';remove.onclick=()=>tile.remove();tile.append(remove);document.querySelector('#chips').append(tile);
+  const remove=document.createElement(unobservableFirst?'span':'button');if(unobservableFirst)remove.setAttribute('role','button');remove.type='button';remove.setAttribute('aria-label',imageMode&&!genericImageMode&&!unobservableFirst?'Remove file 1: '+(incompleteImageMode?incompleteLabel:mode==='image-batch-first-unknown'?'first-copy.png':firstLabelMode?(mode.endsWith('unknown-gap')?'first-copy.png':'first(1).png'):file.name):'Remove attachment');remove.textContent='×';remove.onclick=()=>tile.remove();tile.append(remove);document.querySelector('#chips').append(tile);
   if(imageMode){
    const rename=(control,name)=>{control.setAttribute('aria-label','Remove file 1: '+name);state.labels.push(name);state.displayedName=name;report();};
-   if(firstLabelMode){
+   if(incompleteImageMode){
+    rename(remove,incompleteLabel);
+    const receiptDeadline=Date.now()+5000;
+    const afterIncompleteReceipt=()=>{
+     const receipt=[...(globalThis.__oracleAttachmentEvidence?.values()??[])].find(e=>e.control===remove);
+     if(!receipt){if(Date.now()<receiptDeadline)setTimeout(afterIncompleteReceipt,25);return;}
+     state.incompleteReceiptConfirmed=true;report();
+     if(mode==='image-incomplete-direct-webp')setTimeout(()=>rename(remove,'first.webp'),450);
+     if(mode==='image-incomplete-named-ordinary'||mode==='image-incomplete-named-webp')setTimeout(()=>{
+      rename(remove,file.name);if(mode.endsWith('webp'))setTimeout(()=>rename(remove,'first.webp'),350);
+     },450);
+     if(mode==='image-incomplete-replacement-webp')setTimeout(()=>{
+      tile.remove();state.labels.push('<empty>');report();
+      setTimeout(()=>{const replacement=tile.cloneNode(true),control=replacement.querySelector('button');document.querySelector('#chips').append(replacement);rename(control,file.name);busy();setTimeout(()=>rename(control,'first.webp'),300);},180);
+     },300);
+    };
+    setTimeout(afterIncompleteReceipt,25);
+   }else if(firstLabelMode){
     // The first label is already collision-renamed or unrelated. Never mount
     // the exact original first; wait for actual ordinary ownership evidence.
     if(unobservableFirst){state.displayedName=file.name;state.labels.push('<unobservable>');report();}
@@ -261,11 +284,11 @@ if(mode==='prompt-input-switch')window.addEventListener('beforeinput',event=>{if
 if(mode==='focus-recovery')send.addEventListener('focus',()=>queueMicrotask(()=>{state.focusRecoveries++;editor.focus();report();}),{once:true});
 if(mode==='readiness-recovery')send.addEventListener('focus',busy,{once:true});
 function commit(){
- state.sends++;state.sentWhileBusy=state.busy;state.sentUrl=location.href;state.sentFiles=uploads.map(f=>imageMode?state.displayedName:f.name);report();
+ state.sends++;state.sentWhileBusy=state.busy;state.sentUrl=location.href;state.sentFiles=uploads.map(f=>imageMode&&!incompleteImageMode?state.displayedName:f.name);report();
  const prompt=editor.value;const stop=document.createElement('button');stop.type='button';stop.dataset.testid='stop-button';stop.textContent='Stop';document.querySelector('form').append(stop);
  setTimeout(()=>{
   const user=document.createElement('article');user.dataset.testid='conversation-turn-0';user.dataset.turn='user';const message=document.createElement('div');message.dataset.messageAuthorRole='user';message.dataset.messageId='attachment-user';message.textContent=prompt;user.append(message);
-  for(const file of uploads){const chip=document.createElement('div');chip.dataset.testid='attachment-chip';chip.textContent=imageMode?state.displayedName:file.name;user.append(chip);}document.querySelector('#turns').append(user);
+  for(const file of uploads){const chip=document.createElement('div');chip.dataset.testid='attachment-chip';chip.textContent=imageMode&&!incompleteImageMode?state.displayedName:file.name;user.append(chip);}document.querySelector('#turns').append(user);
   editor.value='';document.querySelector('#chips').replaceChildren();stop.remove();history.replaceState({},'', '/c/fixture-'+mode);
   const answer=document.createElement('article');answer.dataset.testid='conversation-turn-1';answer.dataset.turn='assistant';answer.innerHTML='<div data-message-author-role="assistant" data-message-id="fixture-answer"><div class="markdown"><p>ORACLE_ATTACHMENT_CLI_OK</p></div></div><button type="button" data-testid="copy-turn-action-button">Copy</button>';answer.querySelector('button').onclick=()=>navigator.clipboard.writeText('ORACLE_ATTACHMENT_CLI_OK');document.querySelector('#turns').append(answer);report();
  },1800);
@@ -566,6 +589,9 @@ try {
           "image-pre-source-same-batch-ambiguity",
           "image-pre-source-hidden-replacement",
           "image-pre-source-existing-hidden",
+          "image-incomplete-direct-webp",
+          "image-incomplete-replacement-webp",
+          "image-incomplete-named-webp",
         ].includes(run.mode);
       assert.equal(code, refused ? 1 : 0, output);
       assert.equal(state.sends, refused ? 0 : 1, JSON.stringify(state));
@@ -596,7 +622,10 @@ try {
             run.mode === "image-pre-source-same-batch-replacement" ||
             run.mode === "image-pre-source-same-batch-ambiguity" ||
             run.mode === "image-pre-source-hidden-replacement" ||
-            run.mode === "image-pre-source-existing-hidden"
+            run.mode === "image-pre-source-existing-hidden" ||
+            run.mode === "image-incomplete-direct-webp" ||
+            run.mode === "image-incomplete-replacement-webp" ||
+            run.mode === "image-incomplete-named-webp"
             ? /Attachments did not finish uploading before timeout/
             : run.mode === "missing-send"
               ? /exact ready send button/
@@ -774,6 +803,25 @@ try {
           assert.deepEqual(state.labels, ["first.png", "first.webp"]);
           assert.deepEqual(state.sentFiles, ["first.webp"]);
           assert.match(output, /Verified image optimization/);
+        } else if (run.mode.startsWith("image-incomplete-")) {
+          assert.equal(state.incompleteReceiptConfirmed, true);
+          const initial = run.mode === "image-incomplete-stem-ordinary" ? "first" : "fi…png";
+          const labels =
+            run.mode === "image-incomplete-direct-webp"
+              ? [initial, "first.webp"]
+              : run.mode === "image-incomplete-replacement-webp"
+                ? [initial, "<empty>", "first.png", "first.webp"]
+                : run.mode === "image-incomplete-named-webp"
+                  ? [initial, "first.png", "first.webp"]
+                  : run.mode === "image-incomplete-named-ordinary"
+                    ? [initial, "first.png"]
+                    : [initial];
+          assert.deepEqual(state.labels, labels);
+          if (run.mode.endsWith("webp")) assert.equal(state.sends, 0);
+          else {
+            assert.deepEqual(state.sentFiles, ["first.png"]);
+            assert.doesNotMatch(output, /Verified image optimization/);
+          }
         } else if (run.mode === "image-delayed-webp") {
           assert.equal(state.idleWhileDisabled, true);
           assert.equal(state.enabledAfterOptimization, true);
