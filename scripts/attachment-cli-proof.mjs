@@ -54,6 +54,12 @@ const imageCases = new Set([
   "image-batch-source-aba",
   "image-batch-compatible-alias",
   "image-batch-first-unknown",
+  "image-pre-source-same-batch-replacement",
+  "image-pre-source-same-batch-ambiguity",
+  "image-pre-source-hidden-replacement",
+  "image-pre-source-hidden-same",
+  "image-pre-source-existing-hidden",
+  "image-pre-source-outside-batch",
   "image-delayed-webp",
   "image-collision",
   "image-gap-replacement",
@@ -88,6 +94,11 @@ if(mode.startsWith('contenteditable'))Object.defineProperty(editor,'value',{get(
 let uploads=[];let busyTimer;
 function busy(){clearTimeout(busyTimer);state.busy=true;progress.style.display='block';report();busyTimer=setTimeout(()=>{state.busy=false;progress.style.display='none';report();},3500);}
 const fileInput=document.querySelector('#upload');
+let preExistingTile,preExistingRemove;
+if(mode==='image-pre-source-existing-hidden'){
+ preExistingTile=document.createElement('div');preExistingTile.className='tile';preExistingTile.dataset.testid='attachment-chip';preExistingTile.style.display='none';
+ preExistingRemove=document.createElement('button');preExistingRemove.type='button';preExistingRemove.textContent='×';preExistingRemove.setAttribute('aria-label','Remove file 1: first.png');preExistingTile.append(preExistingRemove);document.querySelector('#chips').append(preExistingTile);
+}
 if(mode.endsWith('file-handler-switch')){
  const value=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value');
  Object.defineProperty(fileInput,'value',{get(){return value.get.call(this);},set(next){value.set.call(this,next);if(state.fileHandlerRan){state.selectionAfterHandler=this.files.length;report();}}});
@@ -96,7 +107,13 @@ fileInput.onchange=async event=>{
  if(mode.endsWith('file-handler-switch')){state.fileHandlerRan=true;state.selectionAfterHandler=event.target.files.length;history.replaceState({},'', '/g/project-b/project?mode='+mode);report();return;}
  for(const file of Array.from(event.target.files||[])){
   uploads.push(file);state.assignments.push({name:file.name,bytes:Array.from(new Uint8Array(await file.arrayBuffer()))});
+  if(mode==='image-pre-source-existing-hidden'){
+   preExistingTile.style.display='block';state.labels.push(file.name);state.displayedName=file.name;state.preExistingRevealed=true;report();
+   setTimeout(()=>{preExistingRemove.setAttribute('aria-label','Remove file 1: first.webp');state.labels.push('first.webp');state.displayedName='first.webp';report();},500);
+   continue;
+  }
   const tile=document.createElement('div');tile.className='tile';tile.dataset.testid='attachment-chip';
+  if(mode==='image-pre-source-hidden-replacement'||mode==='image-pre-source-hidden-same')tile.style.display='none';
   const img=document.createElement('img');img.alt='Image preview';img.src=URL.createObjectURL(file);tile.append(img);
   const remove=document.createElement(unobservableFirst?'span':'button');if(unobservableFirst)remove.setAttribute('role','button');remove.type='button';remove.setAttribute('aria-label',imageMode&&!genericImageMode&&!unobservableFirst?'Remove file 1: '+(mode==='image-batch-first-unknown'?'first-copy.png':firstLabelMode?(mode.endsWith('unknown-gap')?'first-copy.png':'first(1).png'):file.name):'Remove attachment');remove.textContent='×';remove.onclick=()=>tile.remove();tile.append(remove);document.querySelector('#chips').append(tile);
   if(imageMode){
@@ -159,6 +176,21 @@ fileInput.onchange=async event=>{
     setTimeout(()=>rename(remove,'first.webp'),500);
    }
    if(mode==='image-batch-first-unknown')setTimeout(()=>rename(remove,'first.webp'),500);
+   if(mode==='image-pre-source-same-batch-replacement'||mode==='image-pre-source-same-batch-ambiguity'){
+    const second=tile.cloneNode(true),other=second.querySelector('button');document.querySelector('#chips').append(second);rename(other,file.name);
+    const replaced=mode.endsWith('replacement');(replaced?tile:second).remove();state.sameBatchAmbiguous=true;state.labels.push(replaced?'<original-removed>':'<duplicate-removed>');report();
+    setTimeout(()=>rename(replaced?other:remove,'first.webp'),500);
+   }
+   if(mode==='image-pre-source-hidden-replacement'){
+    state.initialHidden=true;report();
+    setTimeout(()=>{tile.remove();state.labels.push('<hidden-removed>');report();const replacement=tile.cloneNode(true);replacement.style.display='block';const control=replacement.querySelector('button');document.querySelector('#chips').append(replacement);rename(control,file.name);setTimeout(()=>rename(control,'first.webp'),350);},200);
+   }
+   if(mode==='image-pre-source-hidden-same'){
+    state.initialHidden=true;report();setTimeout(()=>{tile.style.display='block';state.sameHiddenRevealed=true;report();},200);setTimeout(()=>rename(remove,'first.webp'),550);
+   }
+   if(mode==='image-pre-source-outside-batch'){
+    const aside=document.querySelector('aside'),extra=tile.cloneNode(true);aside.append(extra);extra.remove();state.outsideTransient=true;report();setTimeout(()=>rename(remove,'first.webp'),500);
+   }
    if(mode==='image-send-remount'){
     setTimeout(()=>{send.remove();state.sendTemporarilyMissing=true;report();},180);
     setTimeout(()=>{document.querySelector('form').append(send);state.sendRemounted=true;report();},850);
@@ -530,6 +562,10 @@ try {
           "image-batch-optimized-aba",
           "image-batch-source-aba",
           "image-batch-first-unknown",
+          "image-pre-source-same-batch-replacement",
+          "image-pre-source-same-batch-ambiguity",
+          "image-pre-source-hidden-replacement",
+          "image-pre-source-existing-hidden",
         ].includes(run.mode);
       assert.equal(code, refused ? 1 : 0, output);
       assert.equal(state.sends, refused ? 0 : 1, JSON.stringify(state));
@@ -556,7 +592,11 @@ try {
             run.mode === "image-first-label-unobservable-gap" ||
             run.mode === "image-batch-optimized-aba" ||
             run.mode === "image-batch-source-aba" ||
-            run.mode === "image-batch-first-unknown"
+            run.mode === "image-batch-first-unknown" ||
+            run.mode === "image-pre-source-same-batch-replacement" ||
+            run.mode === "image-pre-source-same-batch-ambiguity" ||
+            run.mode === "image-pre-source-hidden-replacement" ||
+            run.mode === "image-pre-source-existing-hidden"
             ? /Attachments did not finish uploading before timeout/
             : run.mode === "missing-send"
               ? /exact ready send button/
@@ -698,6 +738,42 @@ try {
         } else if (run.mode === "image-batch-first-unknown") {
           assert.deepEqual(state.labels, ["first-copy.png", "first.png", "first.webp"]);
           assert.equal(state.sends, 0);
+        } else if (
+          run.mode === "image-pre-source-same-batch-replacement" ||
+          run.mode === "image-pre-source-same-batch-ambiguity"
+        ) {
+          assert.equal(state.sameBatchAmbiguous, true);
+          assert.deepEqual(state.labels, [
+            "first.png",
+            "first.png",
+            run.mode.endsWith("replacement") ? "<original-removed>" : "<duplicate-removed>",
+            "first.webp",
+          ]);
+          assert.equal(state.sends, 0);
+        } else if (run.mode === "image-pre-source-hidden-replacement") {
+          assert.equal(state.initialHidden, true);
+          assert.deepEqual(state.labels, [
+            "first.png",
+            "<hidden-removed>",
+            "first.png",
+            "first.webp",
+          ]);
+          assert.equal(state.sends, 0);
+        } else if (run.mode === "image-pre-source-existing-hidden") {
+          assert.equal(state.preExistingRevealed, true);
+          assert.deepEqual(state.labels, ["first.png", "first.webp"]);
+          assert.equal(state.sends, 0);
+        } else if (run.mode === "image-pre-source-hidden-same") {
+          assert.equal(state.initialHidden, true);
+          assert.equal(state.sameHiddenRevealed, true);
+          assert.deepEqual(state.labels, ["first.png", "first.webp"]);
+          assert.deepEqual(state.sentFiles, ["first.webp"]);
+          assert.match(output, /Verified image optimization/);
+        } else if (run.mode === "image-pre-source-outside-batch") {
+          assert.equal(state.outsideTransient, true);
+          assert.deepEqual(state.labels, ["first.png", "first.webp"]);
+          assert.deepEqual(state.sentFiles, ["first.webp"]);
+          assert.match(output, /Verified image optimization/);
         } else if (run.mode === "image-delayed-webp") {
           assert.equal(state.idleWhileDisabled, true);
           assert.equal(state.enabledAfterOptimization, true);

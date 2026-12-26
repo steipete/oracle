@@ -129,6 +129,56 @@ function buildInstallImageConversionObservationExpression(original: string, toke
       composer: initial.composerNode, control: null, assigned: false, unavailable: false,
       invalidated: false, history: [], signature: null, optimizedName: null,
       sourceProcessingSeen: false, sourceAttributed: false, sourceNameSeen: false,
+      preSourceControl: null, beforeControls: new Set(),
+    };
+    // MutationRecord nodes can be detached or hidden by the time the observer
+    // runs. Keep physical identity for continuity only; never use structural
+    // presence as the visible source/progress/ready proof required to send.
+    const controlsIn = (root, target, records = []) => {
+      const candidates = [
+        ...(root?.matches?.('button') ? [root] : []),
+        ...Array.from(root?.querySelectorAll?.('button') ?? []),
+      ];
+      return candidates.filter(node => {
+        if (node.closest?.('textarea,[contenteditable="true"]') ||
+            target?.closest?.('textarea,[contenteditable="true"]')) return false;
+        const japaneseScope = Boolean(node.closest?.('[data-composer-attachments]') ||
+          target?.closest?.('[data-composer-attachments]'));
+        const labels = [node.getAttribute('aria-label'), ...records.filter(record =>
+          record.type === 'attributes' && record.attributeName === 'aria-label' && record.target === node)
+          .map(record => record.oldValue)];
+        return labels.some(label => parseRemovalName(label, japaneseScope) !== null);
+      });
+    };
+    const structuralHistory = records => {
+      const scoped = new Set();
+      const detached = [];
+      // An earlier record's target may now be inside a subtree that was
+      // removed by a later record. Resolve all such scopes before inspecting
+      // the controls, never counting records belonging to another composer.
+      let changed = true;
+      while (changed) {
+        changed = false;
+        for (const record of records) {
+          if (record.type !== 'childList' || scoped.has(record) ||
+              record.target?.closest?.('textarea,[contenteditable="true"]')) continue;
+          if (record.target !== seen.composer && !seen.composer.contains(record.target) &&
+              !detached.some(node => node === record.target || node.contains?.(record.target))) continue;
+          scoped.add(record);
+          detached.push(...Array.from(record.removedNodes || []));
+          changed = true;
+        }
+      }
+      const added = new Set(), removed = new Set();
+      for (const record of scoped) {
+        for (const root of Array.from(record.addedNodes || []))
+          for (const node of controlsIn(root, record.target, records))
+            if (!seen.beforeControls.has(node)) added.add(node);
+        for (const root of Array.from(record.removedNodes || []))
+          for (const node of controlsIn(root, record.target, records))
+            if (!seen.beforeControls.has(node)) removed.add(node);
+      }
+      return {added, removed};
     };
     seen.sample = (records = []) => {
       if (!seen.assigned || seen.unavailable || seen.invalidated) return;
@@ -149,6 +199,16 @@ function buildInstallImageConversionObservationExpression(original: string, toke
           record.attributeName === 'aria-label' && record.target === control)
         .map(record => parseRemovalName(record.oldValue, Boolean(control.closest('[data-composer-attachments]'))));
       if (!seen.control) {
+        // Do not bind whichever source happens to survive a coalesced batch.
+        // Keep first structurally observed identity even if its card is still
+        // hidden; a lost candidate or another physical control is ambiguous.
+        const {added, removed} = structuralHistory(records);
+        if (removed.size || added.size > 1 || (seen.preSourceControl &&
+            (!seen.preSourceControl.isConnected || !seen.composer.contains(seen.preSourceControl) ||
+             (added.size === 1 && !added.has(seen.preSourceControl))))) {
+          seen.invalidated = true; return;
+        }
+        if (!seen.preSourceControl && added.size === 1) seen.preSourceControl = added.values().next().value;
         // Before a source control has been identified, two visible removal
         // affordances make this single-file assignment ambiguous. The surviving
         // control cannot later acquire the original assignment's receipt.
@@ -163,6 +223,10 @@ function buildInstallImageConversionObservationExpression(original: string, toke
         // is ambiguous and cannot be replaced by a later, matching source.
         if (current.controls.length === 1) {
           const first = current.controls[0];
+          if (seen.beforeControls.has(first.node) ||
+              (seen.preSourceControl && seen.preSourceControl !== first.node)) {
+            seen.invalidated = true; return;
+          }
           // The very first mounted control may already have been relabelled
           // before this observer callback. Classify its earliest recorded name.
           const history = labelHistory(first.node);
@@ -171,6 +235,8 @@ function buildInstallImageConversionObservationExpression(original: string, toke
           const namedSource = ordinaryPattern.test(firstName);
           if (!namedSource && firstName !== '') { seen.invalidated = true; return; }
           seen.control = first.node;
+          seen.preSourceControl = null;
+          seen.beforeControls.clear();
           seen.sourceAttributed = namedSource;
         }
       } else if (current.controls.length !== 1 || current.controls[0].node !== seen.control ||
@@ -244,6 +310,10 @@ function buildInstallImageConversionObservationExpression(original: string, toke
         seen.unavailable = true;
         return;
       }
+      // The assignment hook runs before the file-input dispatch. Hidden
+      // pre-existing controls are never evidence for this new assignment.
+      seen.observer?.takeRecords?.();
+      seen.beforeControls = new Set(controlsIn(current.composerNode, current.composerNode));
       seen.assigned = true;
       seen.assignmentId = assignmentId;
       seen.sample();
