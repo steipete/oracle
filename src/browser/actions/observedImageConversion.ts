@@ -467,7 +467,7 @@ function buildInstallImageConversionObservationExpression(original: string, toke
       // does not need, and must not depend on, late ordinary confirmation.
       if (seen.sourceAttributed || seen.ordinaryOnlyName !== null) {
         if (seen.control !== control) seen.invalidated = true;
-        else if (seen.ordinaryOnlyName !== null) seen.ordinaryReceiptControl = control;
+        else seen.ordinaryReceiptControl = control;
         return;
       }
       if (!seen.control) {
@@ -484,6 +484,7 @@ function buildInstallImageConversionObservationExpression(original: string, toke
           !(current.controls[0].name === '' || ordinaryPattern.test(current.controls[0].name))) {
         seen.invalidated = true; return;
       }
+      seen.ordinaryReceiptControl = control;
       seen.sourceAttributed = true;
       seen.sample();
     };
@@ -562,6 +563,30 @@ function incompleteOrdinaryNamePattern(original: string): RegExp | undefined {
     `^(?:${noun}${stem}${suffix}\\.${match[2]}|${stem}${suffix}|(?!.*${ellipsis}webp$)(?!.*\\.[a-z0-9]+$).+|.*${ellipsis}.*\\.?${match[2]})$`,
     "iu",
   );
+}
+
+/** Retain an already-confirmed per-file owner only through the continuously
+ * observed ordinary-only relabel of the same physical removal control. */
+export function buildRetainedOrdinaryOwnerExpression(
+  composerExpression: string,
+  controlExpression: string,
+  assignmentIdExpression: string,
+): string {
+  return `(() => {
+    const seen = globalThis.__oracleImageConversionObservation;
+    if (!seen?.assigned || seen.unavailable || seen.invalidated ||
+        seen.assignmentId !== ${assignmentIdExpression} ||
+        seen.composer !== ${composerExpression} ||
+        seen.control !== ${controlExpression} || seen.ordinaryReceiptControl !== seen.control ||
+        !seen.control?.isConnected) return false;
+    seen.sample?.(seen.observer?.takeRecords?.() ?? []);
+    if (seen.unavailable || seen.invalidated || seen.ordinaryOnlyName == null ||
+        seen.optimizedName != null) return false;
+    const root = ${composerExpression};
+    const controls = ${buildVisibleRemovalControlsExpression("root")};
+    return controls.length === 1 && controls[0].node === seen.control &&
+      controls[0].name === seen.ordinaryOnlyName;
+  })()`;
 }
 
 /** Preserve ordinary owner readiness for a bound incomplete label, not a conversion. */

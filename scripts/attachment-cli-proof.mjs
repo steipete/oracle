@@ -87,6 +87,11 @@ const imageCases = new Set([
   "image-named-abbrev-truncated-replacement-webp",
   "image-generic-progress-late-owner-webp",
   "image-generic-progress-late-owner-replacement-webp",
+  "image-retained-owner-abbrev-ordinary",
+  "image-retained-owner-generic-ordinary",
+  "image-retained-owner-abbrev-webp",
+  "image-retained-owner-abbrev-replacement-webp",
+  "image-retained-owner-abbrev-restored-webp",
   "image-first-label-alias-gap",
   "image-first-label-alias-success",
   "image-first-label-alias-ordinary",
@@ -295,6 +300,21 @@ fileInput.onchange=async event=>{
       };setTimeout(afterReceipt,20);
     };
     if(mode.includes('-batched-'))transition();else setTimeout(transition,30);
+   }
+   if(mode.startsWith('image-retained-owner-')){
+    const until=Date.now()+5000;
+    const afterOriginalReceipt=()=>{const receipt=[...(globalThis.__oracleAttachmentEvidence?.values()??[])].find(e=>e.control===remove&&e.label===remove.getAttribute('aria-label'));
+      if(!receipt){if(Date.now()<until)setTimeout(afterOriginalReceipt,20);return;}
+      state.priorNamedOwnerConfirmed=true;report();
+      setTimeout(()=>{
+        const label=mode.includes('-generic-')?'<generic>':'attachment first.png';
+        remove.setAttribute('aria-label',label==='<generic>'?'Remove attachment':'Remove '+label);
+        state.labels.push(label);state.relabelAfterOwner=true;report();
+        if(mode.endsWith('-replacement-webp'))setTimeout(()=>{tile.remove();state.labels.push('<empty>');const replacement=tile.cloneNode(true),control=replacement.querySelector('button');document.querySelector('#chips').append(replacement);rename(control,file.name);busy();setTimeout(()=>rename(control,'first.webp'),350);},300);
+        else if(mode.endsWith('-restored-webp'))setTimeout(()=>{rename(remove,file.name);setTimeout(()=>rename(remove,'first.webp'),350);},300);
+        else if(mode.endsWith('-webp'))setTimeout(()=>rename(remove,'first.webp'),350);
+      },120);
+    };setTimeout(afterOriginalReceipt,20);
    }
    if(mode.startsWith('image-literal-')){
     if(mode.endsWith('-webp'))setTimeout(()=>rename(remove,mode.endsWith('-stripped-webp')?'first.webp':file.name.replace(/\\.png$/,'.webp')),500);
@@ -744,6 +764,9 @@ try {
           "image-named-abbrev-noun-named-webp",
           "image-named-abbrev-truncated-replacement-webp",
           "image-generic-progress-late-owner-replacement-webp",
+          "image-retained-owner-abbrev-webp",
+          "image-retained-owner-abbrev-replacement-webp",
+          "image-retained-owner-abbrev-restored-webp",
           "image-first-label-alias-gap",
           "image-first-label-unknown-gap",
           "image-first-label-unobservable-gap",
@@ -802,6 +825,9 @@ try {
             run.mode === "image-named-abbrev-noun-named-webp" ||
             run.mode === "image-named-abbrev-truncated-replacement-webp" ||
             run.mode === "image-generic-progress-late-owner-replacement-webp" ||
+            run.mode === "image-retained-owner-abbrev-webp" ||
+            run.mode === "image-retained-owner-abbrev-replacement-webp" ||
+            run.mode === "image-retained-owner-abbrev-restored-webp" ||
             run.mode === "image-first-label-alias-gap" ||
             run.mode === "image-first-label-unknown-gap" ||
             run.mode === "image-first-label-unobservable-gap" ||
@@ -920,6 +946,25 @@ try {
             );
           } else {
             assert.deepEqual(state.labels, ["<generic>", label]);
+            assert.deepEqual(state.sentFiles, ["first.png"]);
+            assert.doesNotMatch(output, /Verified image optimization/);
+          }
+        } else if (run.mode.startsWith("image-retained-owner-")) {
+          assert.equal(state.priorNamedOwnerConfirmed, true);
+          assert.equal(state.relabelAfterOwner, true);
+          const downgrade = run.mode.includes("-generic-") ? "<generic>" : "attachment first.png";
+          if (refused) {
+            assert.deepEqual(
+              state.labels,
+              run.mode.endsWith("-replacement-webp")
+                ? ["first.png", downgrade, "<empty>", "first.png", "first.webp"]
+                : run.mode.endsWith("-restored-webp")
+                  ? ["first.png", downgrade, "first.png", "first.webp"]
+                  : ["first.png", downgrade, "first.webp"],
+            );
+            assert.equal(state.sends, 0);
+          } else {
+            assert.deepEqual(state.labels, ["first.png", downgrade]);
             assert.deepEqual(state.sentFiles, ["first.png"]);
             assert.doesNotMatch(output, /Verified image optimization/);
           }

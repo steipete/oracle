@@ -15,7 +15,7 @@ function fixture() {
     new FakeElement("button", { "data-testid": "send-button" }),
   ]);
   const document = new FakeDocument([form]);
-  const renderer = {};
+  const renderer: Record<string, unknown> = {};
   const evaluate = (expression: string) =>
     new Function(
       "document",
@@ -69,7 +69,7 @@ function fixture() {
     );
     return control;
   };
-  return { form, document, runtime, evaluate, action, addPreview, addCurrentPreview };
+  return { form, document, runtime, evaluate, action, addPreview, addCurrentPreview, renderer };
 }
 
 function currentComposerFixture(hasSend = false, explicitRoot = "form") {
@@ -462,3 +462,88 @@ describe("per-file attachment evidence", () => {
     expect(f.action(["image.jpg"])).toEqual([false]);
   });
 });
+
+test.each([
+  {
+    kind: "abbreviated",
+    label: "Remove attachment reference.jpg",
+    ordinary: "attachment reference.jpg",
+    valid: true,
+  },
+  { kind: "generic", label: "Remove attachment", ordinary: "", valid: true },
+  { kind: "truncated", label: "Remove ref…jpg", ordinary: "ref…jpg", valid: true },
+  {
+    kind: "unowned",
+    label: "Remove attachment reference.jpg",
+    ordinary: "attachment reference.jpg",
+    valid: false,
+  },
+  {
+    kind: "wrong assignment",
+    label: "Remove attachment reference.jpg",
+    ordinary: "attachment reference.jpg",
+    valid: false,
+  },
+  {
+    kind: "replacement",
+    label: "Remove attachment reference.jpg",
+    ordinary: "attachment reference.jpg",
+    valid: false,
+  },
+  {
+    kind: "gap",
+    label: "Remove attachment reference.jpg",
+    ordinary: "attachment reference.jpg",
+    valid: false,
+  },
+  {
+    kind: "ambiguous",
+    label: "Remove attachment reference.jpg",
+    ordinary: "attachment reference.jpg",
+    valid: false,
+  },
+  {
+    kind: "unavailable",
+    label: "Remove attachment reference.jpg",
+    ordinary: "attachment reference.jpg",
+    valid: false,
+  },
+  {
+    kind: "optimized",
+    label: "Remove reference.webp",
+    ordinary: "attachment reference.jpg",
+    valid: false,
+  },
+  {
+    kind: "unexpected",
+    label: "Remove other.jpg",
+    ordinary: "attachment reference.jpg",
+    valid: false,
+  },
+])(
+  "per-file receipt retained only for a continuous ordinary-only relabel ($kind)",
+  ({ kind, label, ordinary, valid }) => {
+    const f = fixture();
+    expect(f.action(["reference.jpg"], "begin", "owner")).toBe(true);
+    const control = f.addPreview();
+    control.setAttribute("aria-label", "Remove reference.jpg");
+    expect(f.action([], "confirm", "owner")).toBe(true);
+    const current = kind === "replacement" ? f.addPreview() : control;
+    if (kind === "replacement") control.remove();
+    current.setAttribute("aria-label", label);
+    if (kind === "ambiguous") f.addPreview();
+    f.renderer.__oracleImageConversionObservation = {
+      assigned: true,
+      assignmentId: kind === "wrong assignment" ? "other" : "owner",
+      composer: f.form,
+      control: current,
+      ordinaryReceiptControl: kind === "unowned" ? null : control,
+      ordinaryOnlyName: ordinary,
+      optimizedName: kind === "optimized" ? "reference.webp" : null,
+      invalidated: kind === "gap",
+      unavailable: kind === "unavailable",
+    };
+    expect(f.action(["reference.jpg"])).toEqual([valid]);
+    expect(f.action(["reference.jpg"])).toEqual([valid]);
+  },
+);

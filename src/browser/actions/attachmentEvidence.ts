@@ -5,6 +5,7 @@ import {
   buildClearImageConversionObservationExpression,
   buildConfirmImageConversionControlExpression,
   buildMarkImageConversionAssignmentExpression,
+  buildRetainedOrdinaryOwnerExpression,
 } from "./observedImageConversion.js";
 
 // Receipts live in the renderer: retaining the actual removal control, rather than
@@ -56,13 +57,19 @@ export function buildAttachmentEvidenceExpression(
     // The pattern is built from the whitespace-normalized basename, so normalize
     // labels the same way before testing; legacy exact equality stays verbatim.
     const normalize = value => String(value ?? '').toLowerCase().replace(/\\s+/g, ' ').trim();
-    const valid = receipt => {
+    const valid = (receipt, receiptId) => {
       if (receipt.composer !== composer || !receipt.control?.isConnected || !currentControls.includes(receipt.control)) return false;
       const label = receipt.control.getAttribute('aria-label');
-      return label === receipt.label || Boolean(receipt.japaneseLabelPattern && receipt.japaneseLabelPattern.test(normalize(receipt.label)) && receipt.japaneseLabelPattern.test(normalize(label)));
+      // A named image can become an ordinary-only abbreviated label after
+      // upload confirmation has returned. Never reassign the receipt: require
+      // the original owner's same physical control and its continuous, scoped
+      // ordinary-only observation, with the exact same assignment ID.
+      return label === receipt.label ||
+        Boolean(receipt.japaneseLabelPattern && receipt.japaneseLabelPattern.test(normalize(receipt.label)) && receipt.japaneseLabelPattern.test(normalize(label))) ||
+        ${buildRetainedOrdinaryOwnerExpression("composer", "receipt.control", "receiptId")};
     };
     for (const [receiptId, receipt] of receipts) {
-      if (receipt.composer !== composer || (receipt.control && !valid(receipt))) receipts.delete(receiptId);
+      if (receipt.composer !== composer || (receipt.control && !valid(receipt, receiptId))) receipts.delete(receiptId);
     }
     if (action === 'begin') {
       for (const [receiptId, receipt] of receipts) {
@@ -75,7 +82,7 @@ export function buildAttachmentEvidenceExpression(
     if (action === 'confirm') {
       const receipt = receipts.get(id);
       if (!receipt || receipt.composer !== composer) return false;
-      if (valid(receipt)) {
+      if (valid(receipt, id)) {
         ${buildConfirmImageConversionControlExpression(id ?? "", "composer", "receipt.control")};
         return true;
       }
@@ -89,7 +96,7 @@ export function buildAttachmentEvidenceExpression(
       ${buildConfirmImageConversionControlExpression(id ?? "", "composer", "receipt.control")};
       return true;
     }
-    return names.map(name => Array.from(receipts.values()).some(receipt => receipt.name === name && valid(receipt)));
+    return names.map(name => Array.from(receipts.entries()).some(([receiptId, receipt]) => receipt.name === name && valid(receipt, receiptId)));
   })()`;
 }
 
