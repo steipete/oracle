@@ -52,7 +52,11 @@ function buildRemovalNameParserExpression(): string {
  * action. Share the action classification with ordinary per-file evidence. */
 export function buildEnglishRemovalEvidenceExpression(): string {
   return `(node, label, scoped, matchesLiteralName) => {
-    if (matchesLiteralName?.(label)) return false;
+    // A non-actionable literal filename wrapper is not a removal control.
+    // An actionable "Remove reference.webp" can instead be the actual remove
+    // command for another file. If it collides with the requested literal
+    // "remove reference.webp" alias, the ambiguity must count, never hide it.
+    if (matchesLiteralName?.(label) && !(node.matches('button,[role="button"]') && /^remove(?: |$)/.test(label))) return false;
     if (/^remove (?:file|attachment|image|photo)(?: |$)/.test(label)) return true;
     if (!scoped) return false;
     if (/^remove(?: |$)/.test(label)) return true;
@@ -76,9 +80,10 @@ function buildRemovalControlNameExpression(): string {
       target?.closest?.('[data-composer-attachments]') || historicalScope?.japanese);
     const label = raw.toLowerCase().replace(/\\s+/g, ' ').trim();
     const matchLiteral = globalThis.__oracleImageConversionObservation?.matchesLiteralName;
-    // A filename-only label must not be mistaken for a bare Remove command,
-    // including when the filename itself starts with the word Remove.
-    if (matchLiteral?.(label)) return null;
+    // Exclude literal filename wrappers, but never erase an actionable
+    // Remove-prefixed label that could be another file's actual command.
+    // A preview button with that ambiguous label is deliberately fail-closed.
+    if (matchLiteral?.(label) && !(node.matches('button,[role="button"]') && /^remove(?: |$)/.test(label))) return null;
     const scoped = Boolean(node.closest('[data-testid*="chip"],[data-testid*="attachment"],[data-testid*="upload"]') ||
         target?.closest?.('[data-testid*="chip"],[data-testid*="attachment"],[data-testid*="upload"]') || historicalScope?.chip);
     const englishEvidence = (${buildEnglishRemovalEvidenceExpression()})(node, label, scoped, matchLiteral);
@@ -299,6 +304,18 @@ function buildInstallImageConversionObservationExpression(original: string, toke
         for (const root of Array.from(record.removedNodes || []))
           for (const node of controlsIn(root, record.target, records, historicalScopeFor))
             if (!seen.beforeControls.has(node)) removed.add(node);
+      }
+      // A previously mounted, named role-button can transiently gain (then
+      // lose) supported chip scope through ancestor attributes alone. Scan
+      // those exact scoped mutation targets' descendants as historical
+      // physical candidates. Do not manufacture readiness from old scope.
+      for (const ancestor of oldAttachmentScope.keys()) {
+        for (const node of controlsIn(ancestor, ancestor, records, historicalScopeFor)) {
+          if (seen.beforeControls.has(node)) continue;
+          added.add(node);
+          if (removalControlName(node, node.getAttribute?.('aria-label')) === null)
+            removed.add(node);
+        }
       }
       // A pre-existing, initially unlabelled element can become a removal
       // control and lose its label without any childList mutation. Include

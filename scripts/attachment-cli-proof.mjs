@@ -54,18 +54,22 @@ const literalImageCases = new Set(
         "image-literal-wrapper-ui-colon-ordinary",
         "image-literal-wrapper-ui-colon-webp",
         "image-literal-wrapper-ui-colon-ambiguous",
+        "image-literal-action-alias-ui-colon-webp",
+        "image-literal-action-alias-ui-colon-extra-webp",
       ],
 );
 const literalImageFile = (mode) =>
-  mode.includes("-wrapper-")
-    ? "do-not-remove-bg.png"
-    : mode.includes("-remove-")
-      ? "removebg.png"
-      : mode.includes("-backslash-")
-        ? "camera\\first.png"
-        : mode.includes("-file-")
-          ? "file 1: first.png"
-          : "image: first.png";
+  mode.includes("-action-alias-")
+    ? "remove first.png"
+    : mode.includes("-wrapper-")
+      ? "do-not-remove-bg.png"
+      : mode.includes("-remove-")
+        ? "removebg.png"
+        : mode.includes("-backslash-")
+          ? "camera\\first.png"
+          : mode.includes("-file-")
+            ? "file 1: first.png"
+            : "image: first.png";
 const imageCases = new Set([
   "image-fast-webp",
   "image-send-remount",
@@ -78,6 +82,9 @@ const imageCases = new Set([
   "image-pre-source-attribute-ambiguity",
   "image-pre-source-attribute-outside",
   "image-pre-source-attribute-unrecognized",
+  "image-pre-source-scope-ambiguity",
+  "image-pre-source-scope-outside",
+  "image-pre-source-scope-unrecognized",
   "image-idle-source-gap",
   "image-idle-source-success",
   "image-generic-source-noun-ordinary",
@@ -228,6 +235,10 @@ function busy(){clearTimeout(busyTimer);state.busy=true;progress.style.display='
 const fileInput=document.querySelector('#upload');
 let preExistingTile,preExistingRemove;
 let attributeCandidate;
+let scopeCandidate,scopeHolder;
+if(mode.startsWith('image-pre-source-scope-')){
+ scopeHolder=document.createElement('div');scopeCandidate=document.createElement('span');scopeCandidate.setAttribute('role','button');scopeCandidate.setAttribute('aria-label','Remove first.png');scopeCandidate.textContent='×';scopeHolder.append(scopeCandidate);document.querySelector(mode.endsWith('-outside')?'aside':'#chips').append(scopeHolder);state.scopeCandidateInitiallyNamed=scopeCandidate.hasAttribute('aria-label');report();
+}
 if(mode.startsWith('image-pre-source-attribute-')){
  const holder=document.createElement('div');if(!mode.endsWith('-unrecognized'))holder.dataset.testid='attachment-chip';
  attributeCandidate=document.createElement('span');attributeCandidate.setAttribute('role','button');attributeCandidate.textContent='×';holder.append(attributeCandidate);
@@ -251,6 +262,9 @@ fileInput.onchange=async event=>{
    preExistingTile.style.display='block';state.labels.push(file.name);state.displayedName=file.name;state.preExistingRevealed=true;report();
    setTimeout(()=>{preExistingRemove.setAttribute('aria-label','Remove file 1: first.webp');state.labels.push('first.webp');state.displayedName='first.webp';report();},500);
    continue;
+  }
+  if(scopeHolder){
+   scopeHolder.setAttribute('data-testid',mode.endsWith('-unrecognized')?'other-pane':'attachment-chip');scopeHolder.removeAttribute('data-testid');state.scopeOnlyTransient=true;state.scopeCandidateStillConnected=scopeCandidate.isConnected;report();
   }
   if(attributeCandidate){
    attributeCandidate.setAttribute('aria-label','Remove '+file.name);attributeCandidate.removeAttribute('aria-label');state.attributeOnlyTransientLabel=true;state.attributeCandidateStillConnected=attributeCandidate.isConnected;report();
@@ -440,8 +454,8 @@ fileInput.onchange=async event=>{
     };setTimeout(wait,25);
    }
    if(mode.startsWith('image-literal-')){
-    const newLiteralCase=mode.startsWith('image-literal-remove-')||mode.startsWith('image-literal-wrapper-');
-    const relabel=()=>{if(mode.endsWith('-webp'))rename(remove,mode.endsWith('-stripped-webp')?(mode.includes('-remove-')?'bg.webp':'first.webp'):file.name.replace(/\\.png$/,'.webp'));else if(mode.endsWith('-collision'))rename(remove,file.name.replace(/\\.png$/,'(1).png'));};
+    const newLiteralCase=mode.startsWith('image-literal-remove-')||mode.startsWith('image-literal-wrapper-')||mode.startsWith('image-literal-action-alias-');
+    const relabel=()=>{if(mode.endsWith('-extra-webp')){const extra=document.createElement('button');extra.type='button';extra.setAttribute('aria-label','Remove first.webp');extra.textContent='×';tile.append(extra);state.actualAliasExtraRemove=true;report();}if(mode.endsWith('-webp'))rename(remove,mode.endsWith('-stripped-webp')?(mode.includes('-remove-')?'bg.webp':'first.webp'):file.name.replace(/\\.png$/,'.webp'));else if(mode.endsWith('-collision'))rename(remove,file.name.replace(/\\.png$/,'(1).png'));};
     if(newLiteralCase){
       if(mode.endsWith('-ambiguous')){const extra=document.createElement('button');extra.type='button';extra.setAttribute('aria-label','Remove attachment');extra.textContent='×';tile.append(extra);state.actualExtraRemove=true;report();}
       else{const until=Date.now()+5000;const verifyOwner=()=>{if([...(globalThis.__oracleAttachmentEvidence?.values()??[])].some(e=>e.control===remove)){state.actualOwnerConfirmed=true;report();setTimeout(relabel,120);}else if(Date.now()<until)setTimeout(verifyOwner,25);};setTimeout(verifyOwner,25);}
@@ -482,7 +496,7 @@ fileInput.onchange=async event=>{
     if(!mode.endsWith('-detachment')&&mode!=='image-supported-scope-attribute-cleared'&&mode!=='image-supported-scope-attribute-changed'&&mode!=='image-supported-scope-attribute-japanese')setTimeout(()=>rename(remove,'first.webp'),700);
    }
    if(mode==='image-fast-webp'||mode==='image-send-remount')setTimeout(()=>rename(remove,'first(1).webp'),100);
-   if(mode.startsWith('image-pre-source-attribute-'))setTimeout(()=>rename(remove,'first.webp'),700);
+   if(mode.startsWith('image-pre-source-attribute-')||mode.startsWith('image-pre-source-scope-'))setTimeout(()=>rename(remove,'first.webp'),700);
    if(mode==='image-batch-optimized-aba'){
     setTimeout(()=>rename(remove,'first.webp'),100);
     setTimeout(()=>{rename(remove,'unrelated.png');rename(remove,'first.webp');state.batchedRelabels=true;report();},350);
@@ -889,6 +903,8 @@ try {
           "image-gap-replacement",
           "image-pre-source-ambiguity",
           "image-pre-source-attribute-ambiguity",
+          "image-pre-source-scope-ambiguity",
+          "image-literal-action-alias-ui-colon-extra-webp",
           "image-named-abbrev-collision-prefix-webp",
           "image-named-abbrev-collision-prefix-wrong",
           "image-idle-source-gap",
@@ -973,6 +989,8 @@ try {
           run.mode === "image-gap-replacement" ||
             run.mode === "image-pre-source-ambiguity" ||
             run.mode === "image-pre-source-attribute-ambiguity" ||
+            run.mode === "image-pre-source-scope-ambiguity" ||
+            run.mode === "image-literal-action-alias-ui-colon-extra-webp" ||
             run.mode === "image-named-abbrev-collision-prefix-webp" ||
             run.mode === "image-named-abbrev-collision-prefix-wrong" ||
             run.mode === "image-idle-source-gap" ||
@@ -1451,6 +1469,10 @@ try {
             if (run.mode.endsWith("-ambiguous")) assert.equal(state.actualExtraRemove, true);
             else assert.equal(state.actualOwnerConfirmed, true);
           }
+          if (run.mode.startsWith("image-literal-action-alias-")) {
+            assert.equal(state.actualOwnerConfirmed, true);
+            if (run.mode.endsWith("-extra-webp")) assert.equal(state.actualAliasExtraRemove, true);
+          }
           if (run.mode.startsWith("image-literal-remove-"))
             assert.equal(state.actualOwnerConfirmed, true);
           if (refused) assert.equal(state.sends, 0);
@@ -1473,6 +1495,16 @@ try {
             state.labels,
             refused ? ["first.png", "first.png", "first.webp"] : ["first.png", "first.webp"],
           );
+          if (refused) assert.equal(state.sends, 0);
+          else {
+            assert.deepEqual(state.sentFiles, ["first.webp"]);
+            assert.match(output, /Verified image optimization/);
+          }
+        } else if (run.mode.startsWith("image-pre-source-scope-")) {
+          assert.equal(state.scopeCandidateInitiallyNamed, true);
+          assert.equal(state.scopeOnlyTransient, true);
+          assert.equal(state.scopeCandidateStillConnected, true);
+          assert.deepEqual(state.labels, ["first.png", "first.webp"]);
           if (refused) assert.equal(state.sends, 0);
           else {
             assert.deepEqual(state.sentFiles, ["first.webp"]);

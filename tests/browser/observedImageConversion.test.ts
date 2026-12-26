@@ -2046,3 +2046,117 @@ test.each([
     });
   },
 );
+
+test.each([
+  ["button", "", true],
+  ["span", "button", true],
+  ["div", "group", false],
+] as const)(
+  "a literal Remove-prefixed alias cannot hide a real or ambiguous actionable removal (%s/%s)",
+  (tag, role, extraAction) => {
+    const source = new FakeElement("button", {
+      "aria-label": "Remove file 1: remove reference.webp",
+    });
+    const second = new FakeElement(tag, {
+      role,
+      "aria-label": "Remove reference.webp",
+    });
+    const composer = new FakeElement("form", { "data-testid": "composer" }, [
+      new FakeElement("textarea", { id: "prompt-textarea" }),
+      new FakeElement("div", { "data-testid": "attachment-chip" }, [source]),
+      new FakeElement("div", { "data-testid": "attachment-chip" }, [second]),
+      new FakeElement("button", { "data-testid": "send-button" }),
+    ]);
+    const doc = new FakeDocument([composer]);
+    const renderer = {
+      __oracleImageConversionObservation: {
+        assigned: true,
+        assignmentId: "fixture-assignment",
+        composer,
+        token: "literal-composer",
+        invalidated: false,
+        control: source,
+        sourceProcessingSeen: true,
+        sourceAttributed: true,
+        sourceNameSeen: true,
+        optimizedName: "remove reference.webp",
+        history: [],
+        matchesLiteralName: (name: string) =>
+          /^remove reference(?:\([0-9]+\))?\.(jpg|webp)$/iu.test(name),
+      },
+      __oracleImageCompletionIdentities: { map: new WeakMap([[source, "literal-control"]]) },
+    };
+    const window = {
+      getComputedStyle: () => ({ pointerEvents: "auto", display: "block", visibility: "visible" }),
+    };
+    const expression = buildAttachmentReadyExpressionForTest([
+      {
+        name: "remove reference.webp",
+        verifiedVisibleName: true,
+        receipt: { composerId: "literal-composer", controlId: "literal-control" },
+      },
+    ]);
+    const evaluate = (expr: string) =>
+      new Function(
+        "document",
+        "HTMLElement",
+        "HTMLInputElement",
+        "window",
+        "globalThis",
+        `return ${expr};`,
+      )(doc, FakeElement, FakeInputElement, window, renderer);
+    expect(evaluate(buildImageConversionSnapshotExpression())).toMatchObject({
+      visibleRemovalNames: extraAction
+        ? ["remove reference.webp", "reference.webp"]
+        : ["remove reference.webp"],
+    });
+    expect(evaluate(expression)).toBe(!extraAction);
+  },
+);
+
+test.each(["scoped", "outside", "unsupported", "continuous"])(
+  "same-batch scope-only attributes must preserve pre-source physical control ambiguity (%s)",
+  async (mode) => {
+    const original = new FakeElement("span", {
+      role: "button",
+      "aria-label": "Remove reference.jpg",
+    });
+    const wrapper = new FakeElement("div", {}, [new FakeElement("div", {}, [original])]);
+    const composer = new FakeElement("form", { "data-testid": "composer" }, [
+      new FakeElement("textarea", { id: "prompt-textarea" }),
+      new FakeElement("button", { "data-testid": "send-button" }),
+      ...(mode === "outside" ? [] : [wrapper]),
+    ]);
+    const fixture = imageObserverFixture(composer);
+    if (mode === "outside") fixture.doc.body.append(wrapper);
+    const token = await fixture.start();
+    const priorScope = mode === "unsupported" ? "unrelated-pane" : "attachment-chip";
+    wrapper.setAttribute("data-testid", priorScope);
+    const records: unknown[] = [
+      { type: "attributes", attributeName: "data-testid", target: wrapper, oldValue: null },
+    ];
+    if (mode !== "continuous") {
+      wrapper.setAttribute("data-testid", "unrelated-pane");
+      records.push({
+        type: "attributes",
+        attributeName: "data-testid",
+        target: wrapper,
+        oldValue: priorScope,
+      });
+      const survivor = new FakeElement("button", { "aria-label": "Remove file 1: reference.jpg" });
+      composer.append(survivor);
+      records.push(childRecord(composer, [survivor], []));
+    } else {
+      wrapper.setAttribute("data-testid", "upload-card");
+      records.push({
+        type: "attributes",
+        attributeName: "data-testid",
+        target: wrapper,
+        oldValue: priorScope,
+      });
+    }
+    const state = fixture.sample(records);
+    expect(original.isConnected).toBe(true);
+    expect(state).toMatchObject({ composerId: token, invalidated: mode === "scoped" });
+  },
+);

@@ -620,7 +620,7 @@ test.each(["reference.jpg", "reference(1).jpg"])(
 );
 
 test.each(["do-not-remove-bg.png", "remove reference.jpg", "removebg.png"])(
-  "ordinary owner evidence excludes filename-only wrapper and preview button for %s",
+  "ordinary owner evidence distinguishes non-actionable filename wrappers from ambiguous Remove-prefixed actions (%s)",
   (name) => {
     const f = fixture();
     f.action([name], "begin", "owner");
@@ -632,8 +632,13 @@ test.each(["do-not-remove-bg.png", "remove reference.jpg", "removebg.png"])(
       [preview, remove],
     );
     f.form.append(wrapper);
-    expect(f.action([], "confirm", "owner")).toBe(true);
-    expect(f.action([name])).toEqual([true]);
+    // A filename-only *button* beginning with Remove and a space is
+    // indistinguishable from a different file's actual Remove command. Do
+    // not assign the first owner through that ambiguity. Non-actionable
+    // literal wrappers and unambiguous preview labels still work.
+    const ambiguous = name.startsWith("remove ");
+    expect(f.action([], "confirm", "owner")).toBe(!ambiguous);
+    expect(f.action([name])).toEqual([!ambiguous]);
     remove.remove();
     expect(f.action([name])).toEqual([false]);
   },
