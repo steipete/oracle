@@ -235,6 +235,114 @@ describe("oracle utility helpers", () => {
     }
   });
 
+  // Expected lists match `git check-ignore --no-index` on the same trees.
+  test.each([
+    {
+      name: "rules without a slash at any depth",
+      ignores: { ".gitignore": "*.log\nsecrets.json\ncache\n" },
+      kept: ["app.ts", "packages/api/app.ts", "packages/cached.ts"],
+      ignored: [
+        "debug.log",
+        "packages/api/debug.log",
+        "packages/api/secrets.json",
+        "cache/a.ts",
+        "packages/cache/deep/a.ts",
+      ],
+    },
+    {
+      name: "rules with a slash only from their own directory",
+      ignores: { ".gitignore": "/notes\ndocs/private\nlogs/\n" },
+      kept: ["packages/notes/a.md", "packages/docs/private/a.md", "docs/a.md", "packages/logs"],
+      ignored: ["notes/a.md", "docs/private/a.md", "logs/a.txt", "packages/api/logs/a.txt"],
+    },
+    {
+      name: "negated rules, the last match winning",
+      ignores: { ".gitignore": "*.local.md\n!keep.local.md\nvault/\n!vault/a.md\n" },
+      kept: ["keep.local.md", "packages/keep.local.md"],
+      // Git cannot re-include a file when its parent directory is ignored.
+      ignored: ["draft.local.md", "packages/draft.local.md", "vault/a.md"],
+    },
+    {
+      name: "nested .gitignore files over their parents",
+      ignores: {
+        ".gitignore": "*.log\nvault/\n",
+        "packages/.gitignore": "\uFEFF!audit.log\r\n/local.txt\r\n*.tmp\r\n",
+        "vault/.gitignore": "!*\n",
+      },
+      kept: ["packages/audit.log", "packages/api/audit.log", "packages/api/local.txt", "a.tmp"],
+      ignored: [
+        "audit.log",
+        "packages/debug.log",
+        "packages/local.txt",
+        "packages/api/a.tmp",
+        "vault/a.md",
+      ],
+    },
+    {
+      name: "wildcards, escapes and names with glob characters",
+      ignores: {
+        ".gitignore": "\\#draft.md\nreport[0-9].txt\nsrc/**/gen\n",
+        "app/[id]/.gitignore": "*.snap\n",
+      },
+      kept: ["draft.md", "reportA.txt", "app/i/a.snap", "gen/a.ts"],
+      ignored: [
+        "#draft.md",
+        "docs/report1.txt",
+        "src/gen/a.ts",
+        "src/a/b/gen/a.ts",
+        "app/[id]/a.snap",
+      ],
+    },
+  ])("readFiles applies .gitignore $name", async ({ ignores, kept, ignored }) => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "oracle-readfiles-gitignore-rules-"));
+    try {
+      const contents = [...kept, ...ignored].map((file) => [file, "content"] as const);
+      for (const [file, content] of [...contents, ...Object.entries(ignores)]) {
+        await mkdir(path.dirname(path.join(dir, file)), { recursive: true });
+        await writeFile(path.join(dir, file), content, "utf8");
+      }
+
+      for (const input of [".", "**/*"]) {
+        const files = await readFiles([input], { cwd: dir });
+        const names = files.map((file) => path.relative(dir, file.path).replaceAll("\\", "/"));
+        expect(names.sort()).toEqual([...kept].sort());
+      }
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("readFiles keeps gitignored files named alone and warns when it skips them", async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "oracle-readfiles-gitignore-named-"));
+    try {
+      await mkdir(path.join(dir, "src", "notes"), { recursive: true });
+      await writeFile(path.join(dir, ".gitignore"), "plan.md\nnotes/\n", "utf8");
+      await writeFile(path.join(dir, "src", "app.ts"), "app", "utf8");
+      await writeFile(path.join(dir, "src", "plan.md"), "plan", "utf8");
+      await writeFile(path.join(dir, "src", "notes", "a.md"), "a", "utf8");
+
+      const { vi } = await import("vitest");
+      const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+      const names = async (inputs: string[]) =>
+        (await readFiles(inputs, { cwd: dir })).map((file) => path.basename(file.path));
+      try {
+        expect(await names(["src/plan.md", "src/app.ts"])).toEqual(["plan.md", "app.ts"]);
+        expect(await names(["src/*.ts", "src"])).toEqual(["app.ts"]);
+        expect(warnSpy).not.toHaveBeenCalled();
+
+        expect(await names(["src/plan.md", "src/notes", "src/*.ts"])).toEqual(["app.ts"]);
+        expect(warnSpy.mock.calls.flat()).toEqual([
+          `Skipping gitignored path: ${path.join("src", "notes")}`,
+          `Skipping gitignored path: ${path.join("src", "plan.md")}`,
+        ]);
+      } finally {
+        warnSpy.mockRestore();
+      }
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
   testNonWindows(
     "readFiles only reads .gitignore files that can apply to the request",
     async () => {
