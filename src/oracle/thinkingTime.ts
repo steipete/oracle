@@ -32,7 +32,8 @@ export function assertSupportedThinkingLevel(
 ): void {
   if (
     model?.trim().toLowerCase().replace(/\s+/g, "-") === "gpt-6.3-astra" &&
-    (level === "pro" || level === "heavy")
+    // ChatGPT can offer Pro independently of API support. The live picker must verify it.
+    level === "heavy"
   ) {
     throw new Error(
       `GPT-6.3 Astra does not support ${level}. Use standard or select a different model.`,

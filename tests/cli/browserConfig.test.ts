@@ -14,7 +14,7 @@ describe("buildBrowserConfig", () => {
     const options = { model: "custom", browserThinkingTime: "pro" as const };
     await expect(
       buildBrowserConfig({ ...options, browserModelLabel: "GPT-6.3 Astra" }),
-    ).rejects.toThrow(/GPT-6\.3 Astra does not support pro/);
+    ).resolves.toMatchObject({ desiredModel: "GPT-6.3 Astra", thinkingTime: "pro" });
     await expect(
       buildBrowserConfig({ ...options, browserModelLabel: "GPT-6" }),
     ).resolves.toMatchObject({ desiredModel: "GPT-6", thinkingTime: "pro" });
@@ -32,14 +32,27 @@ describe("buildBrowserConfig", () => {
       ).resolves.toMatchObject({ thinkingTime: "pro", modelStrategy: browserModelStrategy });
     },
   );
-  test.each(["pro", "heavy"] as const)(
-    "rejects %s for GPT-6.3 Astra",
-    async (browserThinkingTime) => {
+  test.each(["select", "strict"] as const)(
+    "defers Astra Pro to the %s picker",
+    async (browserModelStrategy) => {
       await expect(
-        buildBrowserConfig({ model: "gpt-6.3-astra", browserThinkingTime }),
-      ).rejects.toThrow(`GPT-6.3 Astra does not support ${browserThinkingTime}`);
+        buildBrowserConfig({
+          model: "gpt-6.3-astra",
+          browserModelStrategy,
+          browserThinkingTime: "pro",
+        }),
+      ).resolves.toMatchObject({
+        desiredModel: "GPT-6.3 Astra",
+        thinkingTime: "pro",
+        modelStrategy: browserModelStrategy,
+      });
     },
   );
+  test("rejects Heavy for GPT-6.3 Astra", async () => {
+    await expect(
+      buildBrowserConfig({ model: "gpt-6.3-astra", browserThinkingTime: "heavy" }),
+    ).rejects.toThrow("GPT-6.3 Astra does not support heavy");
+  });
   test("uses defaults when optional flags omitted", async () => {
     const config = await buildBrowserConfig({ model: "gpt-5.5-pro" });
     expect(config).toMatchObject({

@@ -453,7 +453,17 @@ describe("MCP consult", () => {
     });
   });
 
-  test.each(["pro", "heavy"] as const)("rejects saved %s on GPT-6.3 Astra", (thinkingTime) => {
+  test("passes saved Astra Pro through to the browser picker", () => {
+    expect(
+      buildConsultBrowserConfig({
+        userConfig: { browser: { thinkingTime: "pro" } },
+        env: {},
+        runModel: "gpt-6.3-astra",
+      }),
+    ).toMatchObject({ desiredModel: "GPT-6.3 Astra", thinkingTime: "pro" });
+  });
+  test("rejects saved Heavy on GPT-6.3 Astra", () => {
+    const thinkingTime = "heavy" as const;
     expect(() =>
       buildConsultBrowserConfig({
         userConfig: { browser: { thinkingTime } },

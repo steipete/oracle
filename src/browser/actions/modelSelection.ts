@@ -1069,7 +1069,9 @@ function buildModelSelectionExpression(
     };
 
     const openVersionMenu = button.getAttribute?.('aria-expanded') === 'true' && modelViewChoice(findVersionMenu());
-    if (!openVersionMenu && activeSelectionMatchesTarget()) {
+    // Default can display the same Astra badge while its checked radio is not Astra.
+    const verifyAstraRow = normalizedTarget === 'gpt 6 3 astra';
+    if (!verifyAstraRow && !openVersionMenu && activeSelectionMatchesTarget()) {
       return { status: 'already-selected', label: getResolvedLabel() };
     }
 
