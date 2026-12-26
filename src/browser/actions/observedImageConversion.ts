@@ -218,6 +218,23 @@ function buildInstallImageConversionObservationExpression(original: string, toke
       }
       const scopeInBatch = node => node === seen.composer || seen.composer.contains(node) ||
         detached.some(root => root === node || root.contains?.(node));
+      // A wrapper may remain connected but lose its attachment-specific
+      // attributes in this same observer batch. MutationRecord.oldValue is
+      // structural continuity metadata for actual, scoped ancestors only.
+      // Retain every matching old value: a transient recognized control must
+      // not be forgotten merely because the wrapper changed its test ID.
+      const oldAttachmentScope = new Map();
+      for (const record of records) {
+        if (record.type !== 'attributes' || record.oldValue === null ||
+            !scopeInBatch(record.target) || record.target === seen.composer) continue;
+        const chip = record.attributeName === 'data-testid' && /chip|attachment|upload/.test(record.oldValue);
+        const japanese = record.attributeName === 'data-composer-attachments';
+        if (!chip && !japanese) continue;
+        const flags = oldAttachmentScope.get(record.target) ?? {chip:false,japanese:false};
+        flags.chip ||= chip;
+        flags.japanese ||= japanese;
+        oldAttachmentScope.set(record.target, flags);
+      }
       const historicalScopeFor = (node, target) => {
         const flags = {chip:false,japanese:false,editor:false};
         const pending = [node,target], visited = new Set();
@@ -225,8 +242,9 @@ function buildInstallImageConversionObservationExpression(original: string, toke
           const ancestor = pending.pop();
           if (!ancestor || visited.has(ancestor) || ancestor === seen.composer || !scopeInBatch(ancestor)) continue;
           visited.add(ancestor);
-          flags.chip ||= ancestor.matches?.('[data-testid*="chip"],[data-testid*="attachment"],[data-testid*="upload"]') === true;
-          flags.japanese ||= ancestor.matches?.('[data-composer-attachments]') === true;
+          const oldScope = oldAttachmentScope.get(ancestor);
+          flags.chip ||= oldScope?.chip === true || ancestor.matches?.('[data-testid*="chip"],[data-testid*="attachment"],[data-testid*="upload"]') === true;
+          flags.japanese ||= oldScope?.japanese === true || ancestor.matches?.('[data-composer-attachments]') === true;
           flags.editor ||= ancestor.matches?.('textarea,[contenteditable="true"]') === true;
           if (ancestor.parentElement && scopeInBatch(ancestor.parentElement)) pending.push(ancestor.parentElement);
           for (const parent of historicalParents.get(ancestor) || []) pending.push(parent);
