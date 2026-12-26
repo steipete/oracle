@@ -220,6 +220,8 @@ test.each([
         invalidated: false,
         optimizedName: "reference(1).webp",
         sourceProcessingSeen: true,
+        sourceAttributed: true,
+        sourceNameSeen: true,
       },
       __oracleImageCompletionIdentities: {
         map: new WeakMap([[originalControl, "source-control"]]),
@@ -710,3 +712,75 @@ test("binding an idle source does not prove an observed optimization without sou
   await vi.advanceTimersByTimeAsync(6_000);
   await assertion;
 });
+
+test.each([true, false])(
+  "a generic preview cannot be replaced before the filename appears (attributed=%s)",
+  async (attributed) => {
+    vi.useFakeTimers();
+    vi.setSystemTime(0);
+    const generic = observation([""], true, "one-composer", "disabled");
+    const gap = observation([], true);
+    const named = observation(["reference.jpg"], true);
+    const converted = observation(["reference.webp"], false);
+    const states = [
+      { ...generic, imageConversion: { ...generic.imageConversion, sourceAttributed: attributed } },
+      gap,
+      { ...named, imageConversion: { ...named.imageConversion, controlId: "replacement" } },
+      { ...converted, imageConversion: { ...converted.imageConversion, controlId: "replacement" } },
+    ];
+    const runtime = {
+      evaluate: vi.fn(async () => ({
+        result: { value: states[Math.min(Math.floor(Date.now() / 500), states.length - 1)] },
+      })),
+    } as unknown as ChromeClient["Runtime"];
+    const result = waitForAttachmentCompletion(
+      runtime,
+      5_000,
+      ["reference.jpg"],
+      undefined,
+      "one-composer",
+    );
+    const assertion = expect(result).rejects.toThrow(
+      "Attachments did not finish uploading before timeout",
+    );
+    await vi.advanceTimersByTimeAsync(6_000);
+    await assertion;
+  },
+);
+
+test.each([true, false])(
+  "only a confirmed generic preview can acquire a conversion receipt after its same control reveals the filename (attributed=%s)",
+  async (attributed) => {
+    vi.useFakeTimers();
+    vi.setSystemTime(0);
+    const states = [
+      observation([""], true, "one-composer", "disabled"),
+      observation(["reference.jpg"], true),
+      observation(["reference.webp"], false),
+    ].map((sample) => ({
+      ...sample,
+      imageConversion: { ...sample.imageConversion, sourceAttributed: attributed },
+    }));
+    const runtime = {
+      evaluate: vi.fn(async () => ({
+        result: { value: states[Math.min(Math.floor(Date.now() / 500), states.length - 1)] },
+      })),
+    } as unknown as ChromeClient["Runtime"];
+    const result = waitForAttachmentCompletion(
+      runtime,
+      5_000,
+      ["reference.jpg"],
+      undefined,
+      "one-composer",
+    );
+    const assertion = attributed
+      ? expect(result).resolves.toEqual({
+          originalName: "reference.jpg",
+          displayedName: "reference.webp",
+          receipt: { composerId: "one-composer", controlId: "source-control" },
+        })
+      : expect(result).rejects.toThrow("Attachments did not finish uploading before timeout");
+    await vi.advanceTimersByTimeAsync(6_000);
+    await assertion;
+  },
+);

@@ -40,6 +40,10 @@ const imageCases = new Set([
   "image-pre-source-ambiguity",
   "image-idle-source-gap",
   "image-idle-source-success",
+  "image-generic-source-gap",
+  "image-generic-source-success",
+  "image-generic-source-ordinary",
+  "image-generic-source-no-name",
   "image-delayed-webp",
   "image-collision",
   "image-gap-replacement",
@@ -67,7 +71,7 @@ ${mode === "localized-chat" ? '<button type="button" aria-pressed="true">Work</b
 <input id="upload" type="file"><div id="chips"></div><div id="progress" style="display:none" data-state="uploading">Uploading</div>
 <button type="button" ${mode === "missing-send" ? 'aria-label="Send prompt"' : 'data-testid="send-button"'} id="send">Send</button></form></main>
 <script>
-const mode=${JSON.stringify(mode).replace(/</g, "\\u003c")};const imageMode=mode.startsWith('image-');const state={mode,assignments:[],sends:0,editorEnters:0,genericClicks:0,sendKeys:[],busy:false,focusRecoveries:0,secureContext:window.isSecureContext,labels:[]};
+const mode=${JSON.stringify(mode).replace(/</g, "\\u003c")};const imageMode=mode.startsWith('image-');const genericImageMode=mode.startsWith('image-generic-source-');const state={mode,assignments:[],sends:0,editorEnters:0,genericClicks:0,sendKeys:[],busy:false,focusRecoveries:0,secureContext:window.isSecureContext,labels:[]};
 const report=()=>fetch('/events/'+mode,{method:'POST',body:JSON.stringify(state)});
 const editor=document.querySelector('#prompt-textarea'), send=document.querySelector('#send'), progress=document.querySelector('#progress');
 if(mode.startsWith('contenteditable'))Object.defineProperty(editor,'value',{get(){return this.innerText;},set(value){this.textContent=value;}});
@@ -84,10 +88,34 @@ fileInput.onchange=async event=>{
   uploads.push(file);state.assignments.push({name:file.name,bytes:Array.from(new Uint8Array(await file.arrayBuffer()))});
   const tile=document.createElement('div');tile.className='tile';tile.dataset.testid='attachment-chip';
   const img=document.createElement('img');img.alt='Image preview';img.src=URL.createObjectURL(file);tile.append(img);
-  const remove=document.createElement('button');remove.type='button';remove.setAttribute('aria-label',imageMode?'Remove file 1: '+file.name:'Remove attachment');remove.textContent='×';remove.onclick=()=>tile.remove();tile.append(remove);document.querySelector('#chips').append(tile);
+  const remove=document.createElement('button');remove.type='button';remove.setAttribute('aria-label',imageMode&&!genericImageMode?'Remove file 1: '+file.name:'Remove attachment');remove.textContent='×';remove.onclick=()=>tile.remove();tile.append(remove);document.querySelector('#chips').append(tile);
   if(imageMode){
    const rename=(control,name)=>{control.setAttribute('aria-label','Remove file 1: '+name);state.labels.push(name);state.displayedName=name;report();};
-   rename(remove,file.name);
+   if(!genericImageMode)rename(remove,file.name);
+   else{
+    state.displayedName=file.name;state.labels.push('<generic>');report();
+    // Observe (do not write) the actual ordinary per-file receipt. This makes
+    // the transition reproduce an owned unnamed card, not an invented binding.
+    const receiptDeadline=Date.now()+5000;
+    const afterGenericReceipt=()=>{
+     const receipt=[...(globalThis.__oracleAttachmentEvidence?.values()??[])].find(e=>e.control===remove);
+     if(!receipt){if(Date.now()<receiptDeadline)setTimeout(afterGenericReceipt,25);return;}
+     state.genericReceiptConfirmed=true;report();
+     if(mode==='image-generic-source-gap'){
+      tile.remove();state.labels.push('<empty>');report();
+      setTimeout(()=>{const replacement=tile.cloneNode(true),control=replacement.querySelector('button');
+       document.querySelector('#chips').append(replacement);rename(control,file.name);busy();
+       setTimeout(()=>rename(control,'first.webp'),300);
+      },180);
+     }else if(mode==='image-generic-source-success'){
+      rename(remove,file.name);busy();setTimeout(()=>rename(remove,'first.webp'),300);
+     }else if(mode==='image-generic-source-no-name'){
+      // Allow the upload helper to consume the confirmed unnamed receipt first.
+      setTimeout(()=>rename(remove,'first.webp'),450);
+     }
+    };
+    setTimeout(afterGenericReceipt,25);
+   }
    if(mode==='image-fast-webp'||mode==='image-send-remount')setTimeout(()=>rename(remove,'first(1).webp'),100);
    if(mode==='image-send-remount'){
     setTimeout(()=>{send.remove();state.sendTemporarilyMissing=true;report();},180);
@@ -452,6 +480,8 @@ try {
           "image-gap-replacement",
           "image-pre-source-ambiguity",
           "image-idle-source-gap",
+          "image-generic-source-gap",
+          "image-generic-source-no-name",
         ].includes(run.mode);
       assert.equal(code, refused ? 1 : 0, output);
       assert.equal(state.sends, refused ? 0 : 1, JSON.stringify(state));
@@ -470,7 +500,9 @@ try {
           output,
           run.mode === "image-gap-replacement" ||
             run.mode === "image-pre-source-ambiguity" ||
-            run.mode === "image-idle-source-gap"
+            run.mode === "image-idle-source-gap" ||
+            run.mode === "image-generic-source-gap" ||
+            run.mode === "image-generic-source-no-name"
             ? /Attachments did not finish uploading before timeout/
             : run.mode === "missing-send"
               ? /exact ready send button/
@@ -541,6 +573,24 @@ try {
           assert.deepEqual(state.labels, ["first.png", "first.webp"]);
           assert.deepEqual(state.sentFiles, ["first.webp"]);
           assert.match(output, /Verified image optimization/);
+        } else if (run.mode === "image-generic-source-gap") {
+          assert.equal(state.genericReceiptConfirmed, true);
+          assert.deepEqual(state.labels, ["<generic>", "<empty>", "first.png", "first.webp"]);
+          assert.equal(state.sends, 0);
+        } else if (run.mode === "image-generic-source-success") {
+          assert.equal(state.genericReceiptConfirmed, true);
+          assert.deepEqual(state.labels, ["<generic>", "first.png", "first.webp"]);
+          assert.deepEqual(state.sentFiles, ["first.webp"]);
+          assert.match(output, /Verified image optimization/);
+        } else if (run.mode === "image-generic-source-ordinary") {
+          assert.equal(state.genericReceiptConfirmed, true);
+          assert.deepEqual(state.labels, ["<generic>"]);
+          assert.deepEqual(state.sentFiles, ["first.png"]);
+          assert.doesNotMatch(output, /Verified image optimization/);
+        } else if (run.mode === "image-generic-source-no-name") {
+          assert.equal(state.genericReceiptConfirmed, true);
+          assert.deepEqual(state.labels, ["<generic>", "first.webp"]);
+          assert.equal(state.sends, 0);
         } else if (run.mode === "image-delayed-webp") {
           assert.equal(state.idleWhileDisabled, true);
           assert.equal(state.enabledAfterOptimization, true);

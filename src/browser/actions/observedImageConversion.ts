@@ -9,6 +9,7 @@ export interface ImageConversionSnapshot {
   controlId?: string;
   visibleRemovalNames: string[];
   uploading: boolean;
+  sourceAttributed?: boolean;
   state: "ready" | "disabled" | "missing";
   invalidated?: boolean;
   history?: ImageConversionSnapshot[];
@@ -80,6 +81,7 @@ function buildImageConversionReadCoreExpression(): string {
         ? observation.token : 'untracked:' + id(composerNode),
       controlId: controls.length === 1 ? id(controls[0].node) : undefined,
       visibleRemovalNames: controls.map(entry => entry.name),
+      sourceAttributed: observation?.composer === composerNode && observation.assigned && observation.sourceAttributed === true,
       uploading: ${buildAttachmentProgressExpression("composerNode")},
       state,
     }};
@@ -118,7 +120,7 @@ function buildInstallImageConversionObservationExpression(original: string, toke
       token: ${JSON.stringify(token)}, original: ${JSON.stringify(original)},
       composer: initial.composerNode, control: null, assigned: false, unavailable: false,
       invalidated: false, history: [], signature: null, optimizedName: null,
-      sourceProcessingSeen: false,
+      sourceProcessingSeen: false, sourceAttributed: false, sourceNameSeen: false,
     };
     seen.sample = (records = []) => {
       if (!seen.assigned || seen.unavailable || seen.invalidated) return;
@@ -143,10 +145,13 @@ function buildInstallImageConversionObservationExpression(original: string, toke
           seen.invalidated = true;
           return;
         }
-        // Bind the first assigned source control even when its progress marker
-        // has not appeared yet. Losing that idle control is a permanent gap.
-        if (current.controls.length === 1 && current.controls[0].name === seen.original) {
+        // Remember the first unnamed preview as a continuity candidate, not
+        // as proof that the assigned file owns it. Only the per-file evidence
+        // owner may attest a generic control, and losing it is a permanent gap.
+        if (current.controls.length === 1 &&
+            (current.controls[0].name === seen.original || current.controls[0].name === '')) {
           seen.control = current.controls[0].node;
+          seen.sourceAttributed = current.controls[0].name === seen.original;
         }
       } else if (current.controls.length !== 1 || current.controls[0].node !== seen.control ||
                  !seen.control.isConnected) {
@@ -160,12 +165,18 @@ function buildInstallImageConversionObservationExpression(original: string, toke
         if (seen.optimizedName !== null) {
           if (name !== seen.optimizedName) { seen.invalidated = true; return; }
         } else if (webpPattern.test(name)) {
-          if (!seen.sourceProcessingSeen) { seen.invalidated = true; return; }
+          if (!seen.sourceAttributed || !seen.sourceNameSeen || !seen.sourceProcessingSeen) {
+            seen.invalidated = true; return;
+          }
           seen.optimizedName = name;
+        } else if (name === '' && !seen.sourceNameSeen) {
+          // The attributed card may still have a generic removal label. This
+          // is not a filename or proof of named source processing.
         } else if (!ordinaryPattern.test(name)) {
           seen.invalidated = true; return;
-        } else if (current.snapshot.uploading) {
-          seen.sourceProcessingSeen = true;
+        } else {
+          seen.sourceNameSeen = true;
+          if (seen.sourceAttributed && current.snapshot.uploading) seen.sourceProcessingSeen = true;
         }
         // A same-extension label, even when idle, does not itself establish
         // ordinary completion. The wait loop will return via its normal matcher
@@ -173,7 +184,7 @@ function buildInstallImageConversionObservationExpression(original: string, toke
       }
       // Keep only distinct observations. The bound fails closed instead of
       // silently dropping a section of the sequence.
-      const sample = current.snapshot;
+      const sample = {...current.snapshot, sourceAttributed:seen.sourceAttributed};
       const signature = JSON.stringify(sample);
       if (signature !== seen.signature) {
         seen.signature = signature;
@@ -196,6 +207,26 @@ function buildInstallImageConversionObservationExpression(original: string, toke
       seen.assignmentId = assignmentId;
       seen.sample();
     };
+    seen.confirmControl = (assignmentId, composerNode, control) => {
+      // This hook is called only by the existing per-file evidence owner after
+      // its unique new control has been confirmed, using the same assignment ID.
+      if (!seen.assigned || seen.unavailable || seen.invalidated ||
+          seen.assignmentId !== assignmentId || seen.composer !== composerNode) return;
+      seen.sample(seen.observer?.takeRecords?.() ?? []);
+      if (seen.invalidated || seen.unavailable) return;
+      // This hook only supplies identity for a previously unnamed candidate.
+      // A fully observed named source (including fast WebP optimization)
+      // does not need, and must not depend on, late ordinary confirmation.
+      if (seen.sourceAttributed || !seen.control) return;
+      const current = read();
+      if (!current || current.composerNode !== seen.composer || current.controls.length !== 1 ||
+          current.controls[0].node !== control || seen.control !== control || !control.isConnected ||
+          !(current.controls[0].name === '' || ordinaryPattern.test(current.controls[0].name))) {
+        seen.invalidated = true; return;
+      }
+      seen.sourceAttributed = true;
+      seen.sample();
+    };
     seen.observer = new MutationObserver(records => {
       if (records.some(record => seen.composer.contains(record.target) ||
           Array.from(record.removedNodes || []).some(node => node === seen.composer || node.contains?.(seen.composer) ||
@@ -215,6 +246,14 @@ export function buildMarkImageConversionAssignmentExpression(
   return `globalThis.__oracleImageConversionObservation?.mark?.(${JSON.stringify(normalized)}, ${JSON.stringify(assignmentId)})`;
 }
 
+export function buildConfirmImageConversionControlExpression(
+  assignmentId: string,
+  composerExpression: string,
+  controlExpression: string,
+): string {
+  return `globalThis.__oracleImageConversionObservation?.confirmControl?.(${JSON.stringify(assignmentId)}, ${composerExpression}, ${controlExpression})`;
+}
+
 export function buildClearImageConversionObservationExpression(): string {
   return `(() => { globalThis.__oracleImageConversionObservation?.observer?.disconnect(); delete globalThis.__oracleImageConversionObservation; })()`;
 }
@@ -230,7 +269,7 @@ export function buildVerifiedImageReceiptExpression(
     const seen = globalThis.__oracleImageConversionObservation;
     seen?.sample?.(seen.observer?.takeRecords?.() ?? []);
     if (!expectedReceipt?.receipt || !seen?.assigned || !seen.assignmentId || seen.unavailable || seen.invalidated ||
-        !seen.sourceProcessingSeen || seen.token !== expectedReceipt.receipt.composerId || seen.composer !== rootNode || !seen.control?.isConnected ||
+        !seen.sourceAttributed || !seen.sourceNameSeen || !seen.sourceProcessingSeen || seen.token !== expectedReceipt.receipt.composerId || seen.composer !== rootNode || !seen.control?.isConnected ||
         seen.optimizedName !== expectedReceipt.name) return false;
     const controls = ${buildVisibleRemovalControlsExpression("rootNode")};
     const controlId = globalThis.__oracleImageCompletionIdentities?.map.get(seen.control);
@@ -288,6 +327,8 @@ export class ImageConversionTracker {
   private readySince: number | undefined;
   private controlId: string | undefined;
   private sourceProcessingSeen = false;
+  private sourceAttributed = false;
+  private sourceNameSeen = false;
 
   constructor(
     private readonly originalName: string,
@@ -313,9 +354,9 @@ export class ImageConversionTracker {
         this.phase = "invalidated";
         return { wait: true };
       }
-      if (sameComposer && name === this.originalName) {
-        // Source identity must be bound before a progress marker appears.
-        // A replacement cannot inherit the assignment during that idle gap.
+      if (sameComposer && (name === this.originalName || name === "")) {
+        // Remember a sole generic control's continuity, but only the existing
+        // per-file evidence owner can attest that unnamed candidate.
         if (!snapshot?.controlId) {
           this.phase = "invalidated";
           return { wait: true };
@@ -323,7 +364,10 @@ export class ImageConversionTracker {
         this.phase = "source";
         this.displayedName = name;
         this.controlId = snapshot.controlId;
-        this.sourceProcessingSeen = snapshot.uploading;
+        this.sourceAttributed = name === this.originalName || snapshot.sourceAttributed === true;
+        this.sourceNameSeen = name === this.originalName;
+        this.sourceProcessingSeen =
+          this.sourceAttributed && this.sourceNameSeen && snapshot.uploading;
         return { wait: snapshot.uploading };
       }
       // A WebP seen without its original processing chip is not a receipt.
@@ -344,18 +388,26 @@ export class ImageConversionTracker {
       this.readySince = undefined;
       return { wait: true };
     };
-    if (!snapshot || !sameComposer || !name || snapshot.controlId !== this.controlId)
+    if (!snapshot || !sameComposer || name === undefined || snapshot.controlId !== this.controlId)
       return invalidate();
 
     if (this.phase === "source") {
+      this.sourceAttributed ||= snapshot.sourceAttributed === true;
+      if (name === "" && !this.sourceNameSeen) return { wait: snapshot.uploading };
       if (imageAliasOf(this.originalName, name, "same")) {
-        this.sourceProcessingSeen ||= snapshot.uploading;
+        this.sourceNameSeen = true;
+        this.sourceProcessingSeen ||= this.sourceAttributed && snapshot.uploading;
         // Delegate ordinary same-extension completion (and progress changes)
         // to the established readiness matcher. A brief idle label is not
         // completion and must not seal out a later observed WebP conversion.
         return { wait: snapshot.uploading };
       }
-      if (!this.sourceProcessingSeen || !imageAliasOf(this.originalName, name, "webp"))
+      if (
+        !this.sourceAttributed ||
+        !this.sourceNameSeen ||
+        !this.sourceProcessingSeen ||
+        !imageAliasOf(this.originalName, name, "webp")
+      )
         return invalidate();
       this.phase = "optimized";
       this.displayedName = name;

@@ -3,6 +3,7 @@ import type { ChromeClient } from "../types.js";
 import { buildActiveComposerRootExpression } from "./composerRoot.js";
 import {
   buildClearImageConversionObservationExpression,
+  buildConfirmImageConversionControlExpression,
   buildMarkImageConversionAssignmentExpression,
 } from "./observedImageConversion.js";
 
@@ -74,7 +75,10 @@ export function buildAttachmentEvidenceExpression(
     if (action === 'confirm') {
       const receipt = receipts.get(id);
       if (!receipt || receipt.composer !== composer) return false;
-      if (valid(receipt)) return true;
+      if (valid(receipt)) {
+        ${buildConfirmImageConversionControlExpression(id ?? "", "composer", "receipt.control")};
+        return true;
+      }
       const claimed = new Set(Array.from(receipts.values()).map(entry => entry.control).filter(Boolean));
       const added = currentControls.filter(control => !receipt.before.has(control) && !claimed.has(control));
       // Ambiguous additions cannot identify which file was accepted.
@@ -82,6 +86,7 @@ export function buildAttachmentEvidenceExpression(
       receipt.control = added[0];
       receipt.label = added[0].getAttribute('aria-label');
       receipt.before.clear();
+      ${buildConfirmImageConversionControlExpression(id ?? "", "composer", "receipt.control")};
       return true;
     }
     return names.map(name => Array.from(receipts.values()).some(receipt => receipt.name === name && valid(receipt)));
