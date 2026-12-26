@@ -47,14 +47,25 @@ const literalImageCases = new Set(
         "image-literal-backslash-webp",
         "image-literal-backslash-collision",
         "image-literal-backslash-stripped-webp",
+        "image-literal-remove-ui-colon-ordinary",
+        "image-literal-remove-ui-colon-webp",
+        "image-literal-remove-ui-colon-collision",
+        "image-literal-remove-ui-colon-stripped-webp",
+        "image-literal-wrapper-ui-colon-ordinary",
+        "image-literal-wrapper-ui-colon-webp",
+        "image-literal-wrapper-ui-colon-ambiguous",
       ],
 );
 const literalImageFile = (mode) =>
-  mode.includes("-backslash-")
-    ? "camera\\first.png"
-    : mode.includes("-file-")
-      ? "file 1: first.png"
-      : "image: first.png";
+  mode.includes("-wrapper-")
+    ? "do-not-remove-bg.png"
+    : mode.includes("-remove-")
+      ? "removebg.png"
+      : mode.includes("-backslash-")
+        ? "camera\\first.png"
+        : mode.includes("-file-")
+          ? "file 1: first.png"
+          : "image: first.png";
 const imageCases = new Set([
   "image-fast-webp",
   "image-send-remount",
@@ -244,7 +255,7 @@ fileInput.onchange=async event=>{
   if(attributeCandidate){
    attributeCandidate.setAttribute('aria-label','Remove '+file.name);attributeCandidate.removeAttribute('aria-label');state.attributeOnlyTransientLabel=true;state.attributeCandidateStillConnected=attributeCandidate.isConnected;report();
   }
-  const tile=document.createElement('div');tile.className='tile';tile.dataset.testid='attachment-chip';if(mode.startsWith('image-supported-root-scope-'))tile.removeAttribute('data-testid');
+  const tile=document.createElement('div');tile.className='tile';tile.dataset.testid='attachment-chip';if(mode.startsWith('image-literal-wrapper-')){tile.setAttribute('role','group');tile.setAttribute('aria-label',file.name);state.filenameWrapperLabel=file.name;report();}if(mode.startsWith('image-supported-root-scope-'))tile.removeAttribute('data-testid');
   if(mode==='image-pre-source-hidden-replacement'||mode==='image-pre-source-hidden-same')tile.style.display='none';
   const img=document.createElement('img');img.alt='Image preview';img.src=URL.createObjectURL(file);tile.append(img);
   const remove=document.createElement(unobservableFirst||mode==='image-supported-named-source'||mode.startsWith('image-supported-root-scope-')||mode==='image-supported-nested-detachment'||mode==='image-supported-nested-deep-detachment'||mode==='image-supported-nested-same'||mode.startsWith('image-supported-scope-attribute-')&&mode!=='image-supported-scope-attribute-japanese'?'span':'button');if(unobservableFirst||mode==='image-supported-named-source'||mode.startsWith('image-supported-root-scope-')||mode==='image-supported-nested-detachment'||mode==='image-supported-nested-deep-detachment'||mode==='image-supported-nested-same'||mode.startsWith('image-supported-scope-attribute-'))remove.setAttribute('role','button');remove.type='button';if(!mode.startsWith('image-label-init-'))remove.setAttribute('aria-label',(mode.startsWith('image-supported-root-scope-')||mode==='image-supported-nested-detachment'||mode==='image-supported-nested-deep-detachment'||mode==='image-supported-nested-same'||mode.startsWith('image-supported-scope-attribute-'))?'Remove '+file.name:mode.startsWith('image-literal-')?(mode.includes('-ui-colon-')?'Remove file 1: ':'Remove ')+file.name:mode.startsWith('image-noun-')?'Remove '+incompleteLabel:imageMode&&!genericImageMode&&!unobservableFirst?'Remove file 1: '+(incompleteImageMode?incompleteLabel:mode==='image-batch-first-unknown'?'first-copy.png':firstLabelMode?(mode.endsWith('unknown-gap')?'first-copy.png':'first(1).png'):file.name):'Remove attachment');if(mode==='image-supported-scope-attribute-japanese'){tile.removeAttribute('data-testid');tile.setAttribute('data-composer-attachments','');remove.setAttribute('aria-label',file.name+' を削除');}remove.textContent='×';remove.onclick=()=>tile.remove();let inner=null,outer=null;if(mode.startsWith('image-supported-root-scope-')||mode==='image-supported-nested-detachment'||mode==='image-supported-nested-deep-detachment'||mode==='image-supported-nested-same'||mode.startsWith('image-supported-scope-attribute-')){inner=document.createElement('div');inner.append(remove);if(mode==='image-supported-nested-deep-detachment'){outer=document.createElement('div');outer.append(inner);tile.append(outer);}else tile.append(inner);}else tile.append(remove);document.querySelector('#chips').append(tile);
@@ -429,8 +440,12 @@ fileInput.onchange=async event=>{
     };setTimeout(wait,25);
    }
    if(mode.startsWith('image-literal-')){
-    if(mode.endsWith('-webp'))setTimeout(()=>rename(remove,mode.endsWith('-stripped-webp')?'first.webp':file.name.replace(/\\.png$/,'.webp')),500);
-    if(mode.endsWith('-collision'))setTimeout(()=>rename(remove,file.name.replace(/\\.png$/,'(1).png')),500);
+    const newLiteralCase=mode.startsWith('image-literal-remove-')||mode.startsWith('image-literal-wrapper-');
+    const relabel=()=>{if(mode.endsWith('-webp'))rename(remove,mode.endsWith('-stripped-webp')?(mode.includes('-remove-')?'bg.webp':'first.webp'):file.name.replace(/\\.png$/,'.webp'));else if(mode.endsWith('-collision'))rename(remove,file.name.replace(/\\.png$/,'(1).png'));};
+    if(newLiteralCase){
+      if(mode.endsWith('-ambiguous')){const extra=document.createElement('button');extra.type='button';extra.setAttribute('aria-label','Remove attachment');extra.textContent='×';tile.append(extra);state.actualExtraRemove=true;report();}
+      else{const until=Date.now()+5000;const verifyOwner=()=>{if([...(globalThis.__oracleAttachmentEvidence?.values()??[])].some(e=>e.control===remove)){state.actualOwnerConfirmed=true;report();setTimeout(relabel,120);}else if(Date.now()<until)setTimeout(verifyOwner,25);};setTimeout(verifyOwner,25);}
+    }else setTimeout(relabel,500);
    }
    if(mode==='image-label-init-webp'||mode==='image-label-init-loss-webp'||mode==='image-label-bound-loss-webp'){
     if(mode==='image-label-init-loss-webp'){remove.removeAttribute('aria-label');rename(remove,file.name);state.initialLabelLoss=true;report();}
@@ -919,6 +934,8 @@ try {
           "image-pre-source-existing-hidden",
           "image-literal-image-stripped-webp",
           "image-literal-backslash-stripped-webp",
+          "image-literal-remove-ui-colon-stripped-webp",
+          "image-literal-wrapper-ui-colon-ambiguous",
           "image-noun-attachment-webp",
           "image-label-init-loss-webp",
           "image-label-bound-loss-webp",
@@ -1001,6 +1018,8 @@ try {
             run.mode === "image-pre-source-existing-hidden" ||
             run.mode === "image-literal-image-stripped-webp" ||
             run.mode === "image-literal-backslash-stripped-webp" ||
+            run.mode === "image-literal-remove-ui-colon-stripped-webp" ||
+            run.mode === "image-literal-wrapper-ui-colon-ambiguous" ||
             run.mode === "image-noun-attachment-webp" ||
             run.mode === "image-label-init-loss-webp" ||
             run.mode === "image-label-bound-loss-webp" ||
@@ -1418,13 +1437,22 @@ try {
         } else if (run.mode.startsWith("image-literal-")) {
           const initial = literalImageFile(run.mode);
           const final = run.mode.endsWith("-stripped-webp")
-            ? "first.webp"
+            ? run.mode.includes("-remove-")
+              ? "bg.webp"
+              : "first.webp"
             : run.mode.endsWith("-webp")
               ? initial.replace(/\.png$/, ".webp")
               : run.mode.endsWith("-collision")
                 ? initial.replace(/\.png$/, "(1).png")
                 : initial;
           assert.deepEqual(state.labels, final === initial ? [initial] : [initial, final]);
+          if (run.mode.startsWith("image-literal-wrapper-")) {
+            assert.equal(state.filenameWrapperLabel, initial);
+            if (run.mode.endsWith("-ambiguous")) assert.equal(state.actualExtraRemove, true);
+            else assert.equal(state.actualOwnerConfirmed, true);
+          }
+          if (run.mode.startsWith("image-literal-remove-"))
+            assert.equal(state.actualOwnerConfirmed, true);
           if (refused) assert.equal(state.sends, 0);
           else {
             assert.deepEqual(state.sentFiles, [final]);

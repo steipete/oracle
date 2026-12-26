@@ -4,6 +4,7 @@ import { buildActiveComposerRootExpression } from "./composerRoot.js";
 import {
   buildClearImageConversionObservationExpression,
   buildConfirmImageConversionControlExpression,
+  buildEnglishRemovalEvidenceExpression,
   buildMarkImageConversionAssignmentExpression,
   buildRetainedOrdinaryOwnerExpression,
 } from "./observedImageConversion.js";
@@ -43,13 +44,16 @@ export function buildAttachmentEvidenceExpression(
     if (!composer) return action === 'read' ? empty : false;
     const controls = () => Array.from(composer.querySelectorAll('[aria-label*="Remove" i],button[aria-label$=" を削除"]')).filter(node => {
       if (!visible(node) || node.closest('textarea,[contenteditable="true"]')) return false;
-      const label = (node.getAttribute('aria-label') ?? '').toLowerCase();
+      const label = (node.getAttribute('aria-label') ?? '').toLowerCase().replace(/\\s+/g, ' ').trim();
       // Current Japanese cards have no test ID; only their scoped removal
       // button is evidence, not the adjacent filename/open button or container.
       if (node.matches('button[aria-label$=" を削除"]')) {
         return /^.+ を削除$/.test(label) && Boolean(node.closest('[class~="group/composer-attachment"]') && node.closest('[data-composer-attachments]'));
       }
-      return /^remove (?:file|attachment|image|photo)(?: |$)/.test(label) || Boolean(node.closest('[data-testid*="chip"],[data-testid*="attachment"],[data-testid*="upload"]'));
+      const scoped = Boolean(node.closest('[data-testid*="chip"],[data-testid*="attachment"],[data-testid*="upload"]'));
+      const matchesLiteral = value => names.includes(value) || Array.from(receipts.values()).some(receipt => receipt.name === value) ||
+        globalThis.__oracleImageConversionObservation?.matchesLiteralName?.(value) === true;
+      return (${buildEnglishRemovalEvidenceExpression()})(node, label, scoped, matchesLiteral);
     });
     const currentControls = controls();
     // Provider collision renames may change this same Japanese removal button

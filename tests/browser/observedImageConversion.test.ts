@@ -1160,6 +1160,10 @@ test.each([
   ["reference.jpg", "Remove image: reference.jpg", "reference.jpg"],
   ["reference.jpg", "Remove file 1: reference(2).webp", "reference(2).webp"],
   ["image: reference.jpg", "Remove file 1: reference.webp", "reference.webp"],
+  ["removebg.png", "Remove file 1: removebg.png", "removebg.png"],
+  ["removebg.png", "Remove attachment: removebg(1).png", "removebg(1).png"],
+  ["removebg.png", "Remove photo: removebg.webp", "removebg.webp"],
+  ["remove reference.jpg", "Remove file 2: remove reference.jpg", "remove reference.jpg"],
 ] as const)(
   "parses the literal assignment name before stripping a UI noun/index prefix (%s, %s)",
   (original, label, expected) => {
@@ -1804,10 +1808,10 @@ function imageObserverFixture(composer: FakeElement) {
       result: { value: evaluate(expression) },
     })),
   } as unknown as ChromeClient["Runtime"];
-  const start = async () => {
-    const token = await captureImageConversionBaseline(runtime, ["reference.jpg"]);
+  const start = async (name = "reference.jpg") => {
+    const token = await captureImageConversionBaseline(runtime, [name]);
     expect(token).toBeDefined();
-    evaluate(buildMarkImageConversionAssignmentExpression("reference.jpg", "assignment"));
+    evaluate(buildMarkImageConversionAssignmentExpression(name, "assignment"));
     return token;
   };
   const sample = (records: unknown[]) => {
@@ -2001,5 +2005,44 @@ test.each([
       expect(tracker.observe(webp, 1000)).toEqual({ wait: true });
       expect(tracker.observe(webp, 3000)).toEqual({ wait: true });
     }
+  },
+);
+
+test.each([
+  ["do-not-remove-bg.jpg", "do-not-remove-bg.jpg", false],
+  ["do-not-remove-bg.jpg", "do-not-remove-bg(1).jpg", false],
+  ["remove reference.jpg", "remove reference.jpg", false],
+  ["do-not-remove-bg.jpg", "Click to remove do-not-remove-bg.jpg", true],
+  ["do-not-remove-bg.jpg", "attachment-remove-control", true],
+] as const)(
+  "filename-only grouping labels do not compete with the real removal action (%s, %s)",
+  async (original, wrapperLabel, secondAction) => {
+    const composer = new FakeElement("form", { "data-testid": "composer" }, [
+      new FakeElement("textarea", { id: "prompt-textarea" }),
+      new FakeElement("button", { "data-testid": "send-button" }),
+    ]);
+    const f = imageObserverFixture(composer);
+    // The helper's exact source in this exercise is normally reference.jpg;
+    // install the corresponding assignment for each literal filename instead.
+    const token = await f.start(original);
+    const removal = new FakeElement("button", { "aria-label": "Remove file 1: " + original });
+    const wrapper = new FakeElement(
+      "div",
+      {
+        "data-testid": "attachment-chip",
+        role: "group",
+        "aria-label": secondAction ? original : wrapperLabel,
+      },
+      [removal],
+    );
+    if (secondAction)
+      wrapper.append(new FakeElement("span", { role: "button", "aria-label": wrapperLabel }));
+    composer.append(wrapper);
+    const snapshot = f.sample([childRecord(composer, [wrapper], [])]);
+    expect(snapshot).toMatchObject({
+      composerId: token,
+      visibleRemovalNames: secondAction ? [original, ""] : [original],
+      invalidated: secondAction,
+    });
   },
 );

@@ -618,3 +618,43 @@ test.each(["reference.jpg", "reference(1).jpg"])(
     expect(f.action(["reference.jpg"])).toEqual([false]);
   },
 );
+
+test.each(["do-not-remove-bg.png", "remove reference.jpg", "removebg.png"])(
+  "ordinary owner evidence excludes filename-only wrapper and preview button for %s",
+  (name) => {
+    const f = fixture();
+    f.action([name], "begin", "owner");
+    const remove = new FakeElement("button", { "aria-label": "Remove file 1: " + name });
+    const preview = new FakeElement("button", { "aria-label": name });
+    const wrapper = new FakeElement(
+      "div",
+      { role: "group", "data-testid": "attachment-chip", "aria-label": name },
+      [preview, remove],
+    );
+    f.form.append(wrapper);
+    expect(f.action([], "confirm", "owner")).toBe(true);
+    expect(f.action([name])).toEqual([true]);
+    remove.remove();
+    expect(f.action([name])).toEqual([false]);
+  },
+);
+
+test("filename-only wrapper does not hide a second actual removal control", () => {
+  const f = fixture();
+  const name = "do-not-remove-bg.png";
+  f.action([name], "begin", "owner");
+  const remove = new FakeElement("button", { "aria-label": "Remove file 1: " + name });
+  const extra = new FakeElement("span", {
+    role: "button",
+    "aria-label": "Click to remove this file",
+  });
+  f.form.append(
+    new FakeElement(
+      "div",
+      { role: "group", "data-testid": "attachment-chip", "aria-label": name },
+      [remove, extra],
+    ),
+  );
+  expect(f.action([], "confirm", "owner")).toBe(false);
+  expect(f.action([name])).toEqual([false]);
+});

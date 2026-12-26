@@ -38,11 +38,27 @@ function buildRemovalNameParserExpression(): string {
       // literal/alias matcher takes precedence over a possible noun/index prefix.
       const bare = label.replace(/^remove\\s*/, '');
       if (matchesLiteralName?.(bare)) return bare;
-      // The provider also exposes indexed labels, e.g. "Remove file 1: reference.png".
-      return label.replace(/^remove (?:file|attachment|image|photo)(?: [0-9]+)?:\\s*/, '').replace(/^remove\\s*/, '');
+      // Strip one UI prefix only. The remaining literal filename can itself
+      // start with "remove", including after the indexed colon layout.
+      const indexedPrefix = label.match(/^remove (?:file|attachment|image|photo)(?: [0-9]+)?:\\s*/);
+      return indexedPrefix ? label.slice(indexedPrefix[0].length) : bare;
     }
     if (/ を削除$/.test(label) && japaneseScope) return label.replace(/ を削除$/, '');
     return null;
+  }`;
+}
+
+/** A scoped filename/preview label containing "remove" is not a removal
+ * action. Share the action classification with ordinary per-file evidence. */
+export function buildEnglishRemovalEvidenceExpression(): string {
+  return `(node, label, scoped, matchesLiteralName) => {
+    if (matchesLiteralName?.(label)) return false;
+    if (/^remove (?:file|attachment|image|photo)(?: |$)/.test(label)) return true;
+    if (!scoped) return false;
+    if (/^remove(?: |$)/.test(label)) return true;
+    // Preserve an otherwise opaque, actionable scoped removal label; an
+    // unparseable filename-labelled card or wrapper cannot attest a control.
+    return node.matches('button,[role="button"]') && /remove/i.test(label);
   }`;
 }
 
@@ -59,11 +75,14 @@ function buildRemovalControlNameExpression(): string {
     const japaneseScope = isButton && Boolean(node.closest('[data-composer-attachments]') ||
       target?.closest?.('[data-composer-attachments]') || historicalScope?.japanese);
     const label = raw.toLowerCase().replace(/\\s+/g, ' ').trim();
-    const englishEvidence = /remove/i.test(raw) && (/^remove (?:file|attachment|image|photo)(?: |$)/.test(label) ||
-      Boolean(node.closest('[data-testid*="chip"],[data-testid*="attachment"],[data-testid*="upload"]') ||
-        target?.closest?.('[data-testid*="chip"],[data-testid*="attachment"],[data-testid*="upload"]') || historicalScope?.chip));
-    if (!isButton && !englishEvidence) return null;
     const matchLiteral = globalThis.__oracleImageConversionObservation?.matchesLiteralName;
+    // A filename-only label must not be mistaken for a bare Remove command,
+    // including when the filename itself starts with the word Remove.
+    if (matchLiteral?.(label)) return null;
+    const scoped = Boolean(node.closest('[data-testid*="chip"],[data-testid*="attachment"],[data-testid*="upload"]') ||
+        target?.closest?.('[data-testid*="chip"],[data-testid*="attachment"],[data-testid*="upload"]') || historicalScope?.chip);
+    const englishEvidence = (${buildEnglishRemovalEvidenceExpression()})(node, label, scoped, matchLiteral);
+    if (!isButton && !englishEvidence) return null;
     const name = (${buildRemovalNameParserExpression()})(raw, japaneseScope, matchLiteral);
     return name === null && englishEvidence ? '' : name;
   }`;
