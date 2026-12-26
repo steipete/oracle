@@ -162,6 +162,7 @@ const imageCases = new Set([
   "image-batch-first-unknown",
   "image-pre-source-same-batch-replacement",
   "image-pre-source-same-batch-ambiguity",
+  "image-pre-source-editor-reparent",
   "image-pre-source-hidden-replacement",
   "image-pre-source-hidden-same",
   "image-pre-source-existing-hidden",
@@ -170,6 +171,9 @@ const imageCases = new Set([
   "image-noun-file-ordinary",
   "image-noun-attachment-webp",
   "image-label-init-webp",
+  "image-label-init-delayed-webp",
+  "image-label-init-delayed-loss-webp",
+  "image-label-init-delayed-reinsert-webp",
   "image-label-init-loss-webp",
   "image-label-bound-loss-webp",
   "image-supported-extra-role",
@@ -221,7 +225,7 @@ ${mode === "machine-work" ? '<button type="button" data-mode="work" data-state="
 ${mode === "localized-chat" ? '<button type="button" aria-pressed="true">Work</button>' : ""}
 <a class="__menu-item" href="/c/fixture-initial" aria-label="Synthetic Chat">Synthetic Chat</a>
 <aside><div data-state="uploading">Unrelated activity</div></aside>
-<main><div id="turns"></div>${mode.startsWith("image-fallback-") ? '<div id="fallback-composer">' : mode.startsWith("image-supported-root-scope-") ? '<form data-testid="composer-attachments">' : '<form data-testid="composer">'}${mode.startsWith("contenteditable") ? '<div id="prompt-textarea" contenteditable="true" role="textbox" data-placeholder="Ask anything"></div>' : '<textarea id="prompt-textarea" name="prompt-textarea" placeholder="Ask anything"></textarea>'}
+<main><div id="turns"></div>${mode.startsWith("image-fallback-") ? '<div id="fallback-composer">' : mode.startsWith("image-supported-root-scope-") ? '<form data-testid="composer-attachments">' : '<form data-testid="composer">'}${mode.startsWith("contenteditable") || mode === "image-pre-source-editor-reparent" ? '<div id="prompt-textarea" contenteditable="true" role="textbox" data-placeholder="Ask anything"></div>' : '<textarea id="prompt-textarea" name="prompt-textarea" placeholder="Ask anything"></textarea>'}
 <button type="button" ${mode.startsWith("generic-plus") ? 'id="unrelated-plus" aria-label="Add suggestion"' : 'id="composer-plus-btn"'} aria-expanded="false">+</button>
 <input id="upload" type="file"><div id="chips"></div><div id="progress" style="display:none" data-state="uploading">Uploading</div>
 <button type="button" ${mode === "missing-send" ? 'aria-label="Send prompt"' : 'data-testid="send-button"'} id="send">Send</button>${mode.startsWith("image-fallback-") ? "</div>" : "</form>"}</main>
@@ -229,7 +233,7 @@ ${mode === "localized-chat" ? '<button type="button" aria-pressed="true">Work</b
 const mode=${JSON.stringify(mode).replace(/</g, "\\u003c")};const imageMode=mode.startsWith('image-');const genericImageMode=mode.startsWith('image-generic-source-')||mode.startsWith('image-generic-progress-late-owner-');const genericOrdinaryMode=genericImageMode&&(mode.includes('-noun-')||mode.includes('-truncated-'));const genericOrdinaryLabel=mode==='image-generic-source-owned-truncated-wrong'?'unrelated…png':mode.includes('-noun-')?'attachment first.png':'fi…png';const firstLabelMode=mode.startsWith('image-first-label-');const unobservableFirst=mode.startsWith('image-first-label-unobservable-');const incompleteImageMode=mode.startsWith('image-incomplete-')||mode.startsWith('image-noun-')||mode.startsWith('image-initial-abbrev-chain-');const incompleteLabel=mode==='image-incomplete-stem-ordinary'?'first':mode.startsWith('image-noun-')?(mode.includes('-file-')?'file first.png':'attachment first.png'):'fi…png';const state={mode,assignments:[],sends:0,editorEnters:0,genericClicks:0,sendKeys:[],busy:false,focusRecoveries:0,secureContext:window.isSecureContext,labels:[]};
 const report=()=>fetch('/events/'+mode,{method:'POST',body:JSON.stringify(state)});
 const editor=document.querySelector('#prompt-textarea'), send=document.querySelector('#send'), progress=document.querySelector('#progress');
-if(mode.startsWith('contenteditable'))Object.defineProperty(editor,'value',{get(){return this.innerText;},set(value){this.textContent=value;}});
+if(mode.startsWith('contenteditable')||mode==='image-pre-source-editor-reparent')Object.defineProperty(editor,'value',{get(){return this.innerText;},set(value){this.textContent=value;}});
 let uploads=[];let busyTimer;
 function busy(){clearTimeout(busyTimer);state.busy=true;progress.style.display='block';report();busyTimer=setTimeout(()=>{state.busy=false;progress.style.display='none';report();},3500);}
 const fileInput=document.querySelector('#upload');
@@ -325,7 +329,7 @@ fileInput.onchange=async event=>{
      }
     };
     setTimeout(afterFirstLabelReceipt,25);
-   }else if(!genericImageMode){if(mode==='image-batch-first-unknown')state.labels.push('first-copy.png');rename(remove,file.name);}
+   }else if(!genericImageMode){if(mode==='image-batch-first-unknown')state.labels.push('first-copy.png');if(!mode.startsWith('image-label-init-delayed-'))rename(remove,file.name);}
    else if(genericOrdinaryMode){
     state.displayedName=file.name;state.labels.push('<generic>');report();
     const transition=()=>{
@@ -461,6 +465,11 @@ fileInput.onchange=async event=>{
       else{const until=Date.now()+5000;const verifyOwner=()=>{if([...(globalThis.__oracleAttachmentEvidence?.values()??[])].some(e=>e.control===remove)){state.actualOwnerConfirmed=true;report();setTimeout(relabel,120);}else if(Date.now()<until)setTimeout(verifyOwner,25);};setTimeout(verifyOwner,25);}
     }else setTimeout(relabel,500);
    }
+   if(mode.startsWith('image-label-init-delayed-')){
+    state.initialMountUnlabelled=!remove.hasAttribute('aria-label');report();
+    if(mode.endsWith('-reinsert-webp'))setTimeout(()=>{remove.remove();tile.append(remove);state.unlabelledMountInterrupted=true;report();},65);
+    setTimeout(()=>{rename(remove,file.name);state.delayedInitialLabel=true;report();const until=Date.now()+5000;const owner=()=>{if([...(globalThis.__oracleAttachmentEvidence?.values()??[])].some(e=>e.control===remove)){state.delayedLabelOwnerConfirmed=true;report();if(mode.endsWith('-loss-webp')){remove.removeAttribute('aria-label');rename(remove,file.name);state.initialLabelLoss=true;report();}setTimeout(()=>rename(remove,'first.webp'),350);}else if(Date.now()<until)setTimeout(owner,25);};setTimeout(owner,25);},200);
+   }
    if(mode==='image-label-init-webp'||mode==='image-label-init-loss-webp'||mode==='image-label-bound-loss-webp'){
     if(mode==='image-label-init-loss-webp'){remove.removeAttribute('aria-label');rename(remove,file.name);state.initialLabelLoss=true;report();}
     if(mode==='image-label-bound-loss-webp')setTimeout(()=>{remove.removeAttribute('aria-label');rename(remove,file.name);state.boundLabelLoss=true;report();},300);
@@ -506,6 +515,9 @@ fileInput.onchange=async event=>{
     setTimeout(()=>rename(remove,'first.webp'),500);
    }
    if(mode==='image-batch-first-unknown')setTimeout(()=>rename(remove,'first.webp'),500);
+   if(mode==='image-pre-source-editor-reparent'){
+    const second=tile.cloneNode(true),other=second.querySelector('button');document.querySelector('#chips').append(second);rename(other,file.name);editor.append(remove);state.reparentedOriginalInEditor=remove.isConnected&&editor.contains(remove);report();setTimeout(()=>rename(other,'first.webp'),500);
+   }
    if(mode==='image-pre-source-same-batch-replacement'||mode==='image-pre-source-same-batch-ambiguity'){
     const second=tile.cloneNode(true),other=second.querySelector('button');document.querySelector('#chips').append(second);rename(other,file.name);
     const replaced=mode.endsWith('replacement');(replaced?tile:second).remove();state.sameBatchAmbiguous=true;state.labels.push(replaced?'<original-removed>':'<duplicate-removed>');report();
@@ -946,6 +958,9 @@ try {
           "image-batch-first-unknown",
           "image-pre-source-same-batch-replacement",
           "image-pre-source-same-batch-ambiguity",
+          "image-pre-source-editor-reparent",
+          "image-label-init-delayed-loss-webp",
+          "image-label-init-delayed-reinsert-webp",
           "image-pre-source-hidden-replacement",
           "image-pre-source-existing-hidden",
           "image-literal-image-stripped-webp",
@@ -983,7 +998,15 @@ try {
         assert.equal(state.sendKeys.length, 1, JSON.stringify(state));
         assert.match(output, /ORACLE_ATTACHMENT_CLI_OK/);
       }
-      if (refused)
+      // This same-batch physical replacement can be refused even before
+      // completion polling sees it. Both errors must still have exact
+      // assignment, replacement fixture evidence, no staging and Send=0.
+      if (refused && run.mode === "image-pre-source-same-batch-replacement") {
+        assert.match(
+          output,
+          /Attachments did not finish uploading before timeout|Attachment did not appear in ChatGPT composer/,
+        );
+      } else if (refused)
         assert.match(
           output,
           run.mode === "image-gap-replacement" ||
@@ -1030,8 +1053,10 @@ try {
             run.mode === "image-batch-optimized-aba" ||
             run.mode === "image-batch-source-aba" ||
             run.mode === "image-batch-first-unknown" ||
-            run.mode === "image-pre-source-same-batch-replacement" ||
             run.mode === "image-pre-source-same-batch-ambiguity" ||
+            run.mode === "image-pre-source-editor-reparent" ||
+            run.mode === "image-label-init-delayed-loss-webp" ||
+            run.mode === "image-label-init-delayed-reinsert-webp" ||
             run.mode === "image-pre-source-hidden-replacement" ||
             run.mode === "image-pre-source-existing-hidden" ||
             run.mode === "image-literal-image-stripped-webp" ||
@@ -1489,6 +1514,27 @@ try {
           else {
             assert.deepEqual(state.sentFiles, ["first.png"]);
             assert.doesNotMatch(output, /Verified image optimization/);
+          }
+        } else if (run.mode === "image-pre-source-editor-reparent") {
+          assert.equal(state.reparentedOriginalInEditor, true);
+          assert.deepEqual(state.labels, ["first.png", "first.png", "first.webp"]);
+          assert.equal(state.sends, 0);
+        } else if (run.mode.startsWith("image-label-init-delayed-")) {
+          assert.equal(state.initialMountUnlabelled, true);
+          assert.equal(state.delayedInitialLabel, true);
+          assert.equal(state.delayedLabelOwnerConfirmed, true);
+          if (run.mode.endsWith("-reinsert-webp"))
+            assert.equal(state.unlabelledMountInterrupted, true);
+          assert.deepEqual(
+            state.labels,
+            run.mode.endsWith("-loss-webp")
+              ? ["first.png", "first.png", "first.webp"]
+              : ["first.png", "first.webp"],
+          );
+          if (refused) assert.equal(state.sends, 0);
+          else {
+            assert.deepEqual(state.sentFiles, ["first.webp"]);
+            assert.match(output, /Verified image optimization/);
           }
         } else if (run.mode.startsWith("image-label-")) {
           assert.deepEqual(

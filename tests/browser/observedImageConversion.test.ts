@@ -2160,3 +2160,155 @@ test.each(["scoped", "outside", "unsupported", "continuous"])(
     expect(state).toMatchObject({ composerId: token, invalidated: mode === "scoped" });
   },
 );
+
+test.each([true, false])(
+  "history uses the recorded removal parent, not a later rich-text editor parent (original outside=%s)",
+  async (outside) => {
+    const editor = new FakeElement("div", {
+      id: "prompt-textarea",
+      contenteditable: "true",
+      role: "textbox",
+    });
+    const chip = new FakeElement("div", { "data-testid": "attachment-chip" });
+    const composer = new FakeElement("form", { "data-testid": "composer" }, [
+      editor,
+      chip,
+      new FakeElement("button", { "data-testid": "send-button" }),
+    ]);
+    const fixture = imageObserverFixture(composer);
+    const token = await fixture.start();
+    const a = new FakeElement("button", { "aria-label": "Remove file 1: reference.jpg" });
+    const b = new FakeElement("button", { "aria-label": "Remove file 1: reference.jpg" });
+    const originalParent = outside ? chip : editor;
+    originalParent.append(a);
+    chip.append(b);
+    const records = [childRecord(originalParent, [a], []), childRecord(chip, [b], [])];
+    if (outside) {
+      a.remove();
+      editor.append(a);
+      records.push(childRecord(chip, [], [a]), childRecord(editor, [a], []));
+    }
+    expect(a.isConnected).toBe(true);
+    const snapshot = fixture.sample(records);
+    expect(snapshot).toMatchObject({
+      composerId: token,
+      visibleRemovalNames: ["reference.jpg"],
+      invalidated: outside,
+    });
+    b.setAttribute("aria-label", "Remove reference.webp");
+    if (outside) expect(fixture.sample([])).toMatchObject({ invalidated: true });
+  },
+);
+
+test.each([
+  "continuous",
+  "preexisting",
+  "interrupted",
+  "label-loss",
+  "unrecognized-label",
+] as const)(
+  "a fresh unlabelled physical mount across deliveries permits only a true first label (%s)",
+  async (mode) => {
+    const source = new FakeElement("button");
+    const chip = new FakeElement(
+      "div",
+      { "data-testid": "attachment-chip" },
+      mode === "preexisting" ? [source] : [],
+    );
+    const composer = new FakeElement("form", { "data-testid": "composer" }, [
+      new FakeElement("textarea", { id: "prompt-textarea" }),
+      chip,
+      new FakeElement("button", { "data-testid": "send-button" }),
+    ]);
+    const f = imageObserverFixture(composer);
+    const token = await f.start();
+    if (mode !== "preexisting") {
+      chip.append(source);
+      expect(f.sample([childRecord(chip, [source], [])])).toMatchObject({
+        visibleRemovalNames: [],
+        invalidated: false,
+      });
+    }
+    if (mode === "interrupted") {
+      source.remove();
+      f.sample([childRecord(chip, [], [source])]);
+      chip.append(source);
+      f.sample([childRecord(chip, [source], [])]);
+    }
+    if (mode === "unrecognized-label") {
+      source.setAttribute("aria-label", "Open file");
+      f.sample([
+        { type: "attributes", attributeName: "aria-label", target: source, oldValue: null },
+      ]);
+      source.setAttribute("aria-label", "");
+      f.sample([
+        { type: "attributes", attributeName: "aria-label", target: source, oldValue: "Open file" },
+      ]);
+    }
+    source.setAttribute("aria-label", "Remove file 1: reference.jpg");
+    const progress = new FakeElement("div", { "data-state": "uploading" });
+    composer.append(progress);
+    const sample = f.sample([
+      {
+        type: "attributes",
+        attributeName: "aria-label",
+        target: source,
+        oldValue: mode === "unrecognized-label" ? "" : null,
+      },
+      childRecord(composer, [progress], []),
+    ]);
+    const seen = f.renderer.__oracleImageConversionObservation as {
+      unavailable: boolean;
+      sourceNameSeen: boolean;
+      sourceProcessingSeen: boolean;
+      invalidated: boolean;
+      control: unknown;
+    };
+    if (mode !== "continuous" && mode !== "label-loss") {
+      expect(seen.sourceProcessingSeen).toBe(false);
+      expect(seen.unavailable || seen.invalidated).toBe(true);
+      return;
+    }
+    expect(sample).toMatchObject({
+      composerId: token,
+      visibleRemovalNames: ["reference.jpg"],
+      sourceAttributed: true,
+      uploading: true,
+      invalidated: false,
+    });
+    expect(seen.control).toBe(source);
+    expect(seen.sourceProcessingSeen).toBe(true);
+    if (mode === "label-loss") {
+      source.setAttribute("aria-label", "Remove reference.jpg");
+      f.sample([
+        {
+          type: "attributes",
+          attributeName: "aria-label",
+          target: source,
+          oldValue: "Remove file 1: reference.jpg",
+        },
+        { type: "attributes", attributeName: "aria-label", target: source, oldValue: null },
+      ]);
+      expect(seen.invalidated).toBe(true);
+      return;
+    }
+    source.setAttribute("aria-label", "Remove reference.webp");
+    progress.remove();
+    const converted = f.sample([
+      {
+        type: "attributes",
+        attributeName: "aria-label",
+        target: source,
+        oldValue: "Remove file 1: reference.jpg",
+      },
+      childRecord(composer, [], [progress]),
+    ]);
+    expect(converted).toMatchObject({
+      visibleRemovalNames: ["reference.webp"],
+      sourceAttributed: true,
+      uploading: false,
+      invalidated: false,
+      controlId: sample?.controlId,
+    });
+  },
+);

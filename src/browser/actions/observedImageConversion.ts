@@ -73,10 +73,10 @@ export function buildEnglishRemovalEvidenceExpression(): string {
 function buildRemovalControlNameExpression(): string {
   return `(node, raw, target = node, historicalScope) => {
     if (!(node instanceof HTMLElement) || typeof raw !== 'string' || historicalScope?.editor ||
-        node.closest('textarea,[contenteditable="true"]') ||
+        (!historicalScope?.recordedRemoval && node.closest('textarea,[contenteditable="true"]')) ||
         target?.closest?.('textarea,[contenteditable="true"]')) return null;
     const isButton = node.matches('button');
-    const japaneseScope = isButton && Boolean(node.closest('[data-composer-attachments]') ||
+    const japaneseScope = isButton && Boolean((!historicalScope?.recordedRemoval && node.closest('[data-composer-attachments]')) ||
       target?.closest?.('[data-composer-attachments]') || historicalScope?.japanese);
     const label = raw.toLowerCase().replace(/\\s+/g, ' ').trim();
     const matchLiteral = globalThis.__oracleImageConversionObservation?.matchesLiteralName;
@@ -84,7 +84,7 @@ function buildRemovalControlNameExpression(): string {
     // Remove-prefixed label that could be another file's actual command.
     // A preview button with that ambiguous label is deliberately fail-closed.
     if (matchLiteral?.(label) && !(node.matches('button,[role="button"]') && /^remove(?: |$)/.test(label))) return null;
-    const scoped = Boolean(node.closest('[data-testid*="chip"],[data-testid*="attachment"],[data-testid*="upload"]') ||
+    const scoped = Boolean((!historicalScope?.recordedRemoval && node.closest('[data-testid*="chip"],[data-testid*="attachment"],[data-testid*="upload"]')) ||
         target?.closest?.('[data-testid*="chip"],[data-testid*="attachment"],[data-testid*="upload"]') || historicalScope?.chip);
     const englishEvidence = (${buildEnglishRemovalEvidenceExpression()})(node, label, scoped, matchLiteral);
     if (!isButton && !englishEvidence) return null;
@@ -205,11 +205,12 @@ function buildInstallImageConversionObservationExpression(original: string, toke
       ordinaryOnlyName: null, ordinaryReceiptControl: null, matchesOrdinarySource: name => ordinaryPattern.test(name),
       matchesLiteralName: name => ordinaryPattern.test(name) || webpPattern.test(name),
       preSourceControl: null, beforeControls: new Set(),
+      freshUnlabelled: new WeakSet(), retiredUnlabelled: new WeakSet(),
     };
     // MutationRecord nodes can be detached or hidden by the time the observer
     // runs. Keep physical identity for continuity only; never use structural
     // presence as the visible source/progress/ready proof required to send.
-    const controlsIn = (root, target, records = [], historicalScopeFor) => {
+    const controlsIn = (root, target, records = [], historicalScopeFor, recordedRemoval = false) => {
       const candidates = new Set([
         ...(root?.matches?.('[aria-label]') ? [root] : []),
         ...Array.from(root?.querySelectorAll?.('[aria-label]') ?? []),
@@ -221,7 +222,7 @@ function buildInstallImageConversionObservationExpression(original: string, toke
         const labels = [node.getAttribute('aria-label'), ...records.filter(record =>
           record.type === 'attributes' && record.attributeName === 'aria-label' && record.target === node)
           .map(record => record.oldValue)];
-        const historicalScope = historicalScopeFor?.(node, target);
+        const historicalScope = historicalScopeFor?.(node, target, recordedRemoval ? root : undefined);
         return labels.some(label => removalControlName(node, label, target, historicalScope) !== null);
       });
     };
@@ -276,8 +277,8 @@ function buildInstallImageConversionObservationExpression(original: string, toke
         flags.japanese ||= japanese;
         oldAttachmentScope.set(record.target, flags);
       }
-      const historicalScopeFor = (node, target) => {
-        const flags = {chip:false,japanese:false,editor:false};
+      const historicalScopeFor = (node, target, removedRoot) => {
+        const flags = {chip:false,japanese:false,editor:false,recordedRemoval:Boolean(removedRoot)};
         const pending = [node,target], visited = new Set();
         while (pending.length) {
           const ancestor = pending.pop();
@@ -291,6 +292,14 @@ function buildInstallImageConversionObservationExpression(original: string, toke
           // scope. Read its flags, then stop: unrelated outer ancestors
           // are not part of this assignment's historical scope.
           if (ancestor === seen.composer) continue;
+          // For an actual removedNodes subtree, its current parent may now be
+          // the rich-text editor. Follow the recorded removal edge instead.
+          // Preserve the editor exclusion when the recorded parent is itself
+          // inside the editor; use this ancestry only to reject lost controls.
+          if (ancestor === removedRoot) {
+            pending.push(target);
+            continue;
+          }
           if (ancestor.parentElement && scopeInBatch(ancestor.parentElement)) pending.push(ancestor.parentElement);
           for (const parent of historicalParents.get(ancestor) || []) pending.push(parent);
         }
@@ -302,7 +311,7 @@ function buildInstallImageConversionObservationExpression(original: string, toke
           for (const node of controlsIn(root, record.target, records, historicalScopeFor))
             if (!seen.beforeControls.has(node)) added.add(node);
         for (const root of Array.from(record.removedNodes || []))
-          for (const node of controlsIn(root, record.target, records, historicalScopeFor))
+          for (const node of controlsIn(root, record.target, records, historicalScopeFor, true))
             if (!seen.beforeControls.has(node)) removed.add(node);
       }
       // A previously mounted, named role-button can transiently gain (then
@@ -373,6 +382,31 @@ function buildInstallImageConversionObservationExpression(original: string, toke
         // hidden; a lost candidate or another physical control is ambiguous.
         const hadPreSourceControl = seen.preSourceControl !== null;
         const {added, removed, scoped} = structuralHistory(records);
+        // A fresh action may mount without aria-label and receive its first
+        // label in a separate observer delivery. Track only the identities of
+        // real scoped mount records (not every pre-existing unlabelled button).
+        // This is only eligibility for ignoring its first null oldValue, not
+        // attribution, progress, readiness or visibility.
+        const potentialActions = root => [
+          ...(root?.matches?.('button,[role="button"]') ? [root] : []),
+          ...Array.from(root?.querySelectorAll?.('button,[role="button"]') ?? []),
+        ];
+        for (const record of scoped) {
+          for (const root of Array.from(record.removedNodes || [])) {
+            for (const action of potentialActions(root)) {
+              seen.freshUnlabelled.delete(action);
+              seen.retiredUnlabelled.add(action);
+            }
+          }
+          for (const root of Array.from(record.addedNodes || [])) {
+            for (const action of potentialActions(root)) {
+              if (!seen.retiredUnlabelled.has(action) && action.isConnected &&
+                  seen.composer.contains(action) && !action.closest('textarea,[contenteditable="true"]') &&
+                  !action.hasAttribute('aria-label') && labelRecords(action).length === 0)
+                seen.freshUnlabelled.add(action);
+            }
+          }
+        }
         if (removed.size || added.size > 1 || (seen.preSourceControl &&
             (!seen.preSourceControl.isConnected || !seen.composer.contains(seen.preSourceControl) ||
              (added.size === 1 && !added.has(seen.preSourceControl))))) {
@@ -405,7 +439,8 @@ function buildInstallImageConversionObservationExpression(original: string, toke
             const mountIndex = records.findIndex(record => scoped.has(record) &&
               Array.from(record.addedNodes || []).some(node => node === first.node || node.contains?.(first.node)));
             const labelIndex = records.indexOf(firstLabelRecord);
-            if (firstLabelRecord?.oldValue === null && mountIndex >= 0 && mountIndex < labelIndex)
+            if (firstLabelRecord?.oldValue === null && !seen.retiredUnlabelled.has(first.node) &&
+                (seen.freshUnlabelled.has(first.node) || (mountIndex >= 0 && mountIndex < labelIndex)))
               freshlyInitializedControl = first.node;
           }
           // The very first mounted control may already have been relabelled
@@ -428,6 +463,13 @@ function buildInstallImageConversionObservationExpression(original: string, toke
                  !seen.control.isConnected) {
         seen.invalidated = true;
         return;
+      }
+      for (const record of records) {
+        if (record.type === 'attributes' && record.attributeName === 'aria-label' &&
+            seen.freshUnlabelled.has(record.target)) {
+          seen.freshUnlabelled.delete(record.target);
+          seen.retiredUnlabelled.add(record.target);
+        }
       }
       // Continue tracking the label after the Node completion wait returns:
       // a same physical node with a changed/reverted label cannot inherit the receipt.
