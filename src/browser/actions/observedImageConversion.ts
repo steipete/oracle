@@ -273,7 +273,6 @@ export class ImageConversionTracker {
   private displayedName: string | undefined;
   private readySince: number | undefined;
   private controlId: string | undefined;
-  private ordinaryCompleted = false;
 
   constructor(
     private readonly originalName: string,
@@ -290,9 +289,9 @@ export class ImageConversionTracker {
     }
     const names = snapshot?.visibleRemovalNames ?? [];
     const name = names.length === 1 ? names[0] : undefined;
-    const sameComposer = Boolean(
-      this.baselineId && snapshot?.composerId === this.baselineId && snapshot.state !== "missing",
-    );
+    // The Send button may unmount while the same image control and composer
+    // remain continuously present. This affects readiness, not identity.
+    const sameComposer = Boolean(this.baselineId && snapshot?.composerId === this.baselineId);
 
     if (this.phase === "unarmed") {
       if (sameComposer && name === this.originalName && snapshot?.uploading && snapshot.controlId) {
@@ -325,15 +324,13 @@ export class ImageConversionTracker {
     if (this.phase === "source" || this.phase === "ordinary") {
       const sameExtension = imageAliasOf(this.originalName, name, "same");
       if (sameExtension) {
-        if (this.phase === "ordinary" && this.ordinaryCompleted && snapshot.uploading) {
-          return invalidate();
-        }
         // Preserve ordinary same-extension provider collision renames. They
         // belong to the existing readiness matcher, not the WebP receipt path.
         if (name !== this.originalName || this.phase === "ordinary" || !snapshot.uploading) {
           this.phase = "ordinary";
-          this.ordinaryCompleted = !snapshot.uploading;
         }
+        // An unchanged control can report upload progress again after a
+        // brief idle. The ordinary readiness loop resets its stability timer.
         return { wait: snapshot.uploading };
       }
       if (this.phase !== "source" || !imageAliasOf(this.originalName, name, "webp")) {

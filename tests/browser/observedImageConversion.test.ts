@@ -446,3 +446,100 @@ test("a same-named converted control with another physical identity cannot be ve
   await vi.advanceTimersByTimeAsync(6_000);
   await assertion;
 });
+
+test("a temporary missing Send does not invalidate the same continuously observed image", async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(0);
+  const states = [
+    observation(["reference.jpg"], true),
+    observation(["reference.jpg"], true, "one-composer", "missing"),
+    observation(["reference.webp"], false, "one-composer", "missing"),
+    observation(["reference.webp"], false),
+    observation(["reference.webp"], false, "one-composer", "missing"),
+    observation(["reference.webp"], false),
+  ];
+  const runtime = {
+    evaluate: vi.fn(async () => ({
+      result: { value: states[Math.min(Math.floor(Date.now() / 500), states.length - 1)] },
+    })),
+  } as unknown as ChromeClient["Runtime"];
+  let resolved = false;
+  const result = waitForAttachmentCompletion(
+    runtime,
+    6_000,
+    ["reference.jpg"],
+    undefined,
+    "one-composer",
+  ).then((value) => {
+    resolved = true;
+    return value;
+  });
+  const assertion = expect(result).resolves.toEqual({
+    originalName: "reference.jpg",
+    displayedName: "reference.webp",
+    receipt: { composerId: "one-composer", controlId: "source-control" },
+  });
+  await vi.advanceTimersByTimeAsync(4_000);
+  // Ready at 1.5s, then missing at 2s, ready again at 2.5s: no receipt
+  // until >1.5s has elapsed since the last recovery.
+  expect(resolved).toBe(false);
+  await vi.advanceTimersByTimeAsync(2_500);
+  await assertion;
+});
+
+test("unconverted source completes normally after Send temporarily unmounts", async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(0);
+  const states = [
+    observation(["reference.jpg"], true),
+    observation(["reference.jpg"], true, "one-composer", "missing"),
+    observation(["reference.jpg"], false),
+  ];
+  const runtime = {
+    evaluate: vi.fn(async () => ({
+      result: { value: states[Math.min(Math.floor(Date.now() / 500), states.length - 1)] },
+    })),
+  } as unknown as ChromeClient["Runtime"];
+  const result = waitForAttachmentCompletion(
+    runtime,
+    5_000,
+    ["reference.jpg"],
+    undefined,
+    "one-composer",
+  );
+  const assertion = expect(result).resolves.toBeUndefined();
+  await vi.advanceTimersByTimeAsync(6_000);
+  await assertion;
+});
+
+test("ordinary unchanged image remains valid when its upload progress restarts", async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(0);
+  const states = [
+    observation(["reference.png"], true),
+    observation(["reference.png"], false),
+    observation(["reference.png"], true),
+    observation(["reference.png"], false),
+  ];
+  const runtime = {
+    evaluate: vi.fn(async () => ({
+      result: { value: states[Math.min(Math.floor(Date.now() / 500), states.length - 1)] },
+    })),
+  } as unknown as ChromeClient["Runtime"];
+  let resolved = false;
+  const result = waitForAttachmentCompletion(
+    runtime,
+    5_000,
+    ["reference.png"],
+    undefined,
+    "one-composer",
+  ).then((value) => {
+    resolved = true;
+    return value;
+  });
+  const assertion = expect(result).resolves.toBeUndefined();
+  await vi.advanceTimersByTimeAsync(2_500);
+  expect(resolved).toBe(false);
+  await vi.advanceTimersByTimeAsync(3_500);
+  await assertion;
+});

@@ -35,6 +35,8 @@ const observations = new Map();
 const files = ["first.png", "second.png"];
 const imageCases = new Set([
   "image-fast-webp",
+  "image-send-remount",
+  "image-progress-restart",
   "image-collision",
   "image-gap-replacement",
   "image-insecure-http",
@@ -82,7 +84,11 @@ fileInput.onchange=async event=>{
   if(imageMode){
    const rename=(control,name)=>{control.setAttribute('aria-label','Remove file 1: '+name);state.labels.push(name);state.displayedName=name;report();};
    rename(remove,file.name);
-   if(mode==='image-fast-webp')setTimeout(()=>rename(remove,'first(1).webp'),100);
+   if(mode==='image-fast-webp'||mode==='image-send-remount')setTimeout(()=>rename(remove,'first(1).webp'),100);
+   if(mode==='image-send-remount'){
+    setTimeout(()=>{send.remove();state.sendTemporarilyMissing=true;report();},180);
+    setTimeout(()=>{document.querySelector('form').append(send);state.sendRemounted=true;report();},850);
+   }
    if(mode==='image-collision')setTimeout(()=>rename(remove,'first(1).png'),100);
    if(mode==='image-gap-replacement'){
     setTimeout(()=>{tile.remove();state.labels.push('<empty>');report();},180);
@@ -95,6 +101,10 @@ fileInput.onchange=async event=>{
   }
  }
  event.target.value='';busy();
+ if(mode==='image-progress-restart'){
+  setTimeout(()=>{state.busy=false;progress.style.display='none';state.progressBrieflyIdle=true;report();},800);
+  setTimeout(()=>{state.busy=true;progress.style.display='block';state.progressRestarted=true;report();},1500);
+ }
  if(state.assignments.length===(mode==='project-switch-first'?1:2)){
   if(mode.startsWith('project-switch'))history.replaceState({},'', '/g/project-b/project?mode='+mode);
   if(mode==='same-conversation')history.replaceState({},'', '/g/project-a/project/c/fixture-initial?mode='+mode);
@@ -463,7 +473,11 @@ try {
       assert.equal(meta.status, refused ? "error" : "completed");
       if (imageCases.has(run.mode)) {
         assert.equal(state.assignments.length, 1);
-        if (run.mode === "image-fast-webp") {
+        if (run.mode === "image-fast-webp" || run.mode === "image-send-remount") {
+          if (run.mode === "image-send-remount") {
+            assert.equal(state.sendTemporarilyMissing, true);
+            assert.equal(state.sendRemounted, true);
+          }
           assert.deepEqual(state.labels, ["first.png", "first(1).webp"]);
           assert.deepEqual(state.sentFiles, ["first(1).webp"]);
           assert.match(output, /Verified image optimization/);
@@ -473,6 +487,10 @@ try {
         } else if (run.mode === "image-gap-replacement") {
           assert.deepEqual(state.labels, ["first.png", "<empty>", "first.png", "first.webp"]);
           assert.equal(state.sends, 0);
+        } else if (run.mode === "image-progress-restart") {
+          assert.equal(state.progressBrieflyIdle, true);
+          assert.equal(state.progressRestarted, true);
+          assert.deepEqual(state.sentFiles, ["first.png"]);
         } else if (run.mode === "image-insecure-http") {
           assert.equal(state.secureContext, false);
           assert.deepEqual(state.sentFiles, ["first.png"]);
