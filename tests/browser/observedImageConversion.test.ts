@@ -2455,3 +2455,142 @@ test.each([false, true])(
     });
   },
 );
+
+test.each([true, false])(
+  "a detached scoped opaque control retains the role it actually had at removal (%s)",
+  async (wasAction) => {
+    const wrapper = new FakeElement("div", { "data-testid": "attachment-chip" });
+    const composer = new FakeElement("form", { "data-testid": "composer" }, [
+      new FakeElement("textarea", { id: "prompt-textarea" }),
+      new FakeElement("button", { "data-testid": "send-button" }),
+      wrapper,
+    ]);
+    const f = imageObserverFixture(composer);
+    const token = await f.start();
+    const a = new FakeElement("span", {
+      role: wasAction ? "button" : "group",
+      "aria-label": "Click to remove this file",
+    });
+    const b = new FakeElement("button", { "aria-label": "Remove file 1: reference.jpg" });
+    wrapper.append(a);
+    a.remove();
+    a.setAttribute("role", wasAction ? "group" : "button");
+    composer.append(b);
+    const observed = f.sample([
+      childRecord(wrapper, [a], []),
+      childRecord(wrapper, [], [a]),
+      {
+        type: "attributes",
+        attributeName: "role",
+        target: a,
+        oldValue: wasAction ? "button" : "group",
+      },
+      childRecord(composer, [b], []),
+    ]);
+    expect(observed).toMatchObject({ composerId: token, invalidated: wasAction });
+  },
+);
+
+test.each([
+  ["false", "true", true],
+  ["true", "false", false],
+] as const)(
+  "attribute-only transient control uses editor ancestry as of its recorded label (%s→%s)",
+  async (initial, final, invalidated) => {
+    const a = new FakeElement("span", { role: "button" });
+    const wrapper = new FakeElement(
+      "div",
+      {
+        "data-testid": "attachment-chip",
+        contenteditable: initial,
+      },
+      [a],
+    );
+    const composer = new FakeElement("form", { "data-testid": "composer" }, [
+      new FakeElement("textarea", { id: "prompt-textarea" }),
+      new FakeElement("button", { "data-testid": "send-button" }),
+      wrapper,
+    ]);
+    const f = imageObserverFixture(composer);
+    const token = await f.start();
+    a.setAttribute("aria-label", "Remove reference.jpg");
+    a.removeAttribute("aria-label");
+    wrapper.setAttribute("contenteditable", final);
+    const b = new FakeElement("button", { "aria-label": "Remove file 1: reference.jpg" });
+    composer.append(b);
+    const observed = f.sample([
+      { type: "attributes", attributeName: "aria-label", target: a, oldValue: null },
+      {
+        type: "attributes",
+        attributeName: "aria-label",
+        target: a,
+        oldValue: "Remove reference.jpg",
+      },
+      { type: "attributes", attributeName: "contenteditable", target: wrapper, oldValue: initial },
+      childRecord(composer, [b], []),
+    ]);
+    expect(a.isConnected).toBe(true);
+    expect(observed).toMatchObject({ composerId: token, invalidated });
+  },
+);
+
+test.each([
+  "image: reference",
+  "image: reference(1)",
+  "file 1: reference",
+  "attachment: reference (2-1)",
+])(
+  "literal prefixed extensionless basename stays ordinary-only on the same physical control (%s)",
+  async (stem) => {
+    const original = stem.replace(/\s*\([0-9-]+\)$/, "") + ".jpg";
+    const composer = new FakeElement("form", { "data-testid": "composer" }, [
+      new FakeElement("textarea", { id: "prompt-textarea" }),
+      new FakeElement("button", { "data-testid": "send-button" }),
+    ]);
+    const f = imageObserverFixture(composer);
+    const token = await f.start(original);
+    const a = new FakeElement("button", { "aria-label": "Remove " + original });
+    composer.append(a);
+    const initial = f.sample([childRecord(composer, [a], [])]);
+    a.setAttribute("aria-label", "Remove " + stem);
+    const ordinary = f.sample([
+      {
+        type: "attributes",
+        attributeName: "aria-label",
+        target: a,
+        oldValue: "Remove " + original,
+      },
+    ]);
+    expect(ordinary).toMatchObject({
+      composerId: token,
+      controlId: initial?.controlId,
+      visibleRemovalNames: [stem],
+      ordinaryOnlyName: stem,
+      invalidated: false,
+    });
+    a.setAttribute("aria-label", "Remove " + original.replace(/\.jpg$/, ".webp"));
+    expect(
+      f.sample([
+        { type: "attributes", attributeName: "aria-label", target: a, oldValue: "Remove " + stem },
+      ]),
+    ).toMatchObject({ invalidated: true });
+  },
+);
+
+test("literal extensionless parser cannot hide a separate scoped remove affordance", async () => {
+  const composer = new FakeElement("form", { "data-testid": "composer" }, [
+    new FakeElement("textarea", { id: "prompt-textarea" }),
+    new FakeElement("button", { "data-testid": "send-button" }),
+  ]);
+  const f = imageObserverFixture(composer);
+  const token = await f.start("remove reference.jpg");
+  const a = new FakeElement("button", { "aria-label": "Remove file 1: remove reference.jpg" });
+  const b = new FakeElement("span", { "aria-label": "Remove reference" });
+  const wrapper = new FakeElement("div", { "data-testid": "attachment-chip" }, [a, b]);
+  composer.append(wrapper);
+  expect(f.sample([childRecord(composer, [wrapper], [])])).toMatchObject({
+    composerId: token,
+    visibleRemovalNames: ["remove reference.jpg", "reference"],
+    invalidated: true,
+  });
+});

@@ -28,7 +28,7 @@ export interface VerifiedImageConversion {
 
 /** Parse both current labels and MutationRecord old values identically. */
 function buildRemovalNameParserExpression(): string {
-  return `(raw, japaneseScope, matchesLiteralName) => {
+  return `(raw, japaneseScope, matchesLiteralName, matchesLiteralStem) => {
     if (typeof raw !== 'string') return null;
     const label = raw.toLowerCase().replace(/\\s+/g, ' ').trim();
     if (/^remove(?: |$)/.test(label)) {
@@ -37,7 +37,7 @@ function buildRemovalNameParserExpression(): string {
       // basenames, not necessarily UI metadata. The active assignment's strict
       // literal/alias matcher takes precedence over a possible noun/index prefix.
       const bare = label.replace(/^remove\\s*/, '');
-      if (matchesLiteralName?.(bare)) return bare;
+      if (matchesLiteralName?.(bare) || matchesLiteralStem?.(bare)) return bare;
       // Strip one UI prefix only. The remaining literal filename can itself
       // start with "remove", including after the indexed colon layout.
       const indexedPrefix = label.match(/^remove (?:file|attachment|image|photo)(?: [0-9]+)?:\\s*/);
@@ -51,18 +51,19 @@ function buildRemovalNameParserExpression(): string {
 /** A scoped filename/preview label containing "remove" is not a removal
  * action. Share the action classification with ordinary per-file evidence. */
 export function buildEnglishRemovalEvidenceExpression(): string {
-  return `(node, label, scoped, matchesLiteralName) => {
+  return `(node, label, scoped, matchesLiteralName, historicalActionable) => {
+    const actionable = historicalActionable ?? node.matches('button,[role="button"]');
     // A non-actionable literal filename wrapper is not a removal control.
     // An actionable "Remove reference.webp" can instead be the actual remove
     // command for another file. If it collides with the requested literal
     // "remove reference.webp" alias, the ambiguity must count, never hide it.
-    if (matchesLiteralName?.(label) && !(node.matches('button,[role="button"]') && /^remove(?: |$)/.test(label))) return false;
+    if (matchesLiteralName?.(label) && !(actionable && /^remove(?: |$)/.test(label))) return false;
     if (/^remove (?:file|attachment|image|photo)(?: |$)/.test(label)) return true;
     if (!scoped) return false;
     if (/^remove(?: |$)/.test(label)) return true;
     // Preserve an otherwise opaque, actionable scoped removal label; an
     // unparseable filename-labelled card or wrapper cannot attest a control.
-    return node.matches('button,[role="button"]') && /remove/i.test(label);
+    return actionable && /remove/i.test(label);
   }`;
 }
 
@@ -76,6 +77,7 @@ function buildRemovalControlNameExpression(): string {
         (!historicalScope?.recordedRemoval && node.closest('textarea,[contenteditable="true"]')) ||
         (!historicalScope?.recordedTargetOutside && target?.closest?.('textarea,[contenteditable="true"]'))) return null;
     const isButton = node.matches('button');
+    const actionable = historicalScope?.actionable ?? node.matches('button,[role="button"]');
     const japaneseScope = isButton && Boolean((!historicalScope?.recordedRemoval && node.closest('[data-composer-attachments]')) ||
       (!historicalScope?.recordedTargetOutside && target?.closest?.('[data-composer-attachments]')) || historicalScope?.japanese);
     const label = raw.toLowerCase().replace(/\\s+/g, ' ').trim();
@@ -83,12 +85,13 @@ function buildRemovalControlNameExpression(): string {
     // Exclude literal filename wrappers, but never erase an actionable
     // Remove-prefixed label that could be another file's actual command.
     // A preview button with that ambiguous label is deliberately fail-closed.
-    if (matchLiteral?.(label) && !(node.matches('button,[role="button"]') && /^remove(?: |$)/.test(label))) return null;
+    if (matchLiteral?.(label) && !(actionable && /^remove(?: |$)/.test(label))) return null;
     const scoped = Boolean((!historicalScope?.recordedRemoval && node.closest('[data-testid*="chip"],[data-testid*="attachment"],[data-testid*="upload"]')) ||
         (!historicalScope?.recordedTargetOutside && target?.closest?.('[data-testid*="chip"],[data-testid*="attachment"],[data-testid*="upload"]')) || historicalScope?.chip);
-    const englishEvidence = (${buildEnglishRemovalEvidenceExpression()})(node, label, scoped, matchLiteral);
+    const englishEvidence = (${buildEnglishRemovalEvidenceExpression()})(node, label, scoped, matchLiteral, actionable);
     if (!isButton && !englishEvidence) return null;
-    const name = (${buildRemovalNameParserExpression()})(raw, japaneseScope, matchLiteral);
+    const name = (${buildRemovalNameParserExpression()})(raw, japaneseScope, matchLiteral,
+      globalThis.__oracleImageConversionObservation?.matchesLiteralStem);
     return name === null && englishEvidence ? '' : name;
   }`;
 }
@@ -193,6 +196,7 @@ function buildInstallImageConversionObservationExpression(original: string, toke
         typeof MutationObserver !== 'function') return null;
     const ordinaryPattern = new RegExp(${JSON.stringify(imageAliasPattern(original, "same")?.source)}, 'iu');
     const webpPattern = new RegExp(${JSON.stringify(imageAliasPattern(original, "webp")?.source)}, 'iu');
+    const literalStemPattern = new RegExp(${JSON.stringify(imageAliasPattern(original, "stem")?.source)}, 'iu');
     const incompletePattern = new RegExp(${JSON.stringify(incompleteOrdinaryNamePattern(original)?.source)}, 'iu');
     const matchesSpecificOrdinaryOnly = label =>
       (${sourceMatchingOrdinaryOnlyName.toString()})(${JSON.stringify(original)}, label);
@@ -204,6 +208,9 @@ function buildInstallImageConversionObservationExpression(original: string, toke
       sourceProcessingSeen: false, pendingNamedSourceProgress: false, sourceAttributed: false, sourceNameSeen: false,
       ordinaryOnlyName: null, ordinaryReceiptControl: null, matchesOrdinarySource: name => ordinaryPattern.test(name),
       matchesLiteralName: name => ordinaryPattern.test(name) || webpPattern.test(name),
+      // Only the parser gets literal extensionless recognition. Never use an
+      // incomplete basename to hide a different removal affordance.
+      matchesLiteralStem: name => literalStemPattern.test(name),
       preSourceControl: null, beforeControls: new Set(),
       freshUnlabelled: new WeakSet(), retiredUnlabelled: new WeakSet(),
     };
@@ -222,7 +229,7 @@ function buildInstallImageConversionObservationExpression(original: string, toke
         const labels = [node.getAttribute('aria-label'), ...records.filter(record =>
           record.type === 'attributes' && record.attributeName === 'aria-label' && record.target === node)
           .map(record => record.oldValue)];
-        const historicalScope = historicalScopeFor?.(node, target, recordedRemoval ? root : undefined, targetChain);
+        const historicalScope = historicalScopeFor?.(node, target, recordedRemoval || targetChain ? root : undefined, targetChain);
         return labels.some(label => removalControlName(node, label, target, historicalScope) !== null);
       });
     };
@@ -238,20 +245,23 @@ function buildInstallImageConversionObservationExpression(original: string, toke
       // A boundary can enter or leave contenteditable without moving in the
       // DOM. The first subsequent attribute mutation's oldValue is its
       // actual value at this record, otherwise use the surviving value.
-      const editorAttributeChanges = new Map();
+      const boundaryAttributeChanges = new Map();
       for (let index = 0; index < records.length; index++) {
         const record = records[index];
-        if (record.type !== 'attributes' || record.attributeName !== 'contenteditable') continue;
-        const changes = editorAttributeChanges.get(record.target) ?? [];
+        if (record.type !== 'attributes' || !['contenteditable','role'].includes(record.attributeName)) continue;
+        const byAttribute = boundaryAttributeChanges.get(record.target) ?? new Map();
+        const changes = byAttribute.get(record.attributeName) ?? [];
         changes.push({index, oldValue:record.oldValue});
-        editorAttributeChanges.set(record.target, changes);
+        byAttribute.set(record.attributeName,changes);
+        boundaryAttributeChanges.set(record.target,byAttribute);
       }
-      const editorAt = (node, index) => {
-        if (node.matches?.('textarea')) return true;
-        const next = editorAttributeChanges.get(node)?.find(change => change.index > index);
-        const value = next ? next.oldValue : node.getAttribute?.('contenteditable');
-        return String(value ?? '').toLowerCase() === 'true';
+      const attributeAt = (node, attribute, index) => {
+        const next = boundaryAttributeChanges.get(node)?.get(attribute)?.find(change => change.index > index);
+        return next ? next.oldValue : node.getAttribute?.(attribute);
       };
+      const editorAt = (node, index) => node.matches?.('textarea') ||
+        String(attributeAt(node,'contenteditable',index) ?? '').toLowerCase() === 'true';
+      const actionableAt = (node,index) => node.matches?.('button') || attributeAt(node,'role',index) === 'button';
       const recordedChain = target => {
         const chain = [], visited = new Set();
         for (let node = target; node && !visited.has(node);
@@ -324,8 +334,9 @@ function buildInstallImageConversionObservationExpression(original: string, toke
         oldAttachmentScope.set(record.target, flags);
       }
       const historicalScopeFor = (node, target, removedRoot, targetChain) => {
-        const recordedTargetOutside = Boolean(removedRoot && recordedOutside(targetChain));
-        const flags = {chip:false,japanese:false,editor:false,recordedRemoval:Boolean(removedRoot),recordedTargetOutside};
+        const recordedTargetOutside = Boolean(recordedOutside(targetChain));
+        const flags = {chip:false,japanese:false,editor:false,recordedRemoval:Boolean(removedRoot) || recordedTargetOutside,recordedTargetOutside,
+          actionable:recordedTargetOutside ? actionableAt(node,targetChain.index) : undefined};
         const collectFlags = ancestor => {
           const oldScope = oldAttachmentScope.get(ancestor);
           flags.chip ||= oldScope?.chip === true || ancestor.matches?.('[data-testid*="chip"],[data-testid*="attachment"],[data-testid*="upload"]') === true;
@@ -361,7 +372,7 @@ function buildInstallImageConversionObservationExpression(original: string, toke
       const added = new Set(), removed = new Set();
       for (const record of scoped) {
         for (const root of Array.from(record.addedNodes || []))
-          for (const node of controlsIn(root, record.target, records, historicalScopeFor))
+          for (const node of controlsIn(root, record.target, records, historicalScopeFor, false, targetAncestries.get(record)))
             if (!seen.beforeControls.has(node)) added.add(node);
         for (const root of Array.from(record.removedNodes || []))
           for (const node of controlsIn(root, record.target, records, historicalScopeFor, true, targetAncestries.get(record)))
@@ -384,14 +395,21 @@ function buildInstallImageConversionObservationExpression(original: string, toke
       // the actual scoped aria-label mutation targets in the same physical
       // identity set, including old recognized values. This evidence can
       // only reject ambiguity/continuity loss, not attest upload or readiness.
-      const relabelled = new Set(records.filter(record => record.type === 'attributes' &&
-        record.attributeName === 'aria-label' && scopeInBatch(record.target)).map(record => record.target));
-      for (const node of relabelled) {
+      const relabelled = new Map();
+      for (const record of records) {
+        if (record.type !== 'attributes' || record.attributeName !== 'aria-label') continue;
+        const chain = targetAncestries.get(record);
+        if (!recordedOutside(chain)) continue;
+        const node = record.target;
+        const history = relabelled.get(node) ?? [];
+        history.push({record,chain});
+        relabelled.set(node,history);
+      }
+      for (const [node,history] of relabelled) {
         if (seen.beforeControls.has(node)) continue;
-        const historicalScope = historicalScopeFor(node, node);
-        const currentLabel = removalControlName(node, node.getAttribute?.('aria-label'), node, historicalScope);
-        const hadLabel = records.some(record => record.type === 'attributes' && record.attributeName === 'aria-label' &&
-          record.target === node && removalControlName(node, record.oldValue, node, historicalScope) !== null);
+        const currentLabel = seen.composer.contains(node) ? removalControlName(node,node.getAttribute?.('aria-label')) : null;
+        const hadLabel = history.some(({record,chain}) => removalControlName(node,record.oldValue,node,
+          historicalScopeFor(node,node,undefined,chain)) !== null);
         if (currentLabel !== null || hadLabel) added.add(node);
         if (hadLabel && currentLabel === null) removed.add(node);
       }
@@ -856,14 +874,18 @@ export function buildIncompleteOrdinaryReceiptGuardExpression(
   })()`;
 }
 
-function imageAliasPattern(original: string, outputExtension: "same" | "webp"): RegExp | undefined {
+function imageAliasPattern(
+  original: string,
+  outputExtension: "same" | "webp" | "stem",
+): RegExp | undefined {
   const match = original.match(/^(.+)\.(jpe?g|png)$/iu);
   if (!match || !match[1] || !match[2]) return undefined;
   const stem = match[1].replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const extension = outputExtension === "same" ? match[2] : "webp";
+  const extensionPattern = outputExtension === "stem" ? "" : `\\.${extension}`;
   // Only literal stems and provider collision suffixes qualify. This narrow
   // matcher does not replace the existing ordinary attachment-name matcher.
-  return new RegExp(`^${stem}(?:\\s*\\([0-9]+(?:-[0-9]+)*\\))?\\.${extension}$`, "iu");
+  return new RegExp(`^${stem}(?:\\s*\\([0-9]+(?:-[0-9]+)*\\))?${extensionPattern}$`, "iu");
 }
 
 function imageAliasOf(original: string, candidate: string, extension: "same" | "webp"): boolean {
