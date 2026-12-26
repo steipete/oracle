@@ -78,6 +78,15 @@ const imageCases = new Set([
   "image-named-generic-webp",
   "image-named-generic-named-webp",
   "image-named-generic-replacement-webp",
+  "image-named-abbrev-truncated-ordinary",
+  "image-named-abbrev-stem-ordinary",
+  "image-named-abbrev-noun-ordinary",
+  "image-named-abbrev-noun-batched-ordinary",
+  "image-named-abbrev-truncated-webp",
+  "image-named-abbrev-noun-named-webp",
+  "image-named-abbrev-truncated-replacement-webp",
+  "image-generic-progress-late-owner-webp",
+  "image-generic-progress-late-owner-replacement-webp",
   "image-first-label-alias-gap",
   "image-first-label-alias-success",
   "image-first-label-alias-ordinary",
@@ -151,7 +160,7 @@ ${mode === "localized-chat" ? '<button type="button" aria-pressed="true">Work</b
 <input id="upload" type="file"><div id="chips"></div><div id="progress" style="display:none" data-state="uploading">Uploading</div>
 <button type="button" ${mode === "missing-send" ? 'aria-label="Send prompt"' : 'data-testid="send-button"'} id="send">Send</button></form></main>
 <script>
-const mode=${JSON.stringify(mode).replace(/</g, "\\u003c")};const imageMode=mode.startsWith('image-');const genericImageMode=mode.startsWith('image-generic-source-');const genericOrdinaryMode=genericImageMode&&(mode.includes('-noun-')||mode.includes('-truncated-'));const genericOrdinaryLabel=mode.includes('-noun-')?'attachment first.png':'fi…png';const firstLabelMode=mode.startsWith('image-first-label-');const unobservableFirst=mode.startsWith('image-first-label-unobservable-');const incompleteImageMode=mode.startsWith('image-incomplete-')||mode.startsWith('image-noun-');const incompleteLabel=mode==='image-incomplete-stem-ordinary'?'first':mode.startsWith('image-noun-')?(mode.includes('-file-')?'file first.png':'attachment first.png'):'fi…png';const state={mode,assignments:[],sends:0,editorEnters:0,genericClicks:0,sendKeys:[],busy:false,focusRecoveries:0,secureContext:window.isSecureContext,labels:[]};
+const mode=${JSON.stringify(mode).replace(/</g, "\\u003c")};const imageMode=mode.startsWith('image-');const genericImageMode=mode.startsWith('image-generic-source-')||mode.startsWith('image-generic-progress-late-owner-');const genericOrdinaryMode=genericImageMode&&(mode.includes('-noun-')||mode.includes('-truncated-'));const genericOrdinaryLabel=mode.includes('-noun-')?'attachment first.png':'fi…png';const firstLabelMode=mode.startsWith('image-first-label-');const unobservableFirst=mode.startsWith('image-first-label-unobservable-');const incompleteImageMode=mode.startsWith('image-incomplete-')||mode.startsWith('image-noun-');const incompleteLabel=mode==='image-incomplete-stem-ordinary'?'first':mode.startsWith('image-noun-')?(mode.includes('-file-')?'file first.png':'attachment first.png'):'fi…png';const state={mode,assignments:[],sends:0,editorEnters:0,genericClicks:0,sendKeys:[],busy:false,focusRecoveries:0,secureContext:window.isSecureContext,labels:[]};
 const report=()=>fetch('/events/'+mode,{method:'POST',body:JSON.stringify(state)});
 const editor=document.querySelector('#prompt-textarea'), send=document.querySelector('#send'), progress=document.querySelector('#progress');
 if(mode.startsWith('contenteditable'))Object.defineProperty(editor,'value',{get(){return this.innerText;},set(value){this.textContent=value;}});
@@ -236,6 +245,16 @@ fileInput.onchange=async event=>{
       };setTimeout(afterRelabelReceipt,20);
     };
     if(mode.endsWith('-batched-ordinary'))transition();else setTimeout(transition,30);
+   }else if(mode.startsWith('image-generic-progress-late-owner-')){
+    state.displayedName=file.name;state.labels.push('<generic>');send.disabled=true;report();
+    setTimeout(()=>{rename(remove,file.name);state.namedProgressBeforeOwner=state.busy&&![...(globalThis.__oracleAttachmentEvidence?.values()??[])].some(e=>e.control===remove);report();},10);
+    setTimeout(()=>{clearTimeout(busyTimer);state.busy=false;progress.style.display='none';state.progressStoppedBeforeOwner=![...(globalThis.__oracleAttachmentEvidence?.values()??[])].some(e=>e.control===remove);report();},35);
+    const until=Date.now()+5000;
+    const afterLateReceipt=()=>{const receipt=[...(globalThis.__oracleAttachmentEvidence?.values()??[])].find(e=>e.control===remove&&e.label===remove.getAttribute('aria-label'));if(!receipt){if(Date.now()<until)setTimeout(afterLateReceipt,5);return;}
+      state.lateOwnerConfirmed=!state.busy&&state.progressStoppedBeforeOwner;report();
+      if(mode.endsWith('-replacement-webp'))setTimeout(()=>{tile.remove();state.labels.push('<empty>');const replacement=tile.cloneNode(true),control=replacement.querySelector('button');document.querySelector('#chips').append(replacement);rename(control,file.name);busy();setTimeout(()=>{rename(control,'first.webp');send.disabled=false;report();},350);},300);
+      else setTimeout(()=>{rename(remove,'first.webp');send.disabled=false;report();},350);
+    };setTimeout(afterLateReceipt,40);
    }else{
     state.displayedName=file.name;state.labels.push('<generic>');report();
     // Observe (do not write) the actual ordinary per-file receipt. This makes
@@ -260,10 +279,11 @@ fileInput.onchange=async event=>{
     };
     setTimeout(afterGenericReceipt,25);
    }
-   if(mode.startsWith('image-named-generic-')){
+   if(mode.startsWith('image-named-generic-')||mode.startsWith('image-named-abbrev-')){
     const transition=()=>{
       state.namedBeforeConfirmation=![...(globalThis.__oracleAttachmentEvidence?.values()??[])].some(e=>e.control===remove);
-      remove.setAttribute('aria-label','Remove attachment');state.labels.push('<generic>');report();
+      const label=mode.startsWith('image-named-abbrev-')?(mode.includes('-truncated-')?'fi…png':mode.includes('-stem-')?'first':'attachment first.png'):'<generic>';
+      remove.setAttribute('aria-label',label==='<generic>'?'Remove attachment':mode.includes('-noun-')?'Remove '+label:'Remove file 1: '+label);state.labels.push(label);report();
       const until=Date.now()+5000;
       const afterReceipt=()=>{
         const receipt=[...(globalThis.__oracleAttachmentEvidence?.values()??[])].find(e=>e.control===remove&&e.label===remove.getAttribute('aria-label'));
@@ -720,6 +740,10 @@ try {
           "image-named-generic-webp",
           "image-named-generic-named-webp",
           "image-named-generic-replacement-webp",
+          "image-named-abbrev-truncated-webp",
+          "image-named-abbrev-noun-named-webp",
+          "image-named-abbrev-truncated-replacement-webp",
+          "image-generic-progress-late-owner-replacement-webp",
           "image-first-label-alias-gap",
           "image-first-label-unknown-gap",
           "image-first-label-unobservable-gap",
@@ -774,6 +798,10 @@ try {
             run.mode === "image-named-generic-webp" ||
             run.mode === "image-named-generic-named-webp" ||
             run.mode === "image-named-generic-replacement-webp" ||
+            run.mode === "image-named-abbrev-truncated-webp" ||
+            run.mode === "image-named-abbrev-noun-named-webp" ||
+            run.mode === "image-named-abbrev-truncated-replacement-webp" ||
+            run.mode === "image-generic-progress-late-owner-replacement-webp" ||
             run.mode === "image-first-label-alias-gap" ||
             run.mode === "image-first-label-unknown-gap" ||
             run.mode === "image-first-label-unobservable-gap" ||
@@ -895,21 +923,49 @@ try {
             assert.deepEqual(state.sentFiles, ["first.png"]);
             assert.doesNotMatch(output, /Verified image optimization/);
           }
-        } else if (run.mode.startsWith("image-named-generic-")) {
+        } else if (run.mode.startsWith("image-generic-progress-late-owner-")) {
+          assert.equal(state.namedProgressBeforeOwner, true);
+          assert.equal(state.progressStoppedBeforeOwner, true);
+          assert.equal(state.lateOwnerConfirmed, true);
+          if (refused) {
+            assert.deepEqual(state.labels, [
+              "<generic>",
+              "first.png",
+              "<empty>",
+              "first.png",
+              "first.webp",
+            ]);
+            assert.equal(state.sends, 0);
+          } else {
+            assert.deepEqual(state.labels, ["<generic>", "first.png", "first.webp"]);
+            assert.deepEqual(state.sentFiles, ["first.webp"]);
+            assert.match(output, /Verified image optimization/);
+          }
+        } else if (
+          run.mode.startsWith("image-named-generic-") ||
+          run.mode.startsWith("image-named-abbrev-")
+        ) {
+          const downgrade = run.mode.startsWith("image-named-abbrev-")
+            ? run.mode.includes("-truncated-")
+              ? "fi…png"
+              : run.mode.includes("-stem-")
+                ? "first"
+                : "attachment first.png"
+            : "<generic>";
           assert.equal(state.namedBeforeConfirmation, true);
           assert.equal(state.namedGenericOwnerConfirmed, true);
           if (refused) {
             assert.deepEqual(
               state.labels,
               run.mode.endsWith("-replacement-webp")
-                ? ["first.png", "<generic>", "<empty>", "first.png", "first.webp"]
+                ? ["first.png", downgrade, "<empty>", "first.png", "first.webp"]
                 : run.mode.endsWith("-named-webp")
-                  ? ["first.png", "<generic>", "first.png", "first.webp"]
-                  : ["first.png", "<generic>", "first.webp"],
+                  ? ["first.png", downgrade, "first.png", "first.webp"]
+                  : ["first.png", downgrade, "first.webp"],
             );
             assert.equal(state.sends, 0);
           } else {
-            assert.deepEqual(state.labels, ["first.png", "<generic>"]);
+            assert.deepEqual(state.labels, ["first.png", downgrade]);
             assert.deepEqual(state.sentFiles, ["first.png"]);
             assert.doesNotMatch(output, /Verified image optimization/);
           }

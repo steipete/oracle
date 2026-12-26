@@ -160,7 +160,7 @@ function buildInstallImageConversionObservationExpression(original: string, toke
       token: ${JSON.stringify(token)}, original: ${JSON.stringify(original)},
       composer: initial.composerNode, control: null, assigned: false, unavailable: false,
       invalidated: false, history: [], signature: null, optimizedName: null,
-      sourceProcessingSeen: false, sourceAttributed: false, sourceNameSeen: false,
+      sourceProcessingSeen: false, pendingNamedSourceProgress: false, sourceAttributed: false, sourceNameSeen: false,
       ordinaryOnlyName: null, ordinaryReceiptControl: null, matchesOrdinarySource: name => ordinaryPattern.test(name),
       matchesLiteralName: name => ordinaryPattern.test(name) || webpPattern.test(name),
       preSourceControl: null, beforeControls: new Set(),
@@ -358,38 +358,22 @@ function buildInstallImageConversionObservationExpression(original: string, toke
         // not manufacture an observed processing marker for historical labels.
         const history = labelHistory(seen.control);
         let ordinaryHistory = [...history, name];
-        // A generic card can acquire an incomplete/noun-prefixed ordinary
-        // display label before receiving its ordinary per-file receipt. Keep
-        // the already-bound physical control and permanently disallow WebP
-        // attribution from this ordinary-only transition, even if it later
-        // displays an exact source label. Only an initial run of generic labels
-        // can precede the transition; a named source, incompatible intermediate
-        // label or subsequent return to generic still invalidates the trace.
-        if (seen.ordinaryOnlyName === null && !seen.sourceNameSeen && seen.optimizedName === null) {
-          const firstNamed = ordinaryHistory.findIndex(label => label !== '');
-          const candidate = ordinaryHistory[firstNamed];
-          if (firstNamed >= 0 && candidate !== null && !ordinaryPattern.test(candidate) && incompletePattern.test(candidate)) {
-            seen.ordinaryOnlyName = candidate;
-            ordinaryHistory = ordinaryHistory.slice(firstNamed);
-          }
-        }
-        // A previously named upload can lose its display name while the
-        // exact same removal control remains. Preserve ordinary completion
-        // only through the established per-file owner's receipt; this trace
-        // can no longer prove a WebP transformation, even if it names itself
-        // again. Validate the entire pre-transition history before latching.
+        // A continuously bound source may lose its name or display an
+        // abbreviated ordinary-only label, before or after first revealing
+        // the exact basename. Validate every preceding observed label before
+        // latching. Only the existing per-file owner's receipt can make an
+        // incomplete display ordinary-ready, never a converted-name receipt.
         if (seen.ordinaryOnlyName === null && seen.optimizedName === null) {
           let named = seen.sourceNameSeen;
           for (let i = 0; i < ordinaryHistory.length; i++) {
             const label = ordinaryHistory[i];
             if (label === null) break;
             if (ordinaryPattern.test(label)) named = true;
-            else if (label === '') {
-              if (named) {
-                seen.ordinaryOnlyName = '';
-                ordinaryHistory = ordinaryHistory.slice(i);
-                break;
-              }
+            else if (label === '' && !named) continue;
+            else if (label === '' || incompletePattern.test(label)) {
+              seen.ordinaryOnlyName = label;
+              ordinaryHistory = ordinaryHistory.slice(i);
+              break;
             } else break;
           }
         }
@@ -430,7 +414,12 @@ function buildInstallImageConversionObservationExpression(original: string, toke
             seen.invalidated = true; return;
           } else {
             seen.sourceNameSeen = true;
-            if (seen.sourceAttributed && current.snapshot.uploading) seen.sourceProcessingSeen = true;
+            if (current.snapshot.uploading) seen.pendingNamedSourceProgress = true;
+            // The named processing sample belongs to the continuously bound
+            // physical control, even if the ordinary per-file receipt is
+            // delivered just after progress ends. Promote only once the owner
+            // has confirmed that exact control, while it is still named.
+            if (seen.sourceAttributed && seen.pendingNamedSourceProgress) seen.sourceProcessingSeen = true;
           }
           // A same-extension label, even when idle, does not itself establish
           // ordinary completion. The wait loop will return via its normal matcher
@@ -644,6 +633,7 @@ export class ImageConversionTracker {
   private readySince: number | undefined;
   private controlId: string | undefined;
   private sourceProcessingSeen = false;
+  private pendingNamedSourceProgress = false;
   private sourceAttributed = false;
   private sourceNameSeen = false;
   private ordinaryOnlyName: string | undefined;
@@ -693,8 +683,8 @@ export class ImageConversionTracker {
           this.ordinaryOnlyName === undefined &&
           (namedSource || snapshot.sourceAttributed === true);
         this.sourceNameSeen = namedSource;
-        this.sourceProcessingSeen =
-          this.sourceAttributed && this.sourceNameSeen && snapshot.uploading;
+        this.pendingNamedSourceProgress = this.sourceNameSeen && snapshot.uploading;
+        this.sourceProcessingSeen = this.sourceAttributed && this.pendingNamedSourceProgress;
         return { wait: snapshot.uploading, requireOrdinaryReceipt: this.ordinaryOnlyName === name };
       }
       // A WebP seen without its original processing chip is not a receipt.
@@ -722,7 +712,6 @@ export class ImageConversionTracker {
       this.ordinaryOnlyName ??= snapshot.ordinaryOnlyName;
       if (
         this.ordinaryOnlyName === undefined &&
-        !this.sourceNameSeen &&
         name !== "" &&
         !imageAliasOf(this.originalName, name, "same") &&
         incompleteOrdinaryNamePattern(this.originalName)?.test(name)
@@ -743,7 +732,8 @@ export class ImageConversionTracker {
       if (name === "" && !this.sourceNameSeen) return { wait: snapshot.uploading };
       if (imageAliasOf(this.originalName, name, "same")) {
         this.sourceNameSeen = true;
-        this.sourceProcessingSeen ||= this.sourceAttributed && snapshot.uploading;
+        this.pendingNamedSourceProgress ||= snapshot.uploading;
+        this.sourceProcessingSeen ||= this.sourceAttributed && this.pendingNamedSourceProgress;
         // Delegate ordinary same-extension completion (and progress changes)
         // to the established readiness matcher. A brief idle label is not
         // completion and must not seal out a later observed WebP conversion.

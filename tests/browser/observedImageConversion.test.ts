@@ -1485,3 +1485,116 @@ test.each([true, false])("final generic downgrade requires owner receipt (%s)", 
   );
   expect(actual).toBe(valid);
 });
+
+test.each(
+  ["reference", "ref…jpg", "attachment reference.jpg"].flatMap((name) =>
+    [true, false].map((owned) => [name, owned] as const),
+  ),
+)(
+  "named image may downgrade to an abbreviated ordinary owner label (%s, %s)",
+  async (name, owned) => {
+    vi.useFakeTimers();
+    vi.setSystemTime(0);
+    const original = observation(["reference.jpg"], true);
+    const final = {
+      ...observation([name], false),
+      confirmedNames: owned ? ["reference.jpg"] : [],
+      inputNames: ["reference.jpg"],
+    };
+    const runtime = {
+      evaluate: vi.fn(async () => ({ result: { value: Date.now() < 500 ? original : final } })),
+    } as unknown as ChromeClient["Runtime"];
+    const result = waitForAttachmentCompletion(
+      runtime,
+      5000,
+      ["reference.jpg"],
+      undefined,
+      "one-composer",
+    );
+    const assertion = owned
+      ? expect(result).resolves.toBeUndefined()
+      : expect(result).rejects.toThrow("Attachments did not finish uploading before timeout");
+    await vi.advanceTimersByTimeAsync(6000);
+    await assertion;
+  },
+);
+
+test.each(
+  ["reference", "ref…jpg", "attachment reference.jpg"].flatMap((name) =>
+    ["direct-webp", "restored-webp", "replacement"].map((mode) => [name, mode] as const),
+  ),
+)("named to abbreviated ordinary-only prevents WebP receipt (%s, %s)", (name, mode) => {
+  const t = new ImageConversionTracker("reference.jpg", "one-composer");
+  const source = (
+    label: string,
+    controlId = "source-control",
+    uploading = true,
+  ): ImageConversionSnapshot => ({
+    composerId: "one-composer",
+    controlId,
+    visibleRemovalNames: [label],
+    state: "ready",
+    uploading,
+    sourceAttributed: true,
+  });
+  t.observe(source("reference.jpg"), 0);
+  expect(t.observe(source(name), 500)).toEqual({ wait: true, requireOrdinaryReceipt: true });
+  if (mode === "restored-webp") t.observe(source("reference.jpg"), 1000);
+  const converted = source(
+    "reference.webp",
+    mode === "replacement" ? "other" : "source-control",
+    false,
+  );
+  t.observe(converted, 1500);
+  expect(t.observe(converted, 3500)).toEqual({ wait: true });
+});
+
+test.each([
+  "late-owner",
+  "during-progress",
+  "no-owner",
+  "webp-first-owner",
+  "different-control",
+  "gap",
+  "no-named-progress",
+] as const)(
+  "a pending named progress sample needs continuously bound confirmed ownership (%s)",
+  (mode) => {
+    const t = new ImageConversionTracker("reference.jpg", "one-composer");
+    const snap = (
+      name: string,
+      uploading: boolean,
+      attributed: boolean,
+      controlId = "source-control",
+    ): ImageConversionSnapshot => ({
+      composerId: "one-composer",
+      controlId,
+      visibleRemovalNames: [name],
+      uploading,
+      state: "ready",
+      sourceAttributed: attributed,
+    });
+    t.observe(snap("", true, false), 0);
+    t.observe(snap("reference.jpg", mode !== "no-named-progress", mode === "during-progress"), 100);
+    if (mode === "gap")
+      t.observe({ ...snap("", false, false), visibleRemovalNames: [], controlId: undefined }, 150);
+    t.observe(
+      snap(
+        "reference.jpg",
+        false,
+        !["no-owner", "webp-first-owner"].includes(mode),
+        mode === "different-control" ? "other" : "source-control",
+      ),
+      200,
+    );
+    const converted = snap(
+      "reference.webp",
+      false,
+      mode !== "no-owner",
+      mode === "different-control" ? "other" : "source-control",
+    );
+    t.observe(converted, 300);
+    const result = t.observe(converted, 2000);
+    expect(Boolean(result.verified)).toBe(mode === "late-owner" || mode === "during-progress");
+  },
+);
