@@ -28,7 +28,10 @@ import { BrowserAutomationError } from "../../oracle/errors.js";
 import { buildAttachmentEvidenceExpression } from "./attachmentEvidence.js";
 import { buildAttachmentProgressExpression } from "./attachmentProgress.js";
 import { buildActiveComposerRootExpression } from "./composerRoot.js";
-import { buildVisibleRemovalNamesExpression } from "./observedImageConversion.js";
+import {
+  buildVerifiedImageReceiptExpression,
+  type VerifiedImageConversion,
+} from "./observedImageConversion.js";
 import {
   buildArchiveDispatchExpression,
   buildInstallCompletionAnnouncementExpression,
@@ -54,6 +57,7 @@ export interface AttachmentReadyExpectation {
   generatedBundle?: boolean;
   /** The provider visibly converted this sole, observed source image. */
   verifiedVisibleName?: boolean;
+  receipt?: VerifiedImageConversion["receipt"];
 }
 
 type AttachmentReadyInput = string | AttachmentReadyExpectation;
@@ -546,6 +550,7 @@ function buildAttachmentReadyExpression(attachmentNames: AttachmentReadyInput[])
       generatedBundle,
       verifiedVisibleName:
         typeof attachment === "object" && attachment.verifiedVisibleName === true,
+      receipt: typeof attachment === "object" ? attachment.receipt : undefined,
     };
   });
   const namesLiteral = JSON.stringify(attachmentExpectations);
@@ -610,12 +615,10 @@ function buildAttachmentReadyExpression(attachmentNames: AttachmentReadyInput[])
     const composer = ${buildActiveComposerRootExpression()};
     if (!composer) return false;
     if (expected.some(item => item.verifiedVisibleName)) {
-      const visibleNames = ${buildVisibleRemovalNamesExpression("composer")};
-      // Re-read the actual completed image label immediately before trusted send.
-      // Do not fall back to native inputs or accept additional visible chips.
+      // The converted receipt must still own the same physical removal control.
+      // An exact filename on a replacement or native input alone cannot send.
       return expected.length === 1 && expected[0].verifiedVisibleName &&
-        visibleNames.length === 1 && visibleNames[0] === expected[0].name &&
-        !${buildAttachmentProgressExpression("composer")};
+        ${buildVerifiedImageReceiptExpression("composer", "expected[0]")};
     }
     // Labels may be on the chip or its wrapper. Exclude the editor and its ancestors.
     const collectOwnLabelHaystack = (node) => {

@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { SEND_BUTTON_SELECTORS } from "../constants.js";
 import type { ChromeClient } from "../types.js";
 import { buildAttachmentProgressExpression } from "./attachmentProgress.js";
@@ -5,18 +6,22 @@ import { buildActiveComposerRootExpression } from "./composerRoot.js";
 
 export interface ImageConversionSnapshot {
   composerId: string;
+  controlId?: string;
   visibleRemovalNames: string[];
   uploading: boolean;
   state: "ready" | "disabled" | "missing";
+  invalidated?: boolean;
+  history?: ImageConversionSnapshot[];
 }
 
 export interface VerifiedImageConversion {
   originalName: string;
   displayedName: string;
+  receipt: { composerId: string; controlId: string };
 }
 
-/** Count one physical remove control once even if several selectors match its card. */
-export function buildVisibleRemovalNamesExpression(scope: string): string {
+/** Return physical DOM controls and parsed labels without counting a control twice. */
+function buildVisibleRemovalControlsExpression(scope: string): string {
   return `(() => {
     const removalScope = ${scope};
     if (!removalScope) return [];
@@ -27,24 +32,35 @@ export function buildVisibleRemovalNamesExpression(scope: string): string {
       if (rect.width <= 0 || rect.height <= 0 || style.display === 'none' || style.visibility === 'hidden') return [];
       const label = (node.getAttribute('aria-label') ?? '').toLowerCase().replace(/\\s+/g, ' ').trim();
       if (/^remove(?: |$)/.test(label)) {
-        if (/^remove (?:file|attachment|image|photo)$/.test(label)) return [''];
-        return [label.replace(/^remove (?:file|attachment|image|photo):\\s*/, '').replace(/^remove\\s*/, '')];
+        if (/^remove (?:file|attachment|image|photo)(?: [0-9]+)?$/.test(label)) return [{node,name:''}];
+        // The provider also exposes indexed labels, e.g. "Remove file 1: reference.png".
+        const name = label.replace(/^remove (?:file|attachment|image|photo)(?: [0-9]+)?:\\s*/, '').replace(/^remove\\s*/, '');
+        return [{node, name}];
       }
       if (/ を削除$/.test(label) && node.closest('[data-composer-attachments]')) {
-        return [label.replace(/ を削除$/, '')];
+        return [{node,name:label.replace(/ を削除$/, '')}];
       }
       return [];
     });
   })()`;
 }
 
-/** Observe only the visible Active Composer, independent of legacy upload heuristics. */
-export function buildImageConversionSnapshotExpression(): string {
+/** Count one physical remove control once irrespective of matching selectors. */
+export function buildVisibleRemovalNamesExpression(scope: string): string {
+  return `${buildVisibleRemovalControlsExpression(scope)}.map(entry => entry.name)`;
+}
+
+/** Scoped DOM identities use a page-local WeakMap, not secure-context crypto. */
+function buildImageConversionReadCoreExpression(): string {
   return `(() => {
     const composerNode = ${buildActiveComposerRootExpression()};
     if (!composerNode) return null;
-    const ids = globalThis.__oracleImageCompletionComposerIds ??= new WeakMap();
-    if (!ids.has(composerNode)) ids.set(composerNode, crypto.randomUUID());
+    const identities = globalThis.__oracleImageCompletionIdentities ??= { map:new WeakMap(), next:0 };
+    const id = node => {
+      if (!identities.map.has(node)) identities.map.set(node, String(++identities.next));
+      return identities.map.get(node);
+    };
+    const controls = ${buildVisibleRemovalControlsExpression("composerNode")};
     const visible = node => {
       if (!(node instanceof HTMLElement)) return false;
       const rect = node.getBoundingClientRect();
@@ -58,29 +74,169 @@ export function buildImageConversionSnapshotExpression(): string {
       send.getAttribute('data-disabled') === 'true' || window.getComputedStyle(send).pointerEvents === 'none'
         ? 'disabled' : 'ready'
     );
-    return {
-      composerId: ids.get(composerNode),
-      visibleRemovalNames: ${buildVisibleRemovalNamesExpression("composerNode")},
+    const observation = globalThis.__oracleImageConversionObservation;
+    return {composerNode, controls, snapshot: {
+      composerId: observation?.composer === composerNode && observation.assigned && !observation.unavailable
+        ? observation.token : 'untracked:' + id(composerNode),
+      controlId: controls.length === 1 ? id(controls[0].node) : undefined,
+      visibleRemovalNames: controls.map(entry => entry.name),
       uploading: ${buildAttachmentProgressExpression("composerNode")},
       state,
-    };
+    }};
   })()`;
 }
 
-function imageAliasOf(
-  original: string,
-  candidate: string,
-  outputExtension: "same" | "webp",
-): boolean {
+/** Observe the active composer, including observations retained while the upload helper ran. */
+export function buildImageConversionSnapshotExpression(): string {
+  return `(() => {
+    const observation = globalThis.__oracleImageConversionObservation;
+    observation?.sample?.(observation.observer?.takeRecords?.() ?? []);
+    const current = ${buildImageConversionReadCoreExpression()};
+    if (!current) return null;
+    if (observation?.assigned) {
+      const history = observation.history.splice(0);
+      if (observation.composer !== current.composerNode && observation.control) observation.invalidated = true;
+      return {...current.snapshot, history, invalidated: observation.invalidated};
+    }
+    return current.snapshot;
+  })()`;
+}
+
+/** Install before assignment; only the existing per-file assignment hook can arm it. */
+function buildInstallImageConversionObservationExpression(original: string, token: string): string {
+  return `(() => {
+    const prior = globalThis.__oracleImageConversionObservation;
+    prior?.observer?.disconnect();
+    delete globalThis.__oracleImageConversionObservation;
+    const read = () => ${buildImageConversionReadCoreExpression()};
+    const initial = read();
+    if (!initial || initial.controls.length || initial.snapshot.uploading ||
+        typeof MutationObserver !== 'function') return null;
+    const ordinaryPattern = new RegExp(${JSON.stringify(imageAliasPattern(original, "same")?.source)}, 'iu');
+    const webpPattern = new RegExp(${JSON.stringify(imageAliasPattern(original, "webp")?.source)}, 'iu');
+    const seen = {
+      token: ${JSON.stringify(token)}, original: ${JSON.stringify(original)},
+      composer: initial.composerNode, control: null, assigned: false, unavailable: false,
+      invalidated: false, history: [], signature: null, optimizedName: null, ordinary: false,
+    };
+    seen.sample = (records = []) => {
+      if (!seen.assigned || seen.unavailable || seen.invalidated) return;
+      // Removal/re-addition in one observer batch is still a continuity break,
+      // even if the same filename is immediately visible again.
+      if (seen.control && records.some(record => Array.from(record.removedNodes || [])
+          .some(node => node === seen.control || node.contains?.(seen.control)))) {
+        seen.invalidated = true;
+        return;
+      }
+      const current = read();
+      if (!current || current.composerNode !== seen.composer) {
+        if (seen.control) seen.invalidated = true;
+        else seen.unavailable = true;
+        return;
+      }
+      if (!seen.control) {
+        if (current.controls.length === 1 && current.controls[0].name === seen.original && current.snapshot.uploading) {
+          seen.control = current.controls[0].node;
+        }
+      } else if (current.controls.length !== 1 || current.controls[0].node !== seen.control ||
+                 !seen.control.isConnected) {
+        seen.invalidated = true;
+        return;
+      }
+      // Continue tracking the label after the Node completion wait returns:
+      // a same physical node with a changed/reverted label cannot inherit the receipt.
+      if (seen.control) {
+        const name = current.controls[0].name;
+        if (seen.optimizedName !== null) {
+          if (name !== seen.optimizedName) { seen.invalidated = true; return; }
+        } else if (ordinaryPattern.test(name)) {
+          if (name !== seen.original || !current.snapshot.uploading) seen.ordinary = true;
+        } else if (!seen.ordinary && webpPattern.test(name)) {
+          seen.optimizedName = name;
+        } else {
+          seen.invalidated = true; return;
+        }
+      }
+      // Keep only distinct observations. The bound fails closed instead of
+      // silently dropping a section of the sequence.
+      const sample = current.snapshot;
+      const signature = JSON.stringify(sample);
+      if (signature !== seen.signature) {
+        seen.signature = signature;
+        if (seen.history.length >= 128) { seen.invalidated = Boolean(seen.control); seen.unavailable = true; return; }
+        seen.history.push(sample);
+      }
+    };
+    seen.mark = (name, assignmentId) => {
+      if (name !== seen.original || seen.assigned || seen.unavailable) {
+        if (seen.control) seen.invalidated = true;
+        seen.unavailable = true;
+        return;
+      }
+      const current = read();
+      if (!current || current.composerNode !== seen.composer || current.controls.length || current.snapshot.uploading) {
+        seen.unavailable = true;
+        return;
+      }
+      seen.assigned = true;
+      seen.assignmentId = assignmentId;
+      seen.sample();
+    };
+    seen.observer = new MutationObserver(records => {
+      if (records.some(record => seen.composer.contains(record.target) ||
+          Array.from(record.removedNodes || []).some(node => node === seen.composer || node.contains?.(seen.composer) ||
+             (seen.control && (node === seen.control || node.contains?.(seen.control)))))) seen.sample(records);
+    });
+    seen.observer.observe(document.documentElement, {subtree:true, childList:true, attributes:true, characterData:true});
+    globalThis.__oracleImageConversionObservation = seen;
+    return {...initial.snapshot, composerId:seen.token};
+  })()`;
+}
+
+export function buildMarkImageConversionAssignmentExpression(
+  name: string,
+  assignmentId: string,
+): string {
+  const normalized = name.split(/[\\/]/).pop()?.toLowerCase().replace(/\s+/g, " ").trim() ?? "";
+  return `globalThis.__oracleImageConversionObservation?.mark?.(${JSON.stringify(normalized)}, ${JSON.stringify(assignmentId)})`;
+}
+
+export function buildClearImageConversionObservationExpression(): string {
+  return `(() => { globalThis.__oracleImageConversionObservation?.observer?.disconnect(); delete globalThis.__oracleImageConversionObservation; })()`;
+}
+
+/** Validate the same physical assignment control and exact name at dispatch. */
+export function buildVerifiedImageReceiptExpression(
+  composerExpression: string,
+  expectedExpression: string,
+): string {
+  return `(() => {
+    const expectedReceipt = ${expectedExpression};
+    const rootNode = ${composerExpression};
+    const seen = globalThis.__oracleImageConversionObservation;
+    seen?.sample?.(seen.observer?.takeRecords?.() ?? []);
+    if (!expectedReceipt?.receipt || !seen?.assigned || !seen.assignmentId || seen.unavailable || seen.invalidated ||
+        seen.token !== expectedReceipt.receipt.composerId || seen.composer !== rootNode || !seen.control?.isConnected ||
+        seen.optimizedName !== expectedReceipt.name) return false;
+    const controls = ${buildVisibleRemovalControlsExpression("rootNode")};
+    const controlId = globalThis.__oracleImageCompletionIdentities?.map.get(seen.control);
+    return controls.length === 1 && controls[0].node === seen.control && controlId === expectedReceipt.receipt.controlId &&
+      controls[0].name === expectedReceipt.name && !${buildAttachmentProgressExpression("rootNode")};
+  })()`;
+}
+
+function imageAliasPattern(original: string, outputExtension: "same" | "webp"): RegExp | undefined {
   const match = original.match(/^(.+)\.(jpe?g|png)$/iu);
-  if (!match || !match[1] || !match[2]) return false;
+  if (!match || !match[1] || !match[2]) return undefined;
   const stem = match[1].replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const extension = outputExtension === "same" ? match[2] : "webp";
   // Only literal stems and provider collision suffixes qualify. This narrow
   // matcher does not replace the existing ordinary attachment-name matcher.
-  return new RegExp(`^${stem}(?:\\s*\\([0-9]+(?:-[0-9]+)*\\))?\\.${extension}$`, "iu").test(
-    candidate,
-  );
+  return new RegExp(`^${stem}(?:\\s*\\([0-9]+(?:-[0-9]+)*\\))?\\.${extension}$`, "iu");
+}
+
+function imageAliasOf(original: string, candidate: string, extension: "same" | "webp"): boolean {
+  return imageAliasPattern(original, extension)?.test(candidate) === true;
 }
 
 export function singleOptimizableImage(names: string[]): string | undefined {
@@ -95,9 +251,10 @@ export async function captureImageConversionBaseline(
   runtime: ChromeClient["Runtime"],
   names: string[],
 ): Promise<string | undefined> {
-  if (!singleOptimizableImage(names)) return undefined;
+  const original = singleOptimizableImage(names);
+  if (!original) return undefined;
   const result = await runtime.evaluate({
-    expression: buildImageConversionSnapshotExpression(),
+    expression: buildInstallImageConversionObservationExpression(original, randomUUID()),
     returnByValue: true,
   });
   const value = result.result?.value as ImageConversionSnapshot | null | undefined;
@@ -115,6 +272,7 @@ export class ImageConversionTracker {
   private phase: "unarmed" | "source" | "ordinary" | "optimized" | "invalidated" = "unarmed";
   private displayedName: string | undefined;
   private readySince: number | undefined;
+  private controlId: string | undefined;
   private ordinaryCompleted = false;
 
   constructor(
@@ -126,7 +284,10 @@ export class ImageConversionTracker {
     snapshot: ImageConversionSnapshot | null | undefined,
     now: number,
   ): { wait: boolean; verified?: VerifiedImageConversion } {
-    if (this.phase === "invalidated") return { wait: true };
+    if (this.phase === "invalidated" || snapshot?.invalidated) {
+      this.phase = "invalidated";
+      return { wait: true };
+    }
     const names = snapshot?.visibleRemovalNames ?? [];
     const name = names.length === 1 ? names[0] : undefined;
     const sameComposer = Boolean(
@@ -134,9 +295,10 @@ export class ImageConversionTracker {
     );
 
     if (this.phase === "unarmed") {
-      if (sameComposer && name === this.originalName && snapshot?.uploading) {
+      if (sameComposer && name === this.originalName && snapshot?.uploading && snapshot.controlId) {
         this.phase = "source";
         this.displayedName = name;
+        this.controlId = snapshot.controlId;
         return { wait: true };
       }
       // A WebP seen without its original processing chip is not a receipt.
@@ -157,7 +319,8 @@ export class ImageConversionTracker {
       this.readySince = undefined;
       return { wait: true };
     };
-    if (!snapshot || !sameComposer || !name) return invalidate();
+    if (!snapshot || !sameComposer || !name || snapshot.controlId !== this.controlId)
+      return invalidate();
 
     if (this.phase === "source" || this.phase === "ordinary") {
       const sameExtension = imageAliasOf(this.originalName, name, "same");
@@ -188,7 +351,11 @@ export class ImageConversionTracker {
     if (now - this.readySince > 1500) {
       return {
         wait: false,
-        verified: { originalName: this.originalName, displayedName: name },
+        verified: {
+          originalName: this.originalName,
+          displayedName: name,
+          receipt: { composerId: snapshot.composerId, controlId: this.controlId! },
+        },
       };
     }
     return { wait: true };

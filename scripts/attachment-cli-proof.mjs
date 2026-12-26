@@ -33,6 +33,12 @@ assert.ok(chromePath, "Chrome/Chromium is required");
 const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const observations = new Map();
 const files = ["first.png", "second.png"];
+const imageCases = new Set([
+  "image-fast-webp",
+  "image-collision",
+  "image-gap-replacement",
+  "image-insecure-http",
+]);
 const png = Buffer.from(
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aO1sAAAAASUVORK5CYII=",
   "base64",
@@ -55,7 +61,7 @@ ${mode === "localized-chat" ? '<button type="button" aria-pressed="true">Work</b
 <input id="upload" type="file"><div id="chips"></div><div id="progress" style="display:none" data-state="uploading">Uploading</div>
 <button type="button" ${mode === "missing-send" ? 'aria-label="Send prompt"' : 'data-testid="send-button"'} id="send">Send</button></form></main>
 <script>
-const mode=${JSON.stringify(mode).replace(/</g, "\\u003c")};const state={mode,assignments:[],sends:0,editorEnters:0,genericClicks:0,sendKeys:[],busy:false,focusRecoveries:0};
+const mode=${JSON.stringify(mode).replace(/</g, "\\u003c")};const imageMode=mode.startsWith('image-');const state={mode,assignments:[],sends:0,editorEnters:0,genericClicks:0,sendKeys:[],busy:false,focusRecoveries:0,secureContext:window.isSecureContext,labels:[]};
 const report=()=>fetch('/events/'+mode,{method:'POST',body:JSON.stringify(state)});
 const editor=document.querySelector('#prompt-textarea'), send=document.querySelector('#send'), progress=document.querySelector('#progress');
 if(mode.startsWith('contenteditable'))Object.defineProperty(editor,'value',{get(){return this.innerText;},set(value){this.textContent=value;}});
@@ -72,7 +78,21 @@ fileInput.onchange=async event=>{
   uploads.push(file);state.assignments.push({name:file.name,bytes:Array.from(new Uint8Array(await file.arrayBuffer()))});
   const tile=document.createElement('div');tile.className='tile';tile.dataset.testid='attachment-chip';
   const img=document.createElement('img');img.alt='Image preview';img.src=URL.createObjectURL(file);tile.append(img);
-  const remove=document.createElement('button');remove.type='button';remove.setAttribute('aria-label','Remove attachment');remove.textContent='×';remove.onclick=()=>tile.remove();tile.append(remove);document.querySelector('#chips').append(tile);
+  const remove=document.createElement('button');remove.type='button';remove.setAttribute('aria-label',imageMode?'Remove file 1: '+file.name:'Remove attachment');remove.textContent='×';remove.onclick=()=>tile.remove();tile.append(remove);document.querySelector('#chips').append(tile);
+  if(imageMode){
+   const rename=(control,name)=>{control.setAttribute('aria-label','Remove file 1: '+name);state.labels.push(name);state.displayedName=name;report();};
+   rename(remove,file.name);
+   if(mode==='image-fast-webp')setTimeout(()=>rename(remove,'first(1).webp'),100);
+   if(mode==='image-collision')setTimeout(()=>rename(remove,'first(1).png'),100);
+   if(mode==='image-gap-replacement'){
+    setTimeout(()=>{tile.remove();state.labels.push('<empty>');report();},180);
+    setTimeout(()=>{
+     const replacement=tile.cloneNode(true);const control=replacement.querySelector('button');
+     document.querySelector('#chips').append(replacement);rename(control,file.name);
+     setTimeout(()=>rename(control,'first.webp'),300);
+    },650);
+   }
+  }
  }
  event.target.value='';busy();
  if(state.assignments.length===(mode==='project-switch-first'?1:2)){
@@ -98,11 +118,11 @@ if(mode==='prompt-input-switch')window.addEventListener('beforeinput',event=>{if
 if(mode==='focus-recovery')send.addEventListener('focus',()=>queueMicrotask(()=>{state.focusRecoveries++;editor.focus();report();}),{once:true});
 if(mode==='readiness-recovery')send.addEventListener('focus',busy,{once:true});
 function commit(){
- state.sends++;state.sentWhileBusy=state.busy;state.sentUrl=location.href;state.sentFiles=uploads.map(f=>f.name);report();
+ state.sends++;state.sentWhileBusy=state.busy;state.sentUrl=location.href;state.sentFiles=uploads.map(f=>imageMode?state.displayedName:f.name);report();
  const prompt=editor.value;const stop=document.createElement('button');stop.type='button';stop.dataset.testid='stop-button';stop.textContent='Stop';document.querySelector('form').append(stop);
  setTimeout(()=>{
   const user=document.createElement('article');user.dataset.testid='conversation-turn-0';user.dataset.turn='user';const message=document.createElement('div');message.dataset.messageAuthorRole='user';message.dataset.messageId='attachment-user';message.textContent=prompt;user.append(message);
-  for(const file of uploads){const chip=document.createElement('div');chip.dataset.testid='attachment-chip';chip.textContent=file.name;user.append(chip);}document.querySelector('#turns').append(user);
+  for(const file of uploads){const chip=document.createElement('div');chip.dataset.testid='attachment-chip';chip.textContent=imageMode?state.displayedName:file.name;user.append(chip);}document.querySelector('#turns').append(user);
   editor.value='';document.querySelector('#chips').replaceChildren();stop.remove();history.replaceState({},'', '/c/fixture-'+mode);
   const answer=document.createElement('article');answer.dataset.testid='conversation-turn-1';answer.dataset.turn='assistant';answer.innerHTML='<div data-message-author-role="assistant" data-message-id="fixture-answer"><div class="markdown"><p>ORACLE_ATTACHMENT_CLI_OK</p></div></div><button type="button" data-testid="copy-turn-action-button">Copy</button>';answer.querySelector('button').onclick=()=>navigator.clipboard.writeText('ORACLE_ATTACHMENT_CLI_OK');document.querySelector('#turns').append(answer);report();
  },1800);
@@ -155,6 +175,8 @@ const launch = async (profile) => {
       "--disable-extensions",
       "--no-sandbox",
       "--disable-dev-shm-usage",
+      "--no-proxy-server",
+      "--host-resolver-rules=MAP oracle-synthetic.test 127.0.0.1",
     ],
   });
   await chrome.launch();
@@ -257,6 +279,8 @@ const cases = [
   { mode: "generic-plus-switch", route: "local" },
   { mode: "native-assignment-switch", route: "local" },
   { mode: "native-file-handler-switch", route: "local" },
+  ...Array.from(imageCases).map((mode) => ({ mode, route: "remote" })),
+  { mode: "image-fast-webp", route: "local" },
 ];
 try {
   const selectedCase = option("--case");
@@ -273,6 +297,8 @@ try {
     let finished = false;
     const initialPath =
       run.mode === "same-conversation" ? "/c/fixture-initial" : "/g/project-a/project";
+    const caseFiles = imageCases.has(run.mode) ? [files[0]] : files;
+    const hostname = run.mode === "image-insecure-http" ? "oracle-synthetic.test" : "127.0.0.1";
     const args = [
       run.baseline ? baseline : (option("--cli") ?? path.join(repo, "dist/bin/oracle-cli.js")),
       "--engine",
@@ -283,7 +309,7 @@ try {
       "ignore",
       "--browser-keep-browser",
       "--chatgpt-url",
-      `http://127.0.0.1:${server.address().port}${initialPath}?mode=${run.mode}`,
+      `http://${hostname}:${server.address().port}${initialPath}?mode=${run.mode}`,
       "--browser-timeout",
       "25s",
       "--browser-input-timeout",
@@ -295,7 +321,7 @@ try {
       "--browser-attachments",
       "always",
       "--file",
-      ...files.map((f) => path.join(root, f)),
+      ...caseFiles.map((f) => path.join(root, f)),
       "--prompt",
       "Read the synthetic attachments and return the fixture marker.",
       "--no-notify",
@@ -382,6 +408,7 @@ try {
           "generic-plus-switch",
           "work",
           "missing-send",
+          "image-gap-replacement",
         ].includes(run.mode);
       assert.equal(code, refused ? 1 : 0, output);
       assert.equal(state.sends, refused ? 0 : 1, JSON.stringify(state));
@@ -398,15 +425,17 @@ try {
       if (refused)
         assert.match(
           output,
-          run.mode === "missing-send"
-            ? /exact ready send button/
-            : run.mode.startsWith("plus-")
-              ? /Attachment menu focus changed/
-              : /navigated to Work or another ChatGPT context|Work mode/,
+          run.mode === "image-gap-replacement"
+            ? /Attachments did not finish uploading before timeout/
+            : run.mode === "missing-send"
+              ? /exact ready send button/
+              : run.mode.startsWith("plus-")
+                ? /Attachment menu focus changed/
+                : /navigated to Work or another ChatGPT context|Work mode/,
         );
       if (refused && !["missing-send", "dispatch-switch"].includes(run.mode))
         assert.equal(state.stagedPromptLength ?? 0, 0);
-      for (const name of files) {
+      for (const name of caseFiles) {
         const assigned = state.assignments.filter((f) => f.name === name);
         const expected =
           [
@@ -432,6 +461,24 @@ try {
         await fs.readFile(path.join(home, "sessions", sessions[0], "meta.json"), "utf8"),
       );
       assert.equal(meta.status, refused ? "error" : "completed");
+      if (imageCases.has(run.mode)) {
+        assert.equal(state.assignments.length, 1);
+        if (run.mode === "image-fast-webp") {
+          assert.deepEqual(state.labels, ["first.png", "first(1).webp"]);
+          assert.deepEqual(state.sentFiles, ["first(1).webp"]);
+          assert.match(output, /Verified image optimization/);
+        } else if (run.mode === "image-collision") {
+          assert.deepEqual(state.sentFiles, ["first(1).png"]);
+          assert.doesNotMatch(output, /Verified image optimization/);
+        } else if (run.mode === "image-gap-replacement") {
+          assert.deepEqual(state.labels, ["first.png", "<empty>", "first.png", "first.webp"]);
+          assert.equal(state.sends, 0);
+        } else if (run.mode === "image-insecure-http") {
+          assert.equal(state.secureContext, false);
+          assert.deepEqual(state.sentFiles, ["first.png"]);
+        }
+        assert.equal(meta.browser?.runtime?.promptSubmitted, !refused);
+      }
       results.push({
         name,
         code,
@@ -462,7 +509,11 @@ try {
       clearTimeout(timer);
       clearTimeout(force);
       for (const target of await CDP.List({ port: remote.port }))
-        if (target.type === "page" && target.url.includes(`127.0.0.1:${server.address().port}`))
+        if (
+          target.type === "page" &&
+          (target.url.includes(`127.0.0.1:${server.address().port}`) ||
+            target.url.includes(`oracle-synthetic.test:${server.address().port}`))
+        )
           await CDP.Close({ port: remote.port, id: target.id });
     }
   }

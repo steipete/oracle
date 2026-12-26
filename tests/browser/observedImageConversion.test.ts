@@ -24,7 +24,13 @@ function observation(
     confirmedNames: [],
     inputNames: [],
     fileCount: 0,
-    imageConversion: { composerId, visibleRemovalNames: names, state, uploading },
+    imageConversion: {
+      composerId,
+      controlId: names.length === 1 ? "source-control" : undefined,
+      visibleRemovalNames: names,
+      state,
+      uploading,
+    },
   };
 }
 
@@ -49,6 +55,7 @@ test.each([
   const assertion = expect(result).resolves.toEqual({
     originalName: original,
     displayedName: converted,
+    receipt: { composerId: "one-composer", controlId: "source-control" },
   });
   await vi.advanceTimersByTimeAsync(6_000);
   await assertion;
@@ -176,16 +183,20 @@ test.each([
 });
 
 test.each([
-  [["reference(1).webp"], false, true],
-  [["reference(1).webp", "other.jpg"], false, false],
-  [["reference(2).webp"], false, false],
-  [[], true, false],
+  [["reference(1).webp"], false, true, true],
+  [["reference(1).webp", "other.jpg"], false, true, false],
+  [["reference(2).webp"], false, true, false],
+  [[], true, true, false],
+  [["reference(1).webp"], false, false, false],
 ])(
-  "last send guard requires exactly the observed visible name (%j)",
-  (names, inputOnly, expected) => {
+  "last send guard requires the exact observed physical control (%j)",
+  (names, inputOnly, sameControl, expected) => {
+    const controls = names.map(
+      (name) => new FakeElement("button", { "aria-label": `Remove ${name}` }),
+    );
     const composer = new FakeElement("form", { "data-testid": "composer" }, [
       new FakeElement("textarea", { id: "prompt-textarea" }),
-      ...names.map((name) => new FakeElement("button", { "aria-label": `Remove ${name}` })),
+      ...controls,
       ...(inputOnly ? [new FakeInputElement([{ name: "reference(1).webp" }])] : []),
       new FakeElement("button", { "data-testid": "send-button" }),
     ]);
@@ -195,16 +206,39 @@ test.each([
       display: "block",
       visibility: "visible",
     });
+    const originalControl =
+      sameControl && controls[0]
+        ? controls[0]
+        : new FakeElement("button", { "aria-label": "Remove reference(1).webp" });
+    const renderer = {
+      __oracleImageConversionObservation: {
+        assigned: true,
+        assignmentId: "fixture-assignment",
+        token: "one-composer",
+        composer,
+        control: originalControl,
+        invalidated: false,
+        optimizedName: "reference(1).webp",
+      },
+      __oracleImageCompletionIdentities: {
+        map: new WeakMap([[originalControl, "source-control"]]),
+      },
+    };
     const expr = buildAttachmentReadyExpressionForTest([
-      { name: "reference(1).webp", verifiedVisibleName: true },
+      {
+        name: "reference(1).webp",
+        verifiedVisibleName: true,
+        receipt: { composerId: "one-composer", controlId: "source-control" },
+      },
     ]);
     const actual = new Function(
       "document",
       "HTMLElement",
       "HTMLInputElement",
       "window",
+      "globalThis",
       `return ${expr};`,
-    )(doc, FakeElement, FakeInputElement, { getComputedStyle });
+    )(doc, FakeElement, FakeInputElement, { getComputedStyle }, renderer);
     expect(actual).toBe(expected);
   },
 );
@@ -214,7 +248,7 @@ test("observes the single active composer removal control with real DOM expressi
     new FakeElement("button", { "aria-label": "Remove foreign.jpg" }),
     new FakeElement("button", { "data-testid": "send-button" }),
   ]);
-  const removal = new FakeElement("button", { "aria-label": "Remove reference.jpg" });
+  const removal = new FakeElement("button", { "aria-label": "Remove file 1: reference.jpg" });
   const hidden = new FakeElement("button", {
     "aria-label": "Remove hidden.webp",
     "data-hidden": "true",
@@ -242,7 +276,7 @@ test("observes the single active composer removal control with real DOM expressi
     );
   const original = read();
   expect(original).toMatchObject({ visibleRemovalNames: ["reference.jpg"], state: "ready" });
-  removal.setAttribute("aria-label", "Remove reference(1).webp");
+  removal.setAttribute("aria-label", "Remove file 1: reference(1).webp");
   send.setAttribute("disabled", "");
   const final = read();
   expect(final).toMatchObject({
@@ -344,5 +378,71 @@ test("a replacement after a visible gap cannot reuse the consumed FileList's bas
     "Attachments did not finish uploading before timeout",
   );
   await vi.advanceTimersByTimeAsync(7_000);
+  await assertion;
+});
+
+test("consumes original processing observation retained during the upload helper", async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(0);
+  const first = observation(["reference.jpg"], true);
+  const final = observation(["reference(1).webp"], false);
+  const runtime = {
+    evaluate: vi.fn(async () => ({
+      result: {
+        value: {
+          ...final,
+          imageConversion: {
+            ...final.imageConversion,
+            history: Date.now() === 0 ? [first.imageConversion] : [],
+          },
+        },
+      },
+    })),
+  } as unknown as ChromeClient["Runtime"];
+  const result = waitForAttachmentCompletion(
+    runtime,
+    5_000,
+    ["reference.jpg"],
+    undefined,
+    "one-composer",
+  );
+  const assertion = expect(result).resolves.toEqual({
+    originalName: "reference.jpg",
+    displayedName: "reference(1).webp",
+    receipt: { composerId: "one-composer", controlId: "source-control" },
+  });
+  await vi.advanceTimersByTimeAsync(6_000);
+  await assertion;
+});
+
+test("a same-named converted control with another physical identity cannot be verified", async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(0);
+  const original = observation(["reference.jpg"], true);
+  const optimized = observation(["reference(1).webp"], false);
+  const runtime = {
+    evaluate: vi.fn(async () => ({
+      result: {
+        value:
+          Date.now() < 500
+            ? original
+            : {
+                ...optimized,
+                imageConversion: { ...optimized.imageConversion, controlId: "replacement-control" },
+              },
+      },
+    })),
+  } as unknown as ChromeClient["Runtime"];
+  const result = waitForAttachmentCompletion(
+    runtime,
+    5_000,
+    ["reference.jpg"],
+    undefined,
+    "one-composer",
+  );
+  const assertion = expect(result).rejects.toThrow(
+    "Attachments did not finish uploading before timeout",
+  );
+  await vi.advanceTimersByTimeAsync(6_000);
   await assertion;
 });

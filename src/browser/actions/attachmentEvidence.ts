@@ -1,6 +1,10 @@
 import { randomUUID } from "node:crypto";
 import type { ChromeClient } from "../types.js";
 import { buildActiveComposerRootExpression } from "./composerRoot.js";
+import {
+  buildClearImageConversionObservationExpression,
+  buildMarkImageConversionAssignmentExpression,
+} from "./observedImageConversion.js";
 
 // Receipts live in the renderer: retaining the actual removal control, rather than
 // its label/count, lets every stage reject removed, replaced, or sent attachments.
@@ -28,7 +32,7 @@ export function buildAttachmentEvidenceExpression(
     const action = ${JSON.stringify(action)};
     const id = ${JSON.stringify(id ?? "")};
     const key = '__oracleAttachmentEvidence';
-    if (action === 'clear') { delete globalThis[key]; return true; }
+    if (action === 'clear') { delete globalThis[key]; ${buildClearImageConversionObservationExpression()}; return true; }
     const empty = names.map(() => false);
     if (action === 'read' && !globalThis[key]) return empty;
     const receipts = globalThis[key] ??= new Map();
@@ -63,6 +67,7 @@ export function buildAttachmentEvidenceExpression(
       for (const [receiptId, receipt] of receipts) {
         if (receipt.name === names[0]) receipts.delete(receiptId);
       }
+      ${buildMarkImageConversionAssignmentExpression(names[0] ?? "", id ?? "")};
       receipts.set(id, { name: names[0], composer, before: new Set(currentControls), japaneseLabelPattern: ${JSON.stringify(japaneseLabelPattern)} ? new RegExp(${JSON.stringify(japaneseLabelPattern)}, 'iu') : null });
       return true;
     }

@@ -1112,7 +1112,13 @@ export async function waitForAttachmentCompletion(
           );
         }
       }
-      const conversion = imageTracker?.observe(value.imageConversion, Date.now());
+      // Assignment-time observations may precede this completion poll. The
+      // renderer retains physical control continuity and drains them in order.
+      const observedAt = Date.now();
+      for (const sample of value.imageConversion?.history ?? []) {
+        imageTracker?.observe(sample, observedAt);
+      }
+      const conversion = imageTracker?.observe(value.imageConversion, observedAt);
       if (conversion?.verified) {
         logger?.(`Verified image optimization: ${JSON.stringify(conversion.verified)}`);
         return conversion.verified;

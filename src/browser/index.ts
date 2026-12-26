@@ -69,7 +69,10 @@ import {
   readAssistantSnapshot,
 } from "./pageActions.js";
 import { INPUT_SELECTORS } from "./constants.js";
-import { captureImageConversionBaseline } from "./actions/observedImageConversion.js";
+import {
+  captureImageConversionBaseline,
+  type VerifiedImageConversion,
+} from "./actions/observedImageConversion.js";
 import { uploadAttachmentViaDataTransfer } from "./actions/remoteFileTransfer.js";
 import { ensureThinkingTime } from "./actions/thinkingTime.js";
 import {
@@ -1164,6 +1167,7 @@ function createTurnSubmitter(
       name: path.basename(a.path),
       generatedBundle: a.generatedBundle === true,
       verifiedVisibleName: false,
+      receipt: undefined as VerifiedImageConversion["receipt"] | undefined,
     }));
     const attachmentNames = attachmentExpectations.map((entry) => entry.name);
     let inputOnlyAttachments = false;
@@ -1224,6 +1228,7 @@ function createTurnSubmitter(
         // The exact observed name, not a broader pattern, is checked at Send.
         attachmentExpectations[0].name = imageConversion.displayedName;
         attachmentExpectations[0].verifiedVisibleName = true;
+        attachmentExpectations[0].receipt = imageConversion.receipt;
         attachmentNames[0] = imageConversion.displayedName;
         inputOnlyAttachments = false;
       }
