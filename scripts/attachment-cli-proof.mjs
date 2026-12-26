@@ -98,6 +98,11 @@ const imageCases = new Set([
   "image-supported-extra-role",
   "image-supported-extra-named",
   "image-supported-transient-role",
+  "image-supported-nested-detachment",
+  "image-supported-nested-deep-detachment",
+  "image-supported-nested-nonchip",
+  "image-supported-nested-foreign",
+  "image-supported-nested-same",
   "image-supported-outside-role",
   "image-supported-named-source",
   "image-incomplete-truncated-ordinary",
@@ -163,9 +168,9 @@ fileInput.onchange=async event=>{
   const tile=document.createElement('div');tile.className='tile';tile.dataset.testid='attachment-chip';
   if(mode==='image-pre-source-hidden-replacement'||mode==='image-pre-source-hidden-same')tile.style.display='none';
   const img=document.createElement('img');img.alt='Image preview';img.src=URL.createObjectURL(file);tile.append(img);
-  const remove=document.createElement(unobservableFirst||mode==='image-supported-named-source'?'span':'button');if(unobservableFirst||mode==='image-supported-named-source')remove.setAttribute('role','button');remove.type='button';if(!mode.startsWith('image-label-init-'))remove.setAttribute('aria-label',mode.startsWith('image-literal-')?(mode.includes('-ui-colon-')?'Remove file 1: ':'Remove ')+file.name:mode.startsWith('image-noun-')?'Remove '+incompleteLabel:imageMode&&!genericImageMode&&!unobservableFirst?'Remove file 1: '+(incompleteImageMode?incompleteLabel:mode==='image-batch-first-unknown'?'first-copy.png':firstLabelMode?(mode.endsWith('unknown-gap')?'first-copy.png':'first(1).png'):file.name):'Remove attachment');remove.textContent='×';remove.onclick=()=>tile.remove();tile.append(remove);document.querySelector('#chips').append(tile);
+  const remove=document.createElement(unobservableFirst||mode==='image-supported-named-source'||mode==='image-supported-nested-detachment'||mode==='image-supported-nested-deep-detachment'||mode==='image-supported-nested-same'?'span':'button');if(unobservableFirst||mode==='image-supported-named-source'||mode==='image-supported-nested-detachment'||mode==='image-supported-nested-deep-detachment'||mode==='image-supported-nested-same')remove.setAttribute('role','button');remove.type='button';if(!mode.startsWith('image-label-init-'))remove.setAttribute('aria-label',(mode==='image-supported-nested-detachment'||mode==='image-supported-nested-deep-detachment'||mode==='image-supported-nested-same')?'Remove '+file.name:mode.startsWith('image-literal-')?(mode.includes('-ui-colon-')?'Remove file 1: ':'Remove ')+file.name:mode.startsWith('image-noun-')?'Remove '+incompleteLabel:imageMode&&!genericImageMode&&!unobservableFirst?'Remove file 1: '+(incompleteImageMode?incompleteLabel:mode==='image-batch-first-unknown'?'first-copy.png':firstLabelMode?(mode.endsWith('unknown-gap')?'first-copy.png':'first(1).png'):file.name):'Remove attachment');remove.textContent='×';remove.onclick=()=>tile.remove();let inner=null,outer=null;if(mode==='image-supported-nested-detachment'||mode==='image-supported-nested-deep-detachment'||mode==='image-supported-nested-same'){inner=document.createElement('div');inner.append(remove);if(mode==='image-supported-nested-deep-detachment'){outer=document.createElement('div');outer.append(inner);tile.append(outer);}else tile.append(inner);}else tile.append(remove);document.querySelector('#chips').append(tile);
   if(imageMode){
-   const rename=(control,name)=>{control.setAttribute('aria-label',mode.startsWith('image-literal-')?(mode.includes('-ui-colon-')?'Remove file 1: ':'Remove ')+name:(mode.startsWith('image-noun-')&&name===incompleteLabel||genericOrdinaryMode&&name===genericOrdinaryLabel&&mode.includes('-noun-'))?'Remove '+name:'Remove file 1: '+name);state.labels.push(name);state.displayedName=name;report();};
+   const rename=(control,name)=>{control.setAttribute('aria-label',(mode==='image-supported-nested-detachment'||mode==='image-supported-nested-deep-detachment'||mode==='image-supported-nested-same')?'Remove '+name:mode.startsWith('image-literal-')?(mode.includes('-ui-colon-')?'Remove file 1: ':'Remove ')+name:(mode.startsWith('image-noun-')&&name===incompleteLabel||genericOrdinaryMode&&name===genericOrdinaryLabel&&mode.includes('-noun-'))?'Remove '+name:'Remove file 1: '+name);state.labels.push(name);state.displayedName=name;report();};
    if(incompleteImageMode){
     rename(remove,incompleteLabel);
     const receiptDeadline=Date.now()+5000;
@@ -255,10 +260,19 @@ fileInput.onchange=async event=>{
    }
    if(mode.startsWith('image-supported-')){
     const extra=()=>{const holder=document.createElement('div');holder.dataset.testid='attachment-chip';const control=document.createElement('span');control.setAttribute('role','button');control.setAttribute('aria-label',mode==='image-supported-extra-named'?'Remove second.png':'Remove attachment');control.textContent='×';holder.append(control);return holder;};
+    if(mode==='image-supported-nested-detachment'||mode==='image-supported-nested-deep-detachment'){
+      const survivor=extra(),control=survivor.firstChild;control.setAttribute('aria-label','Remove '+file.name);document.querySelector('#chips').append(survivor);
+      remove.remove();inner.remove();outer?.remove();state.nestedRemoved=true;report();setTimeout(()=>rename(control,'first.webp'),700);
+    }else if(mode==='image-supported-nested-nonchip'){
+      const sibling=document.createElement('div'),wrapper=document.createElement('div'),control=document.createElement('span');control.setAttribute('role','button');control.setAttribute('aria-label','Remove '+file.name);control.textContent='not attachment';wrapper.append(control);sibling.append(wrapper);document.querySelector('form').append(sibling);control.remove();wrapper.remove();sibling.remove();state.nestedNonchip=true;report();
+    }else if(mode==='image-supported-nested-foreign'){
+      const foreign=document.createElement('div'),holder=extra(),control=holder.firstChild,wrapper=document.createElement('div');control.setAttribute('aria-label','Remove '+file.name);wrapper.append(control);holder.append(wrapper);foreign.append(holder);document.querySelector('aside').append(foreign);control.remove();wrapper.remove();foreign.remove();state.nestedForeign=true;report();
+    }
+
     if(mode==='image-supported-transient-role'){const second=extra();document.querySelector('#chips').append(second);second.remove();state.supportedExtra=true;report();}
     if(mode==='image-supported-outside-role'){document.querySelector('aside').append(extra());state.supportedOutside=true;report();}
     if(mode==='image-supported-extra-role'||mode==='image-supported-extra-named')setTimeout(()=>{document.querySelector('#chips').append(extra());state.supportedExtra=true;report();},300);
-    setTimeout(()=>rename(remove,'first.webp'),700);
+    if(!mode.endsWith('-detachment'))setTimeout(()=>rename(remove,'first.webp'),700);
    }
    if(mode==='image-fast-webp'||mode==='image-send-remount')setTimeout(()=>rename(remove,'first(1).webp'),100);
    if(mode==='image-batch-optimized-aba'){
@@ -681,6 +695,8 @@ try {
           "image-supported-extra-role",
           "image-supported-extra-named",
           "image-supported-transient-role",
+          "image-supported-nested-detachment",
+          "image-supported-nested-deep-detachment",
           "image-incomplete-direct-webp",
           "image-incomplete-replacement-webp",
           "image-incomplete-named-webp",
@@ -727,6 +743,8 @@ try {
             run.mode === "image-supported-extra-role" ||
             run.mode === "image-supported-extra-named" ||
             run.mode === "image-supported-transient-role" ||
+            run.mode === "image-supported-nested-detachment" ||
+            run.mode === "image-supported-nested-deep-detachment" ||
             run.mode === "image-incomplete-direct-webp" ||
             run.mode === "image-incomplete-replacement-webp" ||
             run.mode === "image-incomplete-named-webp"
@@ -970,9 +988,14 @@ try {
         } else if (run.mode.startsWith("image-supported-")) {
           assert.deepEqual(state.labels, ["first.png", "first.webp"]);
           if (refused) {
-            assert.equal(state.supportedExtra, true);
+            if (run.mode.endsWith("-detachment")) assert.equal(state.nestedRemoved, true);
+            else assert.equal(state.supportedExtra, true);
             assert.equal(state.sends, 0);
           } else {
+            if (run.mode === "image-supported-nested-nonchip")
+              assert.equal(state.nestedNonchip, true);
+            if (run.mode === "image-supported-nested-foreign")
+              assert.equal(state.nestedForeign, true);
             if (run.mode === "image-supported-outside-role")
               assert.equal(state.supportedOutside, true);
             assert.deepEqual(state.sentFiles, ["first.webp"]);

@@ -48,17 +48,17 @@ function buildRemovalNameParserExpression(): string {
  * button names. A scoped but unparseable label is only an opaque generic
  * control: its physical owner must attest it before any named-source proof. */
 function buildRemovalControlNameExpression(): string {
-  return `(node, raw, target = node) => {
-    if (!(node instanceof HTMLElement) || typeof raw !== 'string' ||
+  return `(node, raw, target = node, historicalScope) => {
+    if (!(node instanceof HTMLElement) || typeof raw !== 'string' || historicalScope?.editor ||
         node.closest('textarea,[contenteditable="true"]') ||
         target?.closest?.('textarea,[contenteditable="true"]')) return null;
     const isButton = node.matches('button');
     const japaneseScope = isButton && Boolean(node.closest('[data-composer-attachments]') ||
-      target?.closest?.('[data-composer-attachments]'));
+      target?.closest?.('[data-composer-attachments]') || historicalScope?.japanese);
     const label = raw.toLowerCase().replace(/\\s+/g, ' ').trim();
     const englishEvidence = /remove/i.test(raw) && (/^remove (?:file|attachment|image|photo)(?: |$)/.test(label) ||
       Boolean(node.closest('[data-testid*="chip"],[data-testid*="attachment"],[data-testid*="upload"]') ||
-        target?.closest?.('[data-testid*="chip"],[data-testid*="attachment"],[data-testid*="upload"]')));
+        target?.closest?.('[data-testid*="chip"],[data-testid*="attachment"],[data-testid*="upload"]') || historicalScope?.chip));
     if (!isButton && !englishEvidence) return null;
     const matchLiteral = globalThis.__oracleImageConversionObservation?.matchesLiteralName;
     const name = (${buildRemovalNameParserExpression()})(raw, japaneseScope, matchLiteral);
@@ -168,7 +168,7 @@ function buildInstallImageConversionObservationExpression(original: string, toke
     // MutationRecord nodes can be detached or hidden by the time the observer
     // runs. Keep physical identity for continuity only; never use structural
     // presence as the visible source/progress/ready proof required to send.
-    const controlsIn = (root, target, records = []) => {
+    const controlsIn = (root, target, records = [], historicalScopeFor) => {
       const candidates = new Set([
         ...(root?.matches?.('[aria-label]') ? [root] : []),
         ...Array.from(root?.querySelectorAll?.('[aria-label]') ?? []),
@@ -180,7 +180,8 @@ function buildInstallImageConversionObservationExpression(original: string, toke
         const labels = [node.getAttribute('aria-label'), ...records.filter(record =>
           record.type === 'attributes' && record.attributeName === 'aria-label' && record.target === node)
           .map(record => record.oldValue)];
-        return labels.some(label => removalControlName(node, label, target) !== null);
+        const historicalScope = historicalScopeFor?.(node, target);
+        return labels.some(label => removalControlName(node, label, target, historicalScope) !== null);
       });
     };
     const structuralHistory = records => {
@@ -202,13 +203,43 @@ function buildInstallImageConversionObservationExpression(original: string, toke
           changed = true;
         }
       }
+      // Reconstruct the ancestry of childList records exclusively inside the
+      // active composer. A control and its inner wrapper can both be detached
+      // before observer delivery; current closest() alone loses their original
+      // chip scope. Every edge below is an actual scoped parent-child mutation,
+      // not a guessed file identity. It is used only for continuity rejection,
+      // never to manufacture a visible chip, owner, processing or Send proof.
+      const historicalParents = new Map();
+      for (const record of scoped) {
+        for (const node of [...Array.from(record.addedNodes || []), ...Array.from(record.removedNodes || [])]) {
+          if (!historicalParents.has(node)) historicalParents.set(node, new Set());
+          historicalParents.get(node).add(record.target);
+        }
+      }
+      const scopeInBatch = node => node === seen.composer || seen.composer.contains(node) ||
+        detached.some(root => root === node || root.contains?.(node));
+      const historicalScopeFor = (node, target) => {
+        const flags = {chip:false,japanese:false,editor:false};
+        const pending = [node,target], visited = new Set();
+        while (pending.length) {
+          const ancestor = pending.pop();
+          if (!ancestor || visited.has(ancestor) || ancestor === seen.composer || !scopeInBatch(ancestor)) continue;
+          visited.add(ancestor);
+          flags.chip ||= ancestor.matches?.('[data-testid*="chip"],[data-testid*="attachment"],[data-testid*="upload"]') === true;
+          flags.japanese ||= ancestor.matches?.('[data-composer-attachments]') === true;
+          flags.editor ||= ancestor.matches?.('textarea,[contenteditable="true"]') === true;
+          if (ancestor.parentElement && scopeInBatch(ancestor.parentElement)) pending.push(ancestor.parentElement);
+          for (const parent of historicalParents.get(ancestor) || []) pending.push(parent);
+        }
+        return flags;
+      };
       const added = new Set(), removed = new Set();
       for (const record of scoped) {
         for (const root of Array.from(record.addedNodes || []))
-          for (const node of controlsIn(root, record.target, records))
+          for (const node of controlsIn(root, record.target, records, historicalScopeFor))
             if (!seen.beforeControls.has(node)) added.add(node);
         for (const root of Array.from(record.removedNodes || []))
-          for (const node of controlsIn(root, record.target, records))
+          for (const node of controlsIn(root, record.target, records, historicalScopeFor))
             if (!seen.beforeControls.has(node)) removed.add(node);
       }
       return {added, removed, scoped};
