@@ -235,6 +235,23 @@ function buildInstallImageConversionObservationExpression(original: string, toke
       // current DOM so a wrapper later moved into the editor does not erase
       // earlier outside-editor removals (and editor-origin records stay out).
       const targetAncestries = new Map(), replayParents = new Map();
+      // A boundary can enter or leave contenteditable without moving in the
+      // DOM. The first subsequent attribute mutation's oldValue is its
+      // actual value at this record, otherwise use the surviving value.
+      const editorAttributeChanges = new Map();
+      for (let index = 0; index < records.length; index++) {
+        const record = records[index];
+        if (record.type !== 'attributes' || record.attributeName !== 'contenteditable') continue;
+        const changes = editorAttributeChanges.get(record.target) ?? [];
+        changes.push({index, oldValue:record.oldValue});
+        editorAttributeChanges.set(record.target, changes);
+      }
+      const editorAt = (node, index) => {
+        if (node.matches?.('textarea')) return true;
+        const next = editorAttributeChanges.get(node)?.find(change => change.index > index);
+        const value = next ? next.oldValue : node.getAttribute?.('contenteditable');
+        return String(value ?? '').toLowerCase() === 'true';
+      };
       const recordedChain = target => {
         const chain = [], visited = new Set();
         for (let node = target; node && !visited.has(node);
@@ -246,13 +263,13 @@ function buildInstallImageConversionObservationExpression(original: string, toke
       };
       for (let index = records.length - 1; index >= 0; index--) {
         const record = records[index];
-        targetAncestries.set(record, recordedChain(record.target));
+        const nodes = recordedChain(record.target);
+        targetAncestries.set(record, {nodes,index,editor:nodes.some(node => editorAt(node,index))});
         if (record.type !== 'childList') continue;
         for (const node of Array.from(record.addedNodes || [])) replayParents.set(node, null);
         for (const node of Array.from(record.removedNodes || [])) replayParents.set(node, record.target);
       }
-      const recordedOutside = chain => chain?.includes(seen.composer) &&
-        !chain.some(node => node.matches?.(editorSelector));
+      const recordedOutside = chain => chain?.nodes.includes(seen.composer) && !chain.editor;
       // An earlier record's target may now be inside a subtree that was
       // removed by a later record. Resolve all such scopes before inspecting
       // the controls, never counting records belonging to another composer.
@@ -262,13 +279,13 @@ function buildInstallImageConversionObservationExpression(original: string, toke
         for (const record of records) {
           if (record.type !== 'childList' || scoped.has(record)) continue;
           const chain = targetAncestries.get(record);
-          if (chain?.some(node => node.matches?.(editorSelector))) continue;
+          if (chain?.editor) continue;
           // Detached continuation records can still contribute rejection
           // history, but a target in the current editor requires exact prior
           // outside-editor ancestry, never an inferred cross-editor path.
           if (record.target?.closest?.(editorSelector) && !recordedOutside(chain)) continue;
           if (!recordedOutside(chain) &&
-              !detached.some(node => node === record.target || node.contains?.(record.target) || chain?.includes(node))) continue;
+              !detached.some(node => node === record.target || node.contains?.(record.target) || chain?.nodes.includes(node))) continue;
           scoped.add(record);
           detached.push(...Array.from(record.removedNodes || []));
           changed = true;
@@ -313,15 +330,16 @@ function buildInstallImageConversionObservationExpression(original: string, toke
           const oldScope = oldAttachmentScope.get(ancestor);
           flags.chip ||= oldScope?.chip === true || ancestor.matches?.('[data-testid*="chip"],[data-testid*="attachment"],[data-testid*="upload"]') === true;
           flags.japanese ||= oldScope?.japanese === true || ancestor.matches?.('[data-composer-attachments]') === true;
-          flags.editor ||= ancestor.matches?.(editorSelector) === true;
+          flags.editor ||= recordedTargetOutside ? editorAt(ancestor,targetChain.index) :
+            ancestor.matches?.(editorSelector) === true;
         };
-        if (recordedTargetOutside) for (const ancestor of targetChain) collectFlags(ancestor);
+        if (recordedTargetOutside) for (const ancestor of targetChain.nodes) collectFlags(ancestor);
         const pending = recordedTargetOutside ? [node] : [node,target], visited = new Set();
         while (pending.length) {
           const ancestor = pending.pop();
           if (!ancestor || visited.has(ancestor) || !scopeInBatch(ancestor)) continue;
           visited.add(ancestor);
-          if (recordedTargetOutside && targetChain.includes(ancestor)) continue;
+          if (recordedTargetOutside && targetChain.nodes.includes(ancestor)) continue;
           collectFlags(ancestor);
           // The composer root itself may supply the supported attachment
           // scope. Read its flags, then stop: unrelated outer ancestors

@@ -169,6 +169,8 @@ const imageCases = new Set([
   "image-pre-source-same-batch-ambiguity",
   "image-pre-source-editor-reparent",
   "image-pre-source-editor-wrapper-reparent",
+  "image-pre-source-editor-attribute-entry",
+  "image-pre-source-editor-attribute-exit",
   "image-pre-source-hidden-replacement",
   "image-pre-source-hidden-same",
   "image-pre-source-existing-hidden",
@@ -279,7 +281,7 @@ fileInput.onchange=async event=>{
   if(attributeCandidate){
    attributeCandidate.setAttribute('aria-label','Remove '+file.name);attributeCandidate.removeAttribute('aria-label');state.attributeOnlyTransientLabel=true;state.attributeCandidateStillConnected=attributeCandidate.isConnected;report();
   }
-  const tile=document.createElement('div');tile.className='tile';tile.dataset.testid='attachment-chip';if(mode.startsWith('image-literal-wrapper-')){tile.setAttribute('role','group');tile.setAttribute('aria-label',file.name);state.filenameWrapperLabel=file.name;report();}if(mode.startsWith('image-supported-root-scope-'))tile.removeAttribute('data-testid');
+  const tile=document.createElement('div');tile.className='tile';tile.dataset.testid='attachment-chip';if(mode.startsWith('image-pre-source-editor-attribute-'))tile.setAttribute('contenteditable',mode.endsWith('-exit')?'true':'false');if(mode.startsWith('image-literal-wrapper-')){tile.setAttribute('role','group');tile.setAttribute('aria-label',file.name);state.filenameWrapperLabel=file.name;report();}if(mode.startsWith('image-supported-root-scope-'))tile.removeAttribute('data-testid');
   if(mode==='image-pre-source-hidden-replacement'||mode==='image-pre-source-hidden-same')tile.style.display='none';
   const img=document.createElement('img');img.alt='Image preview';img.src=URL.createObjectURL(file);tile.append(img);
   const remove=document.createElement(unobservableFirst||mode==='image-supported-named-source'||mode.startsWith('image-supported-root-scope-')||mode==='image-supported-nested-detachment'||mode==='image-supported-nested-deep-detachment'||mode==='image-supported-nested-same'||mode.startsWith('image-supported-scope-attribute-')&&mode!=='image-supported-scope-attribute-japanese'?'span':'button');if(unobservableFirst||mode==='image-supported-named-source'||mode.startsWith('image-supported-root-scope-')||mode==='image-supported-nested-detachment'||mode==='image-supported-nested-deep-detachment'||mode==='image-supported-nested-same'||mode.startsWith('image-supported-scope-attribute-'))remove.setAttribute('role','button');remove.type='button';if(!mode.startsWith('image-label-init-'))remove.setAttribute('aria-label',(mode.startsWith('image-supported-root-scope-')||mode==='image-supported-nested-detachment'||mode==='image-supported-nested-deep-detachment'||mode==='image-supported-nested-same'||mode.startsWith('image-supported-scope-attribute-'))?'Remove '+file.name:mode.startsWith('image-literal-')?(mode.includes('-ui-colon-')?'Remove file 1: ':'Remove ')+file.name:mode.startsWith('image-noun-')?'Remove '+incompleteLabel:imageMode&&!genericImageMode&&!unobservableFirst?'Remove file 1: '+(incompleteImageMode?incompleteLabel:mode==='image-batch-first-unknown'?'first-copy.png':firstLabelMode?(mode.endsWith('unknown-gap')?'first-copy.png':'first(1).png'):file.name):'Remove attachment');if(mode==='image-supported-scope-attribute-japanese'){tile.removeAttribute('data-testid');tile.setAttribute('data-composer-attachments','');remove.setAttribute('aria-label',file.name+' を削除');}remove.textContent='×';remove.onclick=()=>tile.remove();let inner=null,outer=null;if(mode.startsWith('image-supported-root-scope-')||mode==='image-supported-nested-detachment'||mode==='image-supported-nested-deep-detachment'||mode==='image-supported-nested-same'||mode.startsWith('image-supported-scope-attribute-')){inner=document.createElement('div');inner.append(remove);if(mode==='image-supported-nested-deep-detachment'){outer=document.createElement('div');outer.append(inner);tile.append(outer);}else tile.append(inner);}else tile.append(remove);document.querySelector('#chips').append(tile);
@@ -522,7 +524,7 @@ fileInput.onchange=async event=>{
    }
    if(mode==='image-batch-first-unknown')setTimeout(()=>rename(remove,'first.webp'),500);
    if(mode.startsWith('image-pre-source-editor-')){
-    const second=tile.cloneNode(true),other=second.querySelector('button');document.querySelector('#chips').append(second);rename(other,file.name);if(mode.endsWith('-wrapper-reparent')){remove.remove();editor.append(tile);state.reparentedOriginalWrapperInEditor=tile.isConnected&&editor.contains(tile)&&!remove.isConnected;}else{editor.append(remove);state.reparentedOriginalInEditor=remove.isConnected&&editor.contains(remove);}report();setTimeout(()=>rename(other,'first.webp'),500);
+    const second=tile.cloneNode(true),other=second.querySelector('button');document.querySelector('#chips').append(second);rename(other,file.name);if(mode.startsWith('image-pre-source-editor-attribute-')){other.closest('.tile').setAttribute('contenteditable','false');remove.remove();tile.setAttribute('contenteditable',mode.endsWith('-exit')?'false':'true');state.editorBoundaryChangedInPlace=tile.isConnected&&tile.parentElement===document.querySelector('#chips')&&!remove.isConnected;state.editorBoundaryFinal=tile.getAttribute('contenteditable');}else if(mode.endsWith('-wrapper-reparent')){remove.remove();editor.append(tile);state.reparentedOriginalWrapperInEditor=tile.isConnected&&editor.contains(tile)&&!remove.isConnected;}else{editor.append(remove);state.reparentedOriginalInEditor=remove.isConnected&&editor.contains(remove);}report();setTimeout(()=>rename(other,'first.webp'),500);
    }
    if(mode==='image-pre-source-same-batch-replacement'||mode==='image-pre-source-same-batch-ambiguity'){
     const second=tile.cloneNode(true),other=second.querySelector('button');document.querySelector('#chips').append(second);rename(other,file.name);
@@ -966,6 +968,7 @@ try {
           "image-pre-source-same-batch-ambiguity",
           "image-pre-source-editor-reparent",
           "image-pre-source-editor-wrapper-reparent",
+          "image-pre-source-editor-attribute-entry",
           "image-named-abbrev-leading-webp",
           "image-named-abbrev-leading-wrong",
           "image-named-abbrev-leading-extension-only",
@@ -1008,10 +1011,14 @@ try {
         assert.equal(state.sendKeys.length, 1, JSON.stringify(state));
         assert.match(output, /ORACLE_ATTACHMENT_CLI_OK/);
       }
-      // This same-batch physical replacement can be refused even before
+      // These same-batch physical replacements can be refused even before
       // completion polling sees it. Both errors must still have exact
       // assignment, replacement fixture evidence, no staging and Send=0.
-      if (refused && run.mode === "image-pre-source-same-batch-replacement") {
+      if (
+        refused &&
+        (run.mode === "image-pre-source-same-batch-replacement" ||
+          run.mode === "image-pre-source-editor-attribute-entry")
+      ) {
         assert.match(
           output,
           /Attachments did not finish uploading before timeout|Attachment did not appear in ChatGPT composer/,
@@ -1549,11 +1556,18 @@ try {
             assert.doesNotMatch(output, /Verified image optimization/);
           }
         } else if (run.mode.startsWith("image-pre-source-editor-")) {
-          if (run.mode.endsWith("-wrapper-reparent"))
+          if (run.mode.startsWith("image-pre-source-editor-attribute-")) {
+            assert.equal(state.editorBoundaryChangedInPlace, true);
+            assert.equal(state.editorBoundaryFinal, run.mode.endsWith("-exit") ? "false" : "true");
+          } else if (run.mode.endsWith("-wrapper-reparent"))
             assert.equal(state.reparentedOriginalWrapperInEditor, true);
           else assert.equal(state.reparentedOriginalInEditor, true);
           assert.deepEqual(state.labels, ["first.png", "first.png", "first.webp"]);
-          assert.equal(state.sends, 0);
+          if (refused) assert.equal(state.sends, 0);
+          else {
+            assert.deepEqual(state.sentFiles, ["first.webp"]);
+            assert.match(output, /Verified image optimization/);
+          }
         } else if (run.mode.startsWith("image-label-init-delayed-")) {
           assert.equal(state.initialMountUnlabelled, true);
           assert.equal(state.delayedInitialLabel, true);

@@ -30,6 +30,10 @@ export class FakeElement {
     this.attributes[name] = value;
   }
 
+  removeAttribute(name: string): void {
+    delete this.attributes[name];
+  }
+
   get isConnected(): boolean {
     return this.tagName === "BODY" || this.parentElement?.isConnected === true;
   }

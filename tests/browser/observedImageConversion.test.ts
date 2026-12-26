@@ -2369,3 +2369,89 @@ test.each(["outside-to-editor", "editor-only", "editor-to-outside", "foreign-to-
     });
   },
 );
+
+test.each([
+  ["false", "true", true],
+  ["true", "false", false],
+  [null, "true", true],
+  ["true", null, false],
+] as const)(
+  "replay contenteditable boundary values at a historical removal, not final DOM (%s→%s)",
+  async (initial, final, invalidated) => {
+    // The same physical wrapper stays connected; only its editor boundary changes.
+    const wrap = new FakeElement("div", {
+      "data-testid": "attachment-chip",
+      ...(initial === null ? {} : { contenteditable: initial }),
+    });
+    const composer = new FakeElement("form", { "data-testid": "composer" }, [
+      new FakeElement("textarea", { id: "prompt-textarea" }),
+      wrap,
+      new FakeElement("button", { "data-testid": "send-button" }),
+    ]);
+    const f = imageObserverFixture(composer);
+    const token = await f.start();
+    const a = new FakeElement("span", { role: "button", "aria-label": "Remove reference.jpg" });
+    const b = new FakeElement("button", { "aria-label": "Remove file 1: reference.jpg" });
+    wrap.append(a);
+    a.remove();
+    if (final === null) wrap.removeAttribute("contenteditable");
+    else wrap.setAttribute("contenteditable", final);
+    composer.append(b);
+    const observed = f.sample([
+      childRecord(wrap, [a], []),
+      childRecord(wrap, [], [a]),
+      { type: "attributes", attributeName: "contenteditable", target: wrap, oldValue: initial },
+      childRecord(composer, [b], []),
+    ]);
+    expect(wrap.isConnected).toBe(true);
+    expect(a.isConnected).toBe(false);
+    expect(observed).toMatchObject({
+      composerId: token,
+      visibleRemovalNames: ["reference.jpg"],
+      invalidated,
+    });
+  },
+);
+
+test.each([false, true])(
+  "multiple same-batch boundary flips classify the actual intermediate editor status (%s)",
+  async (intermediateEditor) => {
+    const initial = intermediateEditor ? "false" : "true";
+    const intermediate = intermediateEditor ? "true" : "false";
+    const wrapper = new FakeElement("div", {
+      "data-testid": "attachment-chip",
+      contenteditable: initial,
+    });
+    const composer = new FakeElement("form", { "data-testid": "composer" }, [
+      new FakeElement("textarea", { id: "prompt-textarea" }),
+      wrapper,
+      new FakeElement("button", { "data-testid": "send-button" }),
+    ]);
+    const fixture = imageObserverFixture(composer);
+    const token = await fixture.start();
+    const a = new FakeElement("span", { role: "button", "aria-label": "Remove reference.jpg" });
+    const b = new FakeElement("button", { "aria-label": "Remove file 1: reference.jpg" });
+    wrapper.setAttribute("contenteditable", intermediate);
+    wrapper.append(a);
+    a.remove();
+    wrapper.setAttribute("contenteditable", initial);
+    composer.append(b);
+    const result = fixture.sample([
+      { type: "attributes", attributeName: "contenteditable", target: wrapper, oldValue: initial },
+      childRecord(wrapper, [a], []),
+      childRecord(wrapper, [], [a]),
+      {
+        type: "attributes",
+        attributeName: "contenteditable",
+        target: wrapper,
+        oldValue: intermediate,
+      },
+      childRecord(composer, [b], []),
+    ]);
+    expect(result).toMatchObject({
+      composerId: token,
+      visibleRemovalNames: ["reference.jpg"],
+      invalidated: !intermediateEditor,
+    });
+  },
+);
