@@ -1699,3 +1699,79 @@ test.each(["unrelated…jpg", "unrelated", "else…jpg", "ref…png", "reference
     }
   },
 );
+
+test.each(["unrelated…jpg", "unrelated", "ref…png", "attachment unrelated", "attachment ref-copy"])(
+  "the first generic-to-incomplete relabel cannot inherit the owner's receipt (%s)",
+  (label) => {
+    for (const claimed of [true, false]) {
+      const t = new ImageConversionTracker("reference.jpg", "one-composer");
+      const initial: ImageConversionSnapshot = {
+        composerId: "one-composer",
+        controlId: "control",
+        visibleRemovalNames: [""],
+        state: "disabled",
+        uploading: true,
+        sourceAttributed: true,
+      };
+      t.observe(initial, 0);
+      expect(
+        t.observe(
+          {
+            ...initial,
+            visibleRemovalNames: [label],
+            uploading: false,
+            state: "ready",
+            ...(claimed ? { ordinaryOnlyName: label } : {}),
+          },
+          500,
+        ),
+      ).toEqual({ wait: true });
+      expect(
+        t.observe(
+          { ...initial, visibleRemovalNames: ["reference.jpg"], uploading: false, state: "ready" },
+          1000,
+        ),
+      ).toEqual({ wait: true });
+    }
+  },
+);
+
+test.each([
+  "attachment reference",
+  "file 2 reference(1)",
+  "image reference (2-1)",
+  "photo reference.jpg",
+])("noun-prefixed source stem/alias preserves only ordinary-owner readiness (%s)", (label) => {
+  for (const first of ["", "reference.jpg"]) {
+    for (const claimed of [true, false]) {
+      const t = new ImageConversionTracker("reference.jpg", "one-composer");
+      const initial: ImageConversionSnapshot = {
+        composerId: "one-composer",
+        controlId: "control",
+        visibleRemovalNames: [first],
+        state: "disabled",
+        uploading: true,
+        sourceAttributed: first !== "",
+      };
+      t.observe(initial, 0);
+      expect(
+        t.observe(
+          {
+            ...initial,
+            visibleRemovalNames: [label],
+            uploading: false,
+            state: "ready",
+            ...(claimed ? { ordinaryOnlyName: label } : {}),
+          },
+          500,
+        ),
+      ).toEqual({ wait: false, requireOrdinaryReceipt: true });
+      expect(
+        t.observe(
+          { ...initial, visibleRemovalNames: ["reference.webp"], uploading: false, state: "ready" },
+          1000,
+        ),
+      ).toEqual({ wait: true });
+    }
+  }
+});

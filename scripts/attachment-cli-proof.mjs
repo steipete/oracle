@@ -64,6 +64,8 @@ const imageCases = new Set([
   "image-idle-source-success",
   "image-generic-source-noun-ordinary",
   "image-generic-source-truncated-ordinary",
+  "image-generic-source-owned-truncated-wrong",
+  "image-generic-source-owned-truncated-valid",
   "image-generic-source-noun-webp",
   "image-generic-source-truncated-named-webp",
   "image-generic-source-noun-replacement-webp",
@@ -81,6 +83,9 @@ const imageCases = new Set([
   "image-named-abbrev-truncated-ordinary",
   "image-named-abbrev-stem-ordinary",
   "image-named-abbrev-noun-ordinary",
+  "image-named-abbrev-noun-ordinary-stem",
+  "image-named-abbrev-noun-ordinary-stem-alias",
+  "image-named-abbrev-noun-stem-webp",
   "image-named-abbrev-noun-batched-ordinary",
   "image-named-abbrev-truncated-webp",
   "image-named-abbrev-noun-named-webp",
@@ -189,7 +194,7 @@ ${mode === "localized-chat" ? '<button type="button" aria-pressed="true">Work</b
 <input id="upload" type="file"><div id="chips"></div><div id="progress" style="display:none" data-state="uploading">Uploading</div>
 <button type="button" ${mode === "missing-send" ? 'aria-label="Send prompt"' : 'data-testid="send-button"'} id="send">Send</button></form></main>
 <script>
-const mode=${JSON.stringify(mode).replace(/</g, "\\u003c")};const imageMode=mode.startsWith('image-');const genericImageMode=mode.startsWith('image-generic-source-')||mode.startsWith('image-generic-progress-late-owner-');const genericOrdinaryMode=genericImageMode&&(mode.includes('-noun-')||mode.includes('-truncated-'));const genericOrdinaryLabel=mode.includes('-noun-')?'attachment first.png':'fi…png';const firstLabelMode=mode.startsWith('image-first-label-');const unobservableFirst=mode.startsWith('image-first-label-unobservable-');const incompleteImageMode=mode.startsWith('image-incomplete-')||mode.startsWith('image-noun-')||mode.startsWith('image-initial-abbrev-chain-');const incompleteLabel=mode==='image-incomplete-stem-ordinary'?'first':mode.startsWith('image-noun-')?(mode.includes('-file-')?'file first.png':'attachment first.png'):'fi…png';const state={mode,assignments:[],sends:0,editorEnters:0,genericClicks:0,sendKeys:[],busy:false,focusRecoveries:0,secureContext:window.isSecureContext,labels:[]};
+const mode=${JSON.stringify(mode).replace(/</g, "\\u003c")};const imageMode=mode.startsWith('image-');const genericImageMode=mode.startsWith('image-generic-source-')||mode.startsWith('image-generic-progress-late-owner-');const genericOrdinaryMode=genericImageMode&&(mode.includes('-noun-')||mode.includes('-truncated-'));const genericOrdinaryLabel=mode==='image-generic-source-owned-truncated-wrong'?'unrelated…png':mode.includes('-noun-')?'attachment first.png':'fi…png';const firstLabelMode=mode.startsWith('image-first-label-');const unobservableFirst=mode.startsWith('image-first-label-unobservable-');const incompleteImageMode=mode.startsWith('image-incomplete-')||mode.startsWith('image-noun-')||mode.startsWith('image-initial-abbrev-chain-');const incompleteLabel=mode==='image-incomplete-stem-ordinary'?'first':mode.startsWith('image-noun-')?(mode.includes('-file-')?'file first.png':'attachment first.png'):'fi…png';const state={mode,assignments:[],sends:0,editorEnters:0,genericClicks:0,sendKeys:[],busy:false,focusRecoveries:0,secureContext:window.isSecureContext,labels:[]};
 const report=()=>fetch('/events/'+mode,{method:'POST',body:JSON.stringify(state)});
 const editor=document.querySelector('#prompt-textarea'), send=document.querySelector('#send'), progress=document.querySelector('#progress');
 if(mode.startsWith('contenteditable'))Object.defineProperty(editor,'value',{get(){return this.innerText;},set(value){this.textContent=value;}});
@@ -283,7 +288,7 @@ fileInput.onchange=async event=>{
         else if(mode.endsWith('-webp'))setTimeout(()=>rename(remove,'first.webp'),350);
       };setTimeout(afterRelabelReceipt,20);
     };
-    if(mode.endsWith('-batched-ordinary'))transition();else setTimeout(transition,30);
+    if(mode.includes('-owned-')){const until=Date.now()+5000;const afterOwner=()=>{const receipt=[...(globalThis.__oracleAttachmentEvidence?.values()??[])].find(e=>e.control===remove);if(!receipt){if(Date.now()<until)setTimeout(afterOwner,25);return;}state.genericPriorOwnerConfirmed=true;state.genericPriorFileListEmpty=fileInput.files.length===0;report();setTimeout(transition,120);};setTimeout(afterOwner,25);}else if(mode.endsWith('-batched-ordinary'))transition();else setTimeout(transition,30);
    }else if(mode.startsWith('image-generic-progress-late-owner-')){
     state.displayedName=file.name;state.labels.push('<generic>');send.disabled=true;report();
     setTimeout(()=>{rename(remove,file.name);state.namedProgressBeforeOwner=state.busy&&![...(globalThis.__oracleAttachmentEvidence?.values()??[])].some(e=>e.control===remove);report();},10);
@@ -321,7 +326,7 @@ fileInput.onchange=async event=>{
    if(mode.startsWith('image-named-generic-')||mode.startsWith('image-named-abbrev-')){
     const transition=()=>{
       state.namedBeforeConfirmation=![...(globalThis.__oracleAttachmentEvidence?.values()??[])].some(e=>e.control===remove);
-      const label=mode.startsWith('image-named-abbrev-')?(mode.includes('-truncated-')?'fi…png':mode.includes('-stem-')?'first':'attachment first.png'):'<generic>';
+      const label=mode.startsWith('image-named-abbrev-')?(mode.includes('-truncated-')?'fi…png':mode.includes('-noun-')&&(mode.includes('-stem-')||mode.endsWith('-stem'))?(mode.endsWith('-alias')?'attachment first(1)':'attachment first'):mode.includes('-stem-')?'first':'attachment first.png'):'<generic>';
       remove.setAttribute('aria-label',label==='<generic>'?'Remove attachment':mode.includes('-noun-')?'Remove '+label:'Remove file 1: '+label);state.labels.push(label);report();
       const until=Date.now()+5000;
       const afterReceipt=()=>{
@@ -834,6 +839,8 @@ try {
           "image-pre-source-ambiguity",
           "image-idle-source-gap",
           "image-generic-source-noun-webp",
+          "image-generic-source-owned-truncated-wrong",
+          "image-named-abbrev-noun-stem-webp",
           "image-generic-source-truncated-named-webp",
           "image-generic-source-noun-replacement-webp",
           "image-generic-source-noun-reversion-webp",
@@ -907,6 +914,8 @@ try {
             run.mode === "image-pre-source-ambiguity" ||
             run.mode === "image-idle-source-gap" ||
             run.mode === "image-generic-source-noun-webp" ||
+            run.mode === "image-generic-source-owned-truncated-wrong" ||
+            run.mode === "image-named-abbrev-noun-stem-webp" ||
             run.mode === "image-generic-source-truncated-named-webp" ||
             run.mode === "image-generic-source-noun-replacement-webp" ||
             run.mode === "image-generic-source-noun-reversion-webp" ||
@@ -1030,6 +1039,17 @@ try {
           assert.deepEqual(state.labels, ["first.png", "first.webp"]);
           assert.deepEqual(state.sentFiles, ["first.webp"]);
           assert.match(output, /Verified image optimization/);
+        } else if (run.mode.startsWith("image-generic-source-owned-truncated-")) {
+          assert.equal(state.genericPriorOwnerConfirmed, true);
+          assert.equal(state.genericPriorFileListEmpty, true);
+          assert.equal(state.genericBeforeConfirmation, false);
+          assert.deepEqual(state.labels, ["<generic>", refused ? "unrelated…png" : "fi…png"]);
+          if (refused) assert.equal(state.sends, 0);
+          else {
+            assert.equal(state.sends, 1);
+            assert.deepEqual(state.sentFiles, ["first.png"]);
+            assert.doesNotMatch(output, /Verified image optimization/);
+          }
         } else if (
           run.mode.startsWith("image-generic-source-") &&
           (run.mode.includes("-noun-") || run.mode.includes("-truncated-"))
@@ -1194,9 +1214,14 @@ try {
           const downgrade = run.mode.startsWith("image-named-abbrev-")
             ? run.mode.includes("-truncated-")
               ? "fi…png"
-              : run.mode.includes("-stem-")
-                ? "first"
-                : "attachment first.png"
+              : run.mode.includes("-noun-") &&
+                  (run.mode.includes("-stem-") || run.mode.endsWith("-stem"))
+                ? run.mode.endsWith("-alias")
+                  ? "attachment first(1)"
+                  : "attachment first"
+                : run.mode.includes("-stem-")
+                  ? "first"
+                  : "attachment first.png"
             : "<generic>";
           assert.equal(state.namedBeforeConfirmation, true);
           assert.equal(state.namedGenericOwnerConfirmed, true);

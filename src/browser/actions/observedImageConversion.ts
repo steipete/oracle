@@ -372,10 +372,11 @@ function buildInstallImageConversionObservationExpression(original: string, toke
             if (label === null) break;
             if (ordinaryPattern.test(label)) named = true;
             else if (label === '' && !named) continue;
-            else if (label === '' || (named ? matchesSpecificOrdinaryOnly(label) : incompletePattern.test(label))) {
-              // After a named source has actually appeared, the first
-              // abbreviated downgrade must also match that source. A
-              // differently named truncated card cannot inherit its owner.
+            else if (label === '' || matchesSpecificOrdinaryOnly(label)) {
+              // A first abbreviated relabel after either a generic or named
+              // card must match its source. Only the initial mounted label
+              // can use the broader legacy ordinary evidence path; a rename
+              // cannot transfer ownership to an unrelated truncated card.
               seen.ordinaryOnlyName = label;
               ordinaryHistory = ordinaryHistory.slice(i);
               break;
@@ -589,7 +590,7 @@ function sourceMatchingOrdinaryOnlyName(original: string, candidate: string): bo
   const collision = "(?:\\s*\\([0-9]+(?:-[0-9]+)*\\))?";
   const noun = "(?:file|attachment|image|photo)(?: [0-9]+)? ";
   const direct = new RegExp(
-    `^(?:${stem}${collision}|${noun}${stem}${collision}\\.${match[2]})$`,
+    `^(?:${stem}${collision}|${noun}${stem}${collision}(?:\\.${match[2]})?)$`,
     "iu",
   );
   if (direct.test(candidate)) return true;
@@ -793,7 +794,6 @@ export class ImageConversionTracker {
     if (this.phase === "source") {
       if (this.ordinaryOnlyName === undefined && snapshot.ordinaryOnlyName !== undefined) {
         if (
-          this.sourceNameSeen &&
           snapshot.ordinaryOnlyName !== "" &&
           !sourceMatchingOrdinaryOnlyName(this.originalName, snapshot.ordinaryOnlyName)
         )
@@ -804,9 +804,7 @@ export class ImageConversionTracker {
         this.ordinaryOnlyName === undefined &&
         name !== "" &&
         !imageAliasOf(this.originalName, name, "same") &&
-        (this.sourceNameSeen
-          ? sourceMatchingOrdinaryOnlyName(this.originalName, name)
-          : incompleteOrdinaryNamePattern(this.originalName)?.test(name))
+        sourceMatchingOrdinaryOnlyName(this.originalName, name)
       ) {
         this.ordinaryOnlyName = name;
       }
