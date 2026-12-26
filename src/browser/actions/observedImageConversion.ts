@@ -372,7 +372,10 @@ function buildInstallImageConversionObservationExpression(original: string, toke
             if (label === null) break;
             if (ordinaryPattern.test(label)) named = true;
             else if (label === '' && !named) continue;
-            else if (label === '' || incompletePattern.test(label)) {
+            else if (label === '' || (named ? matchesSpecificOrdinaryOnly(label) : incompletePattern.test(label))) {
+              // After a named source has actually appeared, the first
+              // abbreviated downgrade must also match that source. A
+              // differently named truncated card cannot inherit its owner.
               seen.ordinaryOnlyName = label;
               ordinaryHistory = ordinaryHistory.slice(i);
               break;
@@ -637,7 +640,8 @@ export function buildRetainedOrdinaryOwnerExpression(
     const name = controls[0].name;
     // Do not destroy the original owner receipt during a supported numeric
     // same-extension collision alias, before a later ordinary-only downgrade.
-    return (seen.sourceNameSeen === true && seen.matchesOrdinarySource?.(name) === true) ||
+    return ((seen.sourceNameSeen === true || seen.ordinaryOnlyName != null) &&
+        seen.matchesOrdinarySource?.(name) === true) ||
       (seen.ordinaryOnlyName != null && name === seen.ordinaryOnlyName);
   })()`;
 }
@@ -787,12 +791,22 @@ export class ImageConversionTracker {
       return invalidate();
 
     if (this.phase === "source") {
-      this.ordinaryOnlyName ??= snapshot.ordinaryOnlyName;
+      if (this.ordinaryOnlyName === undefined && snapshot.ordinaryOnlyName !== undefined) {
+        if (
+          this.sourceNameSeen &&
+          snapshot.ordinaryOnlyName !== "" &&
+          !sourceMatchingOrdinaryOnlyName(this.originalName, snapshot.ordinaryOnlyName)
+        )
+          return invalidate();
+        this.ordinaryOnlyName = snapshot.ordinaryOnlyName;
+      }
       if (
         this.ordinaryOnlyName === undefined &&
         name !== "" &&
         !imageAliasOf(this.originalName, name, "same") &&
-        incompleteOrdinaryNamePattern(this.originalName)?.test(name)
+        (this.sourceNameSeen
+          ? sourceMatchingOrdinaryOnlyName(this.originalName, name)
+          : incompleteOrdinaryNamePattern(this.originalName)?.test(name))
       ) {
         this.ordinaryOnlyName = name;
       }

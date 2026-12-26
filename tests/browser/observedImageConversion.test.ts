@@ -1668,3 +1668,34 @@ test.each([true, false])(
     await assertion;
   },
 );
+
+test.each(["unrelated…jpg", "unrelated", "else…jpg", "ref…png", "reference-copy.jpg"])(
+  "the first named-to-incomplete downgrade must match the source (%s)",
+  (label) => {
+    for (const claimed of [true, false]) {
+      const t = new ImageConversionTracker("reference.jpg", "one-composer");
+      const initial: ImageConversionSnapshot = {
+        composerId: "one-composer",
+        controlId: "control",
+        visibleRemovalNames: ["reference.jpg"],
+        state: "ready",
+        uploading: true,
+        sourceAttributed: true,
+      };
+      t.observe(initial, 0);
+      const final = {
+        ...initial,
+        visibleRemovalNames: [label],
+        uploading: false,
+        ...(claimed ? { ordinaryOnlyName: label } : {}),
+      };
+      expect(t.observe(final, 500)).toEqual({ wait: true });
+      expect(
+        t.observe(
+          { ...initial, visibleRemovalNames: ["attachment reference.jpg"], uploading: false },
+          1000,
+        ),
+      ).toEqual({ wait: true });
+    }
+  },
+);

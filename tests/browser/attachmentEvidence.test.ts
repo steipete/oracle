@@ -585,3 +585,36 @@ test.each([
     expect(f.action(["reference.jpg"])).toEqual([valid]);
   },
 );
+
+test.each(["reference.jpg", "reference(1).jpg"])(
+  "initially incomplete owner survives matching exact/numeric alias without conversion proof (%s)",
+  (name) => {
+    const f = fixture();
+    const id = "owner";
+    expect(f.action(["reference.jpg"], "begin", id)).toBe(true);
+    const control = f.addPreview();
+    control.setAttribute("aria-label", "Remove ref…jpg");
+    expect(f.action([], "confirm", id)).toBe(true);
+    const seen = {
+      assigned: true,
+      assignmentId: id,
+      composer: f.form,
+      control,
+      ordinaryReceiptControl: control,
+      sourceNameSeen: false,
+      ordinaryOnlyName: "ref…jpg",
+      optimizedName: null,
+      invalidated: false,
+      unavailable: false,
+      matchesOrdinarySource: (label: string) => /^reference(?:\([0-9]+\))?\.jpg$/.test(label),
+    };
+    f.renderer.__oracleImageConversionObservation = seen;
+    control.setAttribute("aria-label", `Remove ${name}`);
+    expect(f.action(["reference.jpg"])).toEqual([true]);
+    seen.ordinaryOnlyName = "attachment " + name;
+    control.setAttribute("aria-label", "Remove " + seen.ordinaryOnlyName);
+    expect(f.action(["reference.jpg"])).toEqual([true]);
+    control.setAttribute("aria-label", "Remove reference.webp");
+    expect(f.action(["reference.jpg"])).toEqual([false]);
+  },
+);
