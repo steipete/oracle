@@ -58,6 +58,10 @@ const literalImageFile = (mode) =>
 const imageCases = new Set([
   "image-fast-webp",
   "image-send-remount",
+  "image-fallback-send-remount-ordinary",
+  "image-fallback-send-remount-webp",
+  "image-fallback-send-remount-replacement",
+  "image-fallback-send-remount-editor-gap",
   "image-progress-restart",
   "image-pre-source-ambiguity",
   "image-idle-source-gap",
@@ -147,6 +151,9 @@ const imageCases = new Set([
   "image-supported-extra-named",
   "image-supported-transient-role",
   "image-supported-nested-detachment",
+  "image-supported-root-scope-detachment",
+  "image-supported-root-scope-cleared-detachment",
+  "image-supported-root-scope-same",
   "image-supported-nested-deep-detachment",
   "image-supported-nested-nonchip",
   "image-supported-nested-foreign",
@@ -189,10 +196,10 @@ ${mode === "machine-work" ? '<button type="button" data-mode="work" data-state="
 ${mode === "localized-chat" ? '<button type="button" aria-pressed="true">Work</button>' : ""}
 <a class="__menu-item" href="/c/fixture-initial" aria-label="Synthetic Chat">Synthetic Chat</a>
 <aside><div data-state="uploading">Unrelated activity</div></aside>
-<main><div id="turns"></div><form data-testid="composer">${mode.startsWith("contenteditable") ? '<div id="prompt-textarea" contenteditable="true" role="textbox" data-placeholder="Ask anything"></div>' : '<textarea id="prompt-textarea" name="prompt-textarea" placeholder="Ask anything"></textarea>'}
+<main><div id="turns"></div>${mode.startsWith("image-fallback-") ? '<div id="fallback-composer">' : mode.startsWith("image-supported-root-scope-") ? '<form data-testid="composer-attachments">' : '<form data-testid="composer">'}${mode.startsWith("contenteditable") ? '<div id="prompt-textarea" contenteditable="true" role="textbox" data-placeholder="Ask anything"></div>' : '<textarea id="prompt-textarea" name="prompt-textarea" placeholder="Ask anything"></textarea>'}
 <button type="button" ${mode.startsWith("generic-plus") ? 'id="unrelated-plus" aria-label="Add suggestion"' : 'id="composer-plus-btn"'} aria-expanded="false">+</button>
 <input id="upload" type="file"><div id="chips"></div><div id="progress" style="display:none" data-state="uploading">Uploading</div>
-<button type="button" ${mode === "missing-send" ? 'aria-label="Send prompt"' : 'data-testid="send-button"'} id="send">Send</button></form></main>
+<button type="button" ${mode === "missing-send" ? 'aria-label="Send prompt"' : 'data-testid="send-button"'} id="send">Send</button>${mode.startsWith("image-fallback-") ? "</div>" : "</form>"}</main>
 <script>
 const mode=${JSON.stringify(mode).replace(/</g, "\\u003c")};const imageMode=mode.startsWith('image-');const genericImageMode=mode.startsWith('image-generic-source-')||mode.startsWith('image-generic-progress-late-owner-');const genericOrdinaryMode=genericImageMode&&(mode.includes('-noun-')||mode.includes('-truncated-'));const genericOrdinaryLabel=mode==='image-generic-source-owned-truncated-wrong'?'unrelated…png':mode.includes('-noun-')?'attachment first.png':'fi…png';const firstLabelMode=mode.startsWith('image-first-label-');const unobservableFirst=mode.startsWith('image-first-label-unobservable-');const incompleteImageMode=mode.startsWith('image-incomplete-')||mode.startsWith('image-noun-')||mode.startsWith('image-initial-abbrev-chain-');const incompleteLabel=mode==='image-incomplete-stem-ordinary'?'first':mode.startsWith('image-noun-')?(mode.includes('-file-')?'file first.png':'attachment first.png'):'fi…png';const state={mode,assignments:[],sends:0,editorEnters:0,genericClicks:0,sendKeys:[],busy:false,focusRecoveries:0,secureContext:window.isSecureContext,labels:[]};
 const report=()=>fetch('/events/'+mode,{method:'POST',body:JSON.stringify(state)});
@@ -219,12 +226,12 @@ fileInput.onchange=async event=>{
    setTimeout(()=>{preExistingRemove.setAttribute('aria-label','Remove file 1: first.webp');state.labels.push('first.webp');state.displayedName='first.webp';report();},500);
    continue;
   }
-  const tile=document.createElement('div');tile.className='tile';tile.dataset.testid='attachment-chip';
+  const tile=document.createElement('div');tile.className='tile';tile.dataset.testid='attachment-chip';if(mode.startsWith('image-supported-root-scope-'))tile.removeAttribute('data-testid');
   if(mode==='image-pre-source-hidden-replacement'||mode==='image-pre-source-hidden-same')tile.style.display='none';
   const img=document.createElement('img');img.alt='Image preview';img.src=URL.createObjectURL(file);tile.append(img);
-  const remove=document.createElement(unobservableFirst||mode==='image-supported-named-source'||mode==='image-supported-nested-detachment'||mode==='image-supported-nested-deep-detachment'||mode==='image-supported-nested-same'||mode.startsWith('image-supported-scope-attribute-')&&mode!=='image-supported-scope-attribute-japanese'?'span':'button');if(unobservableFirst||mode==='image-supported-named-source'||mode==='image-supported-nested-detachment'||mode==='image-supported-nested-deep-detachment'||mode==='image-supported-nested-same'||mode.startsWith('image-supported-scope-attribute-'))remove.setAttribute('role','button');remove.type='button';if(!mode.startsWith('image-label-init-'))remove.setAttribute('aria-label',(mode==='image-supported-nested-detachment'||mode==='image-supported-nested-deep-detachment'||mode==='image-supported-nested-same'||mode.startsWith('image-supported-scope-attribute-'))?'Remove '+file.name:mode.startsWith('image-literal-')?(mode.includes('-ui-colon-')?'Remove file 1: ':'Remove ')+file.name:mode.startsWith('image-noun-')?'Remove '+incompleteLabel:imageMode&&!genericImageMode&&!unobservableFirst?'Remove file 1: '+(incompleteImageMode?incompleteLabel:mode==='image-batch-first-unknown'?'first-copy.png':firstLabelMode?(mode.endsWith('unknown-gap')?'first-copy.png':'first(1).png'):file.name):'Remove attachment');if(mode==='image-supported-scope-attribute-japanese'){tile.removeAttribute('data-testid');tile.setAttribute('data-composer-attachments','');remove.setAttribute('aria-label',file.name+' を削除');}remove.textContent='×';remove.onclick=()=>tile.remove();let inner=null,outer=null;if(mode==='image-supported-nested-detachment'||mode==='image-supported-nested-deep-detachment'||mode==='image-supported-nested-same'||mode.startsWith('image-supported-scope-attribute-')){inner=document.createElement('div');inner.append(remove);if(mode==='image-supported-nested-deep-detachment'){outer=document.createElement('div');outer.append(inner);tile.append(outer);}else tile.append(inner);}else tile.append(remove);document.querySelector('#chips').append(tile);
+  const remove=document.createElement(unobservableFirst||mode==='image-supported-named-source'||mode.startsWith('image-supported-root-scope-')||mode==='image-supported-nested-detachment'||mode==='image-supported-nested-deep-detachment'||mode==='image-supported-nested-same'||mode.startsWith('image-supported-scope-attribute-')&&mode!=='image-supported-scope-attribute-japanese'?'span':'button');if(unobservableFirst||mode==='image-supported-named-source'||mode.startsWith('image-supported-root-scope-')||mode==='image-supported-nested-detachment'||mode==='image-supported-nested-deep-detachment'||mode==='image-supported-nested-same'||mode.startsWith('image-supported-scope-attribute-'))remove.setAttribute('role','button');remove.type='button';if(!mode.startsWith('image-label-init-'))remove.setAttribute('aria-label',(mode.startsWith('image-supported-root-scope-')||mode==='image-supported-nested-detachment'||mode==='image-supported-nested-deep-detachment'||mode==='image-supported-nested-same'||mode.startsWith('image-supported-scope-attribute-'))?'Remove '+file.name:mode.startsWith('image-literal-')?(mode.includes('-ui-colon-')?'Remove file 1: ':'Remove ')+file.name:mode.startsWith('image-noun-')?'Remove '+incompleteLabel:imageMode&&!genericImageMode&&!unobservableFirst?'Remove file 1: '+(incompleteImageMode?incompleteLabel:mode==='image-batch-first-unknown'?'first-copy.png':firstLabelMode?(mode.endsWith('unknown-gap')?'first-copy.png':'first(1).png'):file.name):'Remove attachment');if(mode==='image-supported-scope-attribute-japanese'){tile.removeAttribute('data-testid');tile.setAttribute('data-composer-attachments','');remove.setAttribute('aria-label',file.name+' を削除');}remove.textContent='×';remove.onclick=()=>tile.remove();let inner=null,outer=null;if(mode.startsWith('image-supported-root-scope-')||mode==='image-supported-nested-detachment'||mode==='image-supported-nested-deep-detachment'||mode==='image-supported-nested-same'||mode.startsWith('image-supported-scope-attribute-')){inner=document.createElement('div');inner.append(remove);if(mode==='image-supported-nested-deep-detachment'){outer=document.createElement('div');outer.append(inner);tile.append(outer);}else tile.append(inner);}else tile.append(remove);document.querySelector('#chips').append(tile);
   if(imageMode){
-   const rename=(control,name)=>{control.setAttribute('aria-label',(mode==='image-supported-nested-detachment'||mode==='image-supported-nested-deep-detachment'||mode==='image-supported-nested-same'||mode.startsWith('image-supported-scope-attribute-'))?'Remove '+name:mode.startsWith('image-literal-')?(mode.includes('-ui-colon-')?'Remove file 1: ':'Remove ')+name:(mode.startsWith('image-noun-')&&name===incompleteLabel||genericOrdinaryMode&&name===genericOrdinaryLabel&&mode.includes('-noun-'))?'Remove '+name:'Remove file 1: '+name);state.labels.push(name);state.displayedName=name;report();};
+   const rename=(control,name)=>{control.setAttribute('aria-label',(mode.startsWith('image-supported-root-scope-')||mode==='image-supported-nested-detachment'||mode==='image-supported-nested-deep-detachment'||mode==='image-supported-nested-same'||mode.startsWith('image-supported-scope-attribute-'))?'Remove '+name:mode.startsWith('image-literal-')?(mode.includes('-ui-colon-')?'Remove file 1: ':'Remove ')+name:(mode.startsWith('image-noun-')&&name===incompleteLabel||genericOrdinaryMode&&name===genericOrdinaryLabel&&mode.includes('-noun-'))?'Remove '+name:'Remove file 1: '+name);state.labels.push(name);state.displayedName=name;report();};
    if(incompleteImageMode){
     rename(remove,incompleteLabel);
     const receiptDeadline=Date.now()+5000;
@@ -414,9 +421,9 @@ fileInput.onchange=async event=>{
    }
    if(mode.startsWith('image-supported-')){
     const extra=()=>{const holder=document.createElement('div');holder.dataset.testid='attachment-chip';const control=document.createElement('span');control.setAttribute('role','button');control.setAttribute('aria-label',mode==='image-supported-extra-named'?'Remove second.png':'Remove attachment');control.textContent='×';holder.append(control);return holder;};
-    if(mode==='image-supported-nested-detachment'||mode==='image-supported-nested-deep-detachment'){
+    if(mode.startsWith('image-supported-root-scope-')&&mode.endsWith('-detachment')||mode==='image-supported-nested-detachment'||mode==='image-supported-nested-deep-detachment'){
       const survivor=extra(),control=survivor.firstChild;control.setAttribute('aria-label','Remove '+file.name);document.querySelector('#chips').append(survivor);
-      remove.remove();inner.remove();outer?.remove();state.nestedRemoved=true;report();setTimeout(()=>rename(control,'first.webp'),700);
+      remove.remove();inner.remove();outer?.remove();if(mode==='image-supported-root-scope-cleared-detachment')document.querySelector('form').setAttribute('data-testid','composer');state.nestedRemoved=true;report();setTimeout(()=>rename(control,'first.webp'),700);
     }else if(mode==='image-supported-scope-attribute-cleared'||mode==='image-supported-scope-attribute-changed'||mode==='image-supported-scope-attribute-japanese'){
       const survivor=extra(),control=survivor.firstChild;control.setAttribute('aria-label','Remove '+file.name);document.querySelector('#chips').append(survivor);
       remove.remove();
@@ -431,7 +438,7 @@ fileInput.onchange=async event=>{
       document.querySelector(mode.endsWith('-foreign')?'aside':'form').append(wrapper);
       control.remove();wrapper.setAttribute('data-testid','unrelated-panel');state.scopeUnrelated=true;report();
     }else if(mode==='image-supported-nested-nonchip'){
-      const sibling=document.createElement('div'),wrapper=document.createElement('div'),control=document.createElement('span');control.setAttribute('role','button');control.setAttribute('aria-label','Remove '+file.name);control.textContent='not attachment';wrapper.append(control);sibling.append(wrapper);document.querySelector('form').append(sibling);control.remove();wrapper.remove();sibling.remove();state.nestedNonchip=true;report();
+      const sibling=document.createElement('div'),wrapper=document.createElement('div'),control=document.createElement('span');control.setAttribute('role','button');control.setAttribute('aria-label','Remove '+file.name);control.textContent='not attachment';wrapper.append(control);sibling.append(wrapper);document.querySelector('form,#fallback-composer').append(sibling);control.remove();wrapper.remove();sibling.remove();state.nestedNonchip=true;report();
     }else if(mode==='image-supported-nested-foreign'){
       const foreign=document.createElement('div'),holder=extra(),control=holder.firstChild,wrapper=document.createElement('div');control.setAttribute('aria-label','Remove '+file.name);wrapper.append(control);holder.append(wrapper);foreign.append(holder);document.querySelector('aside').append(foreign);control.remove();wrapper.remove();foreign.remove();state.nestedForeign=true;report();
     }
@@ -468,7 +475,17 @@ fileInput.onchange=async event=>{
    }
    if(mode==='image-send-remount'){
     setTimeout(()=>{send.remove();state.sendTemporarilyMissing=true;report();},180);
-    setTimeout(()=>{document.querySelector('form').append(send);state.sendRemounted=true;report();},850);
+    setTimeout(()=>{document.querySelector('form,#fallback-composer').append(send);state.sendRemounted=true;report();},850);
+   }
+   if(mode.startsWith('image-fallback-send-remount-')){
+    const boundRoot=document.querySelector('#fallback-composer');
+    setTimeout(()=>{send.remove();state.sendTemporarilyMissing=true;report();},180);
+    setTimeout(()=>{
+     if(mode.endsWith('-replacement')){tile.remove();const replacement=tile.cloneNode(true);boundRoot.querySelector('#chips').append(replacement);state.fallbackControlReplacement=true;rename(replacement.querySelector('button'),'first.webp');}
+     else if(mode.endsWith('-editor-gap')){editor.remove();state.fallbackEditorRemoved=true;report();setTimeout(()=>{boundRoot.prepend(editor);rename(remove,'first.webp');},80);}
+     else if(mode.endsWith('-webp'))rename(remove,'first.webp');
+    },470);
+    setTimeout(()=>{boundRoot.append(send);state.sendRemounted=true;report();},850);
    }
    if(mode==='image-collision')setTimeout(()=>rename(remove,'first(1).png'),100);
    if(mode==='image-pre-source-ambiguity'){
@@ -516,7 +533,7 @@ fileInput.onchange=async event=>{
  if(state.assignments.length===(mode==='project-switch-first'?1:2)){
   if(mode.startsWith('project-switch'))history.replaceState({},'', '/g/project-b/project?mode='+mode);
   if(mode==='same-conversation')history.replaceState({},'', '/g/project-a/project/c/fixture-initial?mode='+mode);
-  if(mode==='work'){const work=document.createElement('button');work.type='button';work.textContent='Work';work.setAttribute('aria-pressed','true');document.querySelector('form').append(work);}
+  if(mode==='work'){const work=document.createElement('button');work.type='button';work.textContent='Work';work.setAttribute('aria-pressed','true');document.querySelector('form,#fallback-composer').append(work);}
  }
  report();
 };
@@ -537,7 +554,7 @@ if(mode==='focus-recovery')send.addEventListener('focus',()=>queueMicrotask(()=>
 if(mode==='readiness-recovery')send.addEventListener('focus',busy,{once:true});
 function commit(){
  state.sends++;state.sentWhileBusy=state.busy;state.sentUrl=location.href;state.sentFiles=uploads.map(f=>imageMode&&!incompleteImageMode&&!genericOrdinaryMode?state.displayedName:f.name);report();
- const prompt=editor.value;const stop=document.createElement('button');stop.type='button';stop.dataset.testid='stop-button';stop.textContent='Stop';document.querySelector('form').append(stop);
+ const prompt=editor.value;const stop=document.createElement('button');stop.type='button';stop.dataset.testid='stop-button';stop.textContent='Stop';document.querySelector('form,#fallback-composer').append(stop);
  setTimeout(()=>{
   const user=document.createElement('article');user.dataset.testid='conversation-turn-0';user.dataset.turn='user';const message=document.createElement('div');message.dataset.messageAuthorRole='user';message.dataset.messageId='attachment-user';message.textContent=prompt;user.append(message);
   for(const file of uploads){const chip=document.createElement('div');chip.dataset.testid='attachment-chip';chip.textContent=imageMode&&!incompleteImageMode&&!genericOrdinaryMode?state.displayedName:file.name;user.append(chip);}document.querySelector('#turns').append(user);
@@ -548,7 +565,7 @@ function commit(){
 send.onclick=commit;send.onkeydown=e=>{if(e.key==='Enter')state.sendKeys.push(e.type);};
 editor.onkeydown=e=>{if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();state.editorEnters++;commit();}};
 editor.addEventListener('input',()=>{state.stagedPromptLength=editor.value.length;report();});
-document.querySelector('form').onsubmit=e=>e.preventDefault();
+document.querySelector('form,#fallback-composer').onsubmit=e=>e.preventDefault();
 if(mode==='assignment-switch'){
  const OriginalFile=window.File;let triggered=false;
  window.File=class extends OriginalFile{constructor(...args){super(...args);if(!triggered){triggered=true;history.replaceState({},'', '/g/project-b/project?mode='+mode);report();}}};
@@ -887,6 +904,10 @@ try {
           "image-supported-extra-named",
           "image-supported-transient-role",
           "image-supported-nested-detachment",
+          "image-supported-root-scope-detachment",
+          "image-supported-root-scope-cleared-detachment",
+          "image-fallback-send-remount-replacement",
+          "image-fallback-send-remount-editor-gap",
           "image-supported-nested-deep-detachment",
           "image-supported-scope-attribute-cleared",
           "image-supported-scope-attribute-changed",
@@ -962,6 +983,10 @@ try {
             run.mode === "image-supported-extra-named" ||
             run.mode === "image-supported-transient-role" ||
             run.mode === "image-supported-nested-detachment" ||
+            run.mode === "image-supported-root-scope-detachment" ||
+            run.mode === "image-supported-root-scope-cleared-detachment" ||
+            run.mode === "image-fallback-send-remount-replacement" ||
+            run.mode === "image-fallback-send-remount-editor-gap" ||
             run.mode === "image-supported-nested-deep-detachment" ||
             run.mode === "image-supported-scope-attribute-cleared" ||
             run.mode === "image-supported-scope-attribute-changed" ||
@@ -1381,6 +1406,19 @@ try {
           else {
             assert.deepEqual(state.sentFiles, ["first.webp"]);
             assert.match(output, /Verified image optimization/);
+          }
+        } else if (run.mode.startsWith("image-fallback-send-remount-")) {
+          assert.equal(state.sendTemporarilyMissing, true);
+          assert.equal(state.sendRemounted, true);
+          if (run.mode.endsWith("-editor-gap")) assert.equal(state.fallbackEditorRemoved, true);
+          if (run.mode.endsWith("-replacement"))
+            assert.equal(state.fallbackControlReplacement, true);
+          if (refused) assert.equal(state.sends, 0);
+          else {
+            assert.deepEqual(state.sentFiles, [
+              run.mode.endsWith("-webp") ? "first.webp" : "first.png",
+            ]);
+            assert.equal(state.sends, 1);
           }
         } else if (run.mode.startsWith("image-supported-")) {
           assert.deepEqual(state.labels, ["first.png", "first.webp"]);

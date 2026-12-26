@@ -1,10 +1,19 @@
 import { INPUT_SELECTORS, SEND_BUTTON_SELECTORS } from "../constants.js";
 
-// Resolve from the visible editor, never an unrelated form's send button.
-export function buildActiveComposerRootExpression(): string {
+// Resolve the exact visible editor independently of Send availability.
+export function buildActiveComposerEditorExpression(): string {
   return `(() => {
     const visible = node => node instanceof HTMLElement && node.getBoundingClientRect().width > 0 && node.getBoundingClientRect().height > 0;
-    const prompt = ${JSON.stringify(INPUT_SELECTORS)}.flatMap(selector => Array.from(document.querySelectorAll(selector))).find(visible);
+    return ${JSON.stringify(INPUT_SELECTORS)}.flatMap(selector => Array.from(document.querySelectorAll(selector))).find(visible) ?? null;
+  })()`;
+}
+
+// Resolve from the visible editor, never an unrelated form's send button.
+export function buildActiveComposerRootExpression(
+  editorExpression = buildActiveComposerEditorExpression(),
+): string {
+  return `(() => {
+    const prompt = ${editorExpression};
     if (!prompt) return null;
     for (let node = prompt.parentElement; node && node !== document.body && node !== document.documentElement; node = node.parentElement) {
       const testId = String(node.getAttribute('data-testid') || '').toLowerCase();

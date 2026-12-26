@@ -3,7 +3,10 @@ import path from "node:path";
 import { SEND_BUTTON_SELECTORS } from "../constants.js";
 import type { ChromeClient } from "../types.js";
 import { buildAttachmentProgressExpression } from "./attachmentProgress.js";
-import { buildActiveComposerRootExpression } from "./composerRoot.js";
+import {
+  buildActiveComposerEditorExpression,
+  buildActiveComposerRootExpression,
+} from "./composerRoot.js";
 
 export interface ImageConversionSnapshot {
   composerId: string;
@@ -91,8 +94,21 @@ export function buildVisibleRemovalNamesExpression(scope: string): string {
 /** Scoped DOM identities use a page-local WeakMap, not secure-context crypto. */
 function buildImageConversionReadCoreExpression(): string {
   return `(() => {
-    const composerNode = ${buildActiveComposerRootExpression()};
+    const editorNode = ${buildActiveComposerEditorExpression()};
+    const resolvedComposer = ${buildActiveComposerRootExpression("editorNode")};
+    const observation = globalThis.__oracleImageConversionObservation;
+    // A form-free, unlabelled composer is initially resolved using Send.
+    // After assignment only, its exact bound physical editor and root may
+    // preserve continuity while Send is temporarily unmounted. Never use
+    // this fallback to identify a new composer or a replaced editor.
+    const boundComposer = observation?.assigned && observation.fallbackComposer && !observation.unavailable && !observation.invalidated &&
+      observation.composer?.isConnected && editorNode?.isConnected && observation.editor === editorNode &&
+      observation.composer.contains(editorNode) ? observation.composer : null;
+    const composerNode = resolvedComposer ?? boundComposer;
     if (!composerNode) return null;
+    const rootTestId = String(composerNode.getAttribute('data-testid') || '').toLowerCase();
+    const fallbackComposer = !editorNode.closest('form') && !(String(composerNode.tagName || '').toLowerCase() !== 'button' &&
+      rootTestId.includes('composer') && !/footer|action|plus|send/.test(rootTestId));
     const identities = globalThis.__oracleImageCompletionIdentities ??= { map:new WeakMap(), next:0 };
     const id = node => {
       if (!identities.map.has(node)) identities.map.set(node, String(++identities.next));
@@ -112,8 +128,7 @@ function buildImageConversionReadCoreExpression(): string {
       send.getAttribute('data-disabled') === 'true' || window.getComputedStyle(send).pointerEvents === 'none'
         ? 'disabled' : 'ready'
     );
-    const observation = globalThis.__oracleImageConversionObservation;
-    return {composerNode, controls, snapshot: {
+    return {composerNode, editorNode, fallbackComposer, controls, snapshot: {
       composerId: observation?.composer === composerNode && observation.assigned && !observation.unavailable
         ? observation.token : 'untracked:' + id(composerNode),
       controlId: controls.length === 1 ? id(controls[0].node) : undefined,
@@ -160,7 +175,7 @@ function buildInstallImageConversionObservationExpression(original: string, toke
     const removalControlName = ${buildRemovalControlNameExpression()};
     const seen = {
       token: ${JSON.stringify(token)}, original: ${JSON.stringify(original)},
-      composer: initial.composerNode, control: null, assigned: false, unavailable: false,
+      composer: initial.composerNode, editor: initial.editorNode, fallbackComposer: initial.fallbackComposer, control: null, assigned: false, unavailable: false,
       invalidated: false, history: [], signature: null, optimizedName: null,
       sourceProcessingSeen: false, pendingNamedSourceProgress: false, sourceAttributed: false, sourceNameSeen: false,
       ordinaryOnlyName: null, ordinaryReceiptControl: null, matchesOrdinarySource: name => ordinaryPattern.test(name),
@@ -228,7 +243,7 @@ function buildInstallImageConversionObservationExpression(original: string, toke
       const oldAttachmentScope = new Map();
       for (const record of records) {
         if (record.type !== 'attributes' || record.oldValue === null ||
-            !scopeInBatch(record.target) || record.target === seen.composer) continue;
+            !scopeInBatch(record.target)) continue;
         const chip = record.attributeName === 'data-testid' && /chip|attachment|upload/.test(record.oldValue);
         const japanese = record.attributeName === 'data-composer-attachments';
         if (!chip && !japanese) continue;
@@ -242,12 +257,16 @@ function buildInstallImageConversionObservationExpression(original: string, toke
         const pending = [node,target], visited = new Set();
         while (pending.length) {
           const ancestor = pending.pop();
-          if (!ancestor || visited.has(ancestor) || ancestor === seen.composer || !scopeInBatch(ancestor)) continue;
+          if (!ancestor || visited.has(ancestor) || !scopeInBatch(ancestor)) continue;
           visited.add(ancestor);
           const oldScope = oldAttachmentScope.get(ancestor);
           flags.chip ||= oldScope?.chip === true || ancestor.matches?.('[data-testid*="chip"],[data-testid*="attachment"],[data-testid*="upload"]') === true;
           flags.japanese ||= oldScope?.japanese === true || ancestor.matches?.('[data-composer-attachments]') === true;
           flags.editor ||= ancestor.matches?.('textarea,[contenteditable="true"]') === true;
+          // The composer root itself may supply the supported attachment
+          // scope. Read its flags, then stop: unrelated outer ancestors
+          // are not part of this assignment's historical scope.
+          if (ancestor === seen.composer) continue;
           if (ancestor.parentElement && scopeInBatch(ancestor.parentElement)) pending.push(ancestor.parentElement);
           for (const parent of historicalParents.get(ancestor) || []) pending.push(parent);
         }
@@ -274,7 +293,14 @@ function buildInstallImageConversionObservationExpression(original: string, toke
         return;
       }
       const current = read();
-      if (!current || current.composerNode !== seen.composer) {
+      if (seen.fallbackComposer && records.some(record => Array.from(record.removedNodes || [])
+          .some(node => node === seen.editor || node.contains?.(seen.editor)))) {
+        if (seen.control) seen.invalidated = true;
+        else seen.unavailable = true;
+        return;
+      }
+      if (!current || current.composerNode !== seen.composer ||
+          (seen.fallbackComposer && current.editorNode !== seen.editor)) {
         if (seen.control) seen.invalidated = true;
         else seen.unavailable = true;
         return;
@@ -456,7 +482,8 @@ function buildInstallImageConversionObservationExpression(original: string, toke
         return;
       }
       const current = read();
-      if (!current || current.composerNode !== seen.composer || current.controls.length || current.snapshot.uploading) {
+      if (!current || current.composerNode !== seen.composer || (seen.fallbackComposer && current.editorNode !== seen.editor) ||
+          current.controls.length || current.snapshot.uploading) {
         seen.unavailable = true;
         return;
       }

@@ -1775,3 +1775,144 @@ test.each([
     }
   }
 });
+
+function imageObserverFixture(composer: FakeElement) {
+  const doc = new FakeDocument([composer]);
+  const renderer: Record<string, unknown> = {};
+  const window = {
+    getComputedStyle: () => ({ pointerEvents: "auto", display: "block", visibility: "visible" }),
+  };
+  class Observer {
+    observe() {}
+    disconnect() {}
+    takeRecords() {
+      return [];
+    }
+  }
+  const evaluate = (expression: string) =>
+    new Function(
+      "document",
+      "HTMLElement",
+      "HTMLInputElement",
+      "window",
+      "globalThis",
+      "MutationObserver",
+      `return ${expression};`,
+    )(doc, FakeElement, FakeInputElement, window, renderer, Observer);
+  const runtime = {
+    evaluate: vi.fn(async ({ expression }: { expression: string }) => ({
+      result: { value: evaluate(expression) },
+    })),
+  } as unknown as ChromeClient["Runtime"];
+  const start = async () => {
+    const token = await captureImageConversionBaseline(runtime, ["reference.jpg"]);
+    expect(token).toBeDefined();
+    evaluate(buildMarkImageConversionAssignmentExpression("reference.jpg", "assignment"));
+    return token;
+  };
+  const sample = (records: unknown[]) => {
+    const observed = renderer.__oracleImageConversionObservation as {
+      sample: (records: unknown[]) => void;
+    };
+    observed.sample(records);
+    return evaluate(buildImageConversionSnapshotExpression()) as ImageConversionSnapshot | null;
+  };
+  return { doc, start, sample, renderer };
+}
+
+function childRecord(target: FakeElement, addedNodes: FakeElement[], removedNodes: FakeElement[]) {
+  return { type: "childList", target, addedNodes, removedNodes };
+}
+
+test.each([false, true])(
+  "historical attachment scope includes the composer root before a detached wrapper loses it (root relabel=%s)",
+  async (relabelRoot) => {
+    const composer = new FakeElement("form", { "data-testid": "composer-attachments" }, [
+      new FakeElement("textarea", { id: "prompt-textarea" }),
+      new FakeElement("button", { "data-testid": "send-button" }),
+    ]);
+    const fixture = imageObserverFixture(composer);
+    await fixture.start();
+    const wrapper = new FakeElement("div");
+    const source = new FakeElement("span", {
+      role: "button",
+      "aria-label": "Remove reference.jpg",
+    });
+    const surviving = new FakeElement("span", {
+      role: "button",
+      "aria-label": "Remove reference.jpg",
+    });
+    const other = new FakeElement("div", { "data-testid": "attachment-chip" }, [surviving]);
+    composer.append(wrapper);
+    wrapper.append(source);
+    composer.append(other);
+    source.remove();
+    wrapper.remove();
+    const records: unknown[] = [
+      childRecord(composer, [wrapper], []),
+      childRecord(wrapper, [source], []),
+      childRecord(composer, [other], []),
+      childRecord(wrapper, [], [source]),
+      childRecord(composer, [], [wrapper]),
+    ];
+    if (relabelRoot) {
+      composer.setAttribute("data-testid", "composer");
+      records.push({
+        type: "attributes",
+        target: composer,
+        attributeName: "data-testid",
+        oldValue: "composer-attachments",
+      });
+    }
+    expect(fixture.sample(records)).toMatchObject({ invalidated: true });
+    surviving.setAttribute("aria-label", "Remove reference.webp");
+    expect(fixture.sample([])).toMatchObject({ invalidated: true });
+  },
+);
+
+test.each(["same", "editor-gap", "editor-replacement", "control-replacement"])(
+  "form-free composer continuity depends on the bound editor and control across missing Send (%s)",
+  async (mode) => {
+    const editor = new FakeElement("textarea", { id: "prompt-textarea" });
+    const send = new FakeElement("button", { "data-testid": "send-button" });
+    const composer = new FakeElement("div", {}, [editor, new FakeInputElement([]), send]);
+    const fixture = imageObserverFixture(composer);
+    const token = await fixture.start();
+    const source = new FakeElement("button", { "aria-label": "Remove file 1: reference.jpg" });
+    composer.append(source);
+    const initial = fixture.sample([childRecord(composer, [source], [])]);
+    expect(initial).toMatchObject({ composerId: token, state: "ready", invalidated: false });
+    send.remove();
+    const absent = fixture.sample([childRecord(composer, [], [send])]);
+    expect(absent).toMatchObject({
+      composerId: token,
+      controlId: initial?.controlId,
+      state: "missing",
+      invalidated: false,
+    });
+    const records: unknown[] = [];
+    if (mode === "editor-gap" || mode === "editor-replacement") {
+      editor.remove();
+      const retained =
+        mode === "editor-gap" ? editor : new FakeElement("textarea", { id: "prompt-textarea" });
+      composer.append(retained);
+      records.push(childRecord(composer, [], [editor]), childRecord(composer, [retained], []));
+    } else if (mode === "control-replacement") {
+      source.remove();
+      const newSource = new FakeElement("button", { "aria-label": "Remove file 1: reference.jpg" });
+      composer.append(newSource);
+      records.push(childRecord(composer, [], [source]), childRecord(composer, [newSource], []));
+    }
+    composer.append(send);
+    records.push(childRecord(composer, [send], []));
+    const restored = fixture.sample(records);
+    if (mode === "same") {
+      expect(restored).toMatchObject({
+        composerId: token,
+        controlId: initial?.controlId,
+        state: "ready",
+        invalidated: false,
+      });
+    } else expect(restored).toMatchObject({ invalidated: true });
+  },
+);
