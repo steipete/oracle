@@ -356,6 +356,21 @@ describe("ChatGPT model views", () => {
       });
     },
   );
+  it.each([true, false])(
+    "checks the explicit Astra radio behind a matching Default pill (switch=%s)",
+    async (switchWorks) => {
+      const { result, clicks } = await select({
+        target: "GPT-6.3 Astra",
+        startingPill: "6.3 Astra Pro",
+        badge: "6.3 Astra Pro",
+        top: ["Default", "GPT-6.3 Astra"],
+        checked: "Default",
+        switchWorks,
+      });
+      expect(clicks).toContain("GPT-6.3 Astra");
+      expect(result).toMatchObject({ status: switchWorks ? "switched" : "option-not-found" });
+    },
+  );
   it("uses the explicit top-level row before opening Older models", async () => {
     expect(await select({ top: ["Default", "GPT-6"] })).toEqual({
       clicks: ["model", "GPT-6"],
