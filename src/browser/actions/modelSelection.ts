@@ -80,6 +80,7 @@ export async function ensureModelSelection(
       expression: buildModelSelectionExpression(
         desiredModel,
         options.observeOnly ? "current" : strategy,
+        strategy === "strict" && options.observeOnly,
       ),
       awaitPromise: true,
       returnByValue: true,
@@ -295,6 +296,7 @@ export function assertResolvedModelSelectionForTest(
 function buildModelSelectionExpression(
   targetModel: string,
   strategy: BrowserModelStrategy,
+  strictFollowup = false,
 ): string {
   const matchers = buildModelMatchersLiteral(targetModel);
   const composerSignalMatchers = buildComposerSignalMatchers(targetModel);
@@ -346,6 +348,8 @@ function buildModelSelectionExpression(
     // GPT-6 (formerly "Latest") is a radio whose composer pill reads "6 Pro" / "6 High"…,
     // while GPT-5.6 Sol's reads "5.6 Pro". Declared up front: getResolvedLabel
     // runs on the picker-less path before the selection helpers below are initialized.
+    const verifyAstraRow = normalizedTarget === 'gpt 6 3 astra';
+    const observeAstraRow = ${strictFollowup} && verifyAstraRow;
     const targetIsGpt6 = normalizedTarget === 'gpt 6' || normalizedTarget === 'latest';
     // Prefer GPT-6 and retain the legacy localized Latest labels (for example, Japanese "最新").
     // Keep this allow-list exact so GPT-5.6 Sol or an arbitrary localized menu
@@ -809,7 +813,7 @@ function buildModelSelectionExpression(
       const simple = menu.querySelector?.('[data-model-picker-view="simple"]');
       const summaryOnly = top.length === 1 && top[0].getAttribute('aria-checked') === 'true' &&
         !top[0].closest('[data-model-picker-view="models"], [data-model-picker-view="advanced"]');
-      if (MODEL_STRATEGY !== 'current' && simple && !openers.length &&
+      if ((MODEL_STRATEGY !== 'current' || observeAstraRow) && simple && !openers.length &&
           (summaryOnly || top.every(row => simple.contains(row)))) {
         const toggle = simple.querySelector('[data-model-picker-view-toggle]');
         if (toggle && isVisibleElement(toggle)) return { toggle };
@@ -935,7 +939,7 @@ function buildModelSelectionExpression(
         (wantsPro && hasProComposerPill() ? 'Pro' : '')
       );
     };
-    if (MODEL_STRATEGY === 'current') {
+    if (MODEL_STRATEGY === 'current' && !observeAstraRow) {
       const currentLabel = getResolvedLabel('') || null;
       return {
         status: 'already-selected',
@@ -1070,7 +1074,6 @@ function buildModelSelectionExpression(
 
     const openVersionMenu = button.getAttribute?.('aria-expanded') === 'true' && modelViewChoice(findVersionMenu());
     // Default can display the same Astra badge while its checked radio is not Astra.
-    const verifyAstraRow = normalizedTarget === 'gpt 6 3 astra';
     if (!verifyAstraRow && !openVersionMenu && activeSelectionMatchesTarget()) {
       return { status: 'already-selected', label: getResolvedLabel() };
     }
@@ -1667,6 +1670,13 @@ function buildModelSelectionExpression(
         }
         ensureMenuOpen();
         const choice = modelViewChoice(findVersionMenu());
+        // Strict follow-ups may navigate the picker, never change a saved chat's model
+        // or fall back to matching its collapsed badge.
+        if (observeAstraRow && !choice?.verified && !choice?.opener && !choice?.toggle) {
+          closeMenu();
+          resolve({ status: 'option-not-found' });
+          return;
+        }
         if (choice || inModelView) {
           if (!choice?.toggle) inModelView = true;
           if (choice?.verified) {
@@ -1678,7 +1688,7 @@ function buildModelSelectionExpression(
             // The model list replaces the simple view and its version badge.
             readSimpleBadge(findUnifiedPickerMenu());
             dispatchClickSequence(choice.toggle);
-          } else if (choice?.row && !clickedTargetOption && choice.row.getAttribute('aria-checked') === 'false') {
+          } else if (!observeAstraRow && choice?.row && !clickedTargetOption && choice.row.getAttribute('aria-checked') === 'false') {
             clickedTargetOption = true;
             simpleBadge = '';
             dispatchClickSequence(choice.row);
@@ -2025,6 +2035,7 @@ function buildModelMatchersLiteral(targetModel: string): {
 export function buildModelSelectionExpressionForTest(
   targetModel: string,
   strategy: BrowserModelStrategy = "select",
+  strictFollowup = false,
 ): string {
-  return buildModelSelectionExpression(targetModel, strategy);
+  return buildModelSelectionExpression(targetModel, strategy, strictFollowup);
 }

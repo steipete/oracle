@@ -58,6 +58,7 @@ async function select({
   openWithConflict = false,
   openSubmenu = false,
   observe = false,
+  strictFollowup = false,
   controlsOnly = false,
   openerLabel = "Older models",
   badge = checked === "GPT-6" || checked === "Latest" ? "6 Pro" : "6.2 Sol Instant",
@@ -79,6 +80,7 @@ async function select({
   openWithConflict?: boolean;
   openSubmenu?: boolean;
   observe?: boolean;
+  strictFollowup?: boolean;
   controlsOnly?: boolean;
   openerLabel?: string;
   badge?: string;
@@ -198,7 +200,11 @@ async function select({
   }
   const result = await evaluate(
     document,
-    buildModelSelectionExpressionForTest(target, observe ? "current" : "select"),
+    buildModelSelectionExpressionForTest(
+      target,
+      observe || strictFollowup ? "current" : "select",
+      strictFollowup,
+    ),
   );
   return { result, clicks };
 }
@@ -369,6 +375,26 @@ describe("ChatGPT model views", () => {
       });
       expect(clicks).toContain("GPT-6.3 Astra");
       expect(result).toMatchObject({ status: switchWorks ? "switched" : "option-not-found" });
+    },
+  );
+  it.each(["Default", "GPT-6.3 Astra", "missing"])(
+    "only observes the explicit Astra row on strict follow-up (checked=%s)",
+    async (checked) => {
+      const target = "GPT-6.3 Astra";
+      const { result, clicks } = await select({
+        target,
+        strictFollowup: true,
+        startingPill: "6.3 Astra Pro",
+        badge: "6.3 Astra Pro",
+        top: ["Default", target],
+        checked,
+      });
+      expect(clicks).toEqual(["model"]);
+      expect(result).toMatchObject(
+        checked === target
+          ? { status: "already-selected", label: target }
+          : { status: "option-not-found" },
+      );
     },
   );
   it("uses the explicit top-level row before opening Older models", async () => {

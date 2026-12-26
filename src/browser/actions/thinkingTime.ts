@@ -1248,6 +1248,10 @@ function buildThinkingTimeExpression(
       if (!simple || !isActiveSimple(simple) || !isVisible(simple)) return null;
       const requested = namedGpt6Identity(${JSON.stringify(desiredModel ?? "")});
       const named = /^6(?: [123])? (?:astra|sol|terra|luna)$/.test(requested);
+      // Explicit Astra has six effort tiers, unlike the shared two-family layouts.
+      if (requested === '6 3 astra' && target === 'pro') {
+        SLIDER_LAYOUTS.push(slots('light', 'standard', 'extended', 'extra-high', 'max', 'pro'));
+      }
       const verified = namedGpt6Identity(${JSON.stringify(verifiedModel ?? "")});
       let moved = false;
       const matchesSelectedModel = (view, requireVersion = false) => {

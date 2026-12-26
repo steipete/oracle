@@ -3497,6 +3497,18 @@ describe("unified Intelligence picker with Advanced -> Effort submenu", () => {
     });
     expect(dom.keys).toEqual(["ArrowRight"]);
   });
+  it("moves Japanese Astra 6.3 from Medium through Extra High and Max to Pro", async () => {
+    const dom = buildDirectSlider(1, ["軽", "中程度", "高い", "超高", "最大", "Pro"], 5);
+    dom.pill.textContent = "6.3 Astra";
+    dom.simple.children.push(
+      new Node("GPT-6.3 Astra", { role: "menuitemradio", "aria-checked": "true" }),
+    );
+    await expect(run(dom.documentStub, "pro", "GPT-6.3 Astra")).resolves.toEqual({
+      status: "switched",
+      label: "Pro",
+    });
+    expect(dom.keys).toEqual(Array(4).fill(RIGHT));
+  });
   it("refuses a changed named model after moving the slider", async () => {
     const dom = buildCurrentAstraPicker(3, "GPT-6.2 Astra", "GPT-6.2 Astra");
     const all = dom.documentStub.querySelectorAll;
