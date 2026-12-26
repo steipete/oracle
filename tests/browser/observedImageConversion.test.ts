@@ -3,6 +3,8 @@ import { waitForAttachmentCompletion } from "../../src/browser/actions/attachmen
 import {
   buildImageConversionSnapshotExpression,
   captureImageConversionBaseline,
+  ImageConversionTracker,
+  type ImageConversionSnapshot,
 } from "../../src/browser/actions/observedImageConversion.js";
 import { buildAttachmentReadyExpressionForTest } from "../../src/browser/actions/promptComposer.js";
 import type { ChromeClient } from "../../src/browser/types.js";
@@ -784,3 +786,118 @@ test.each([true, false])(
     await assertion;
   },
 );
+
+test("a first attributed same-extension collision alias cannot be lost and replaced by the exact original name", async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(0);
+  const initial = observation(["reference(1).jpg"], true);
+  const gap = observation([], true);
+  const named = observation(["reference.jpg"], true);
+  const converted = observation(["reference.webp"], false);
+  const states = [
+    { ...initial, imageConversion: { ...initial.imageConversion, sourceAttributed: true } },
+    gap,
+    { ...named, imageConversion: { ...named.imageConversion, controlId: "replacement" } },
+    { ...converted, imageConversion: { ...converted.imageConversion, controlId: "replacement" } },
+  ];
+  const runtime = {
+    evaluate: vi.fn(async () => ({
+      result: { value: states[Math.min(Math.floor(Date.now() / 500), states.length - 1)] },
+    })),
+  } as unknown as ChromeClient["Runtime"];
+  const result = waitForAttachmentCompletion(
+    runtime,
+    5_000,
+    ["reference.jpg"],
+    undefined,
+    "one-composer",
+  );
+  const assertion = expect(result).rejects.toThrow(
+    "Attachments did not finish uploading before timeout",
+  );
+  await vi.advanceTimersByTimeAsync(6_000);
+  await assertion;
+});
+
+// The first-control classification/continuity/progress matrix is explicit so a
+// later matching label cannot accidentally broaden the assignment contract.
+const firstControlCases = [
+  { kind: "exact", labels: ["reference.jpg"], attributed: true, named: true },
+  { kind: "strict alias", labels: ["reference (123-4).jpg"], attributed: true, named: true },
+  { kind: "confirmed generic", labels: [""], attributed: true, named: false },
+  { kind: "unconfirmed generic", labels: [""], attributed: false, named: false },
+  { kind: "unexpected filename", labels: ["reference-copy.jpg"], attributed: true, named: false },
+  { kind: "wrong extension", labels: ["reference(1).png"], attributed: true, named: false },
+  { kind: "optimized only", labels: ["reference.webp"], attributed: true, named: false },
+  {
+    kind: "multiple",
+    labels: ["reference.jpg", "reference(1).jpg"],
+    attributed: true,
+    named: false,
+  },
+];
+const conversionMatrix = firstControlCases.flatMap((first) =>
+  (["continuous", "replacement", "gap"] as const).flatMap((continuity) =>
+    (["initial", "later", "none"] as const).map((progress) => ({ first, continuity, progress })),
+  ),
+);
+for (const { first, continuity, progress } of conversionMatrix) {
+  test(`first-control matrix: ${first.kind}, ${continuity}, ${progress} progress`, () => {
+    const tracker = new ImageConversionTracker("reference.jpg", "assigned-composer");
+    const originalId = "original-control";
+    const nextId = continuity === "continuous" ? originalId : "replacement-control";
+    const snapshot = (
+      labels: string[],
+      uploading: boolean,
+      id?: string,
+    ): ImageConversionSnapshot => ({
+      composerId: "assigned-composer",
+      controlId: labels.length === 1 ? id : undefined,
+      visibleRemovalNames: labels,
+      state: "ready",
+      uploading,
+      sourceAttributed: first.attributed,
+    });
+    tracker.observe(snapshot(first.labels, progress === "initial", originalId), 0);
+    if (continuity === "gap") tracker.observe(snapshot([], false), 500);
+    tracker.observe(snapshot(["reference.jpg"], progress === "later", nextId), 1000);
+    const converted = snapshot(["reference.webp"], false, nextId);
+    tracker.observe(converted, 1500);
+    const result = tracker.observe(converted, 3501);
+    const accepted =
+      continuity === "continuous" &&
+      ((first.named && progress !== "none") ||
+        (first.kind === "confirmed generic" && progress === "later"));
+    expect(Boolean(result.verified)).toBe(accepted);
+    if (accepted) expect(result.verified?.receipt.controlId).toBe(originalId);
+  });
+}
+
+test("unobserved source cannot issue a WebP receipt, while a delayed same-extension source can", () => {
+  const blank: ImageConversionSnapshot = {
+    composerId: "assigned-composer",
+    visibleRemovalNames: [],
+    state: "ready",
+    uploading: false,
+  };
+  const webp: ImageConversionSnapshot = {
+    ...blank,
+    visibleRemovalNames: ["reference.webp"],
+    controlId: "control",
+  };
+  const source: ImageConversionSnapshot = {
+    ...blank,
+    visibleRemovalNames: ["reference(1).jpg"],
+    controlId: "control",
+    uploading: true,
+  };
+  const unknown = new ImageConversionTracker("reference.jpg", "assigned-composer");
+  unknown.observe(blank, 0);
+  unknown.observe(webp, 500);
+  expect(unknown.observe(webp, 2500).verified).toBeUndefined();
+  const delayed = new ImageConversionTracker("reference.jpg", "assigned-composer");
+  delayed.observe(blank, 0);
+  delayed.observe(source, 500);
+  delayed.observe(webp, 1000);
+  expect(delayed.observe(webp, 3000).verified?.receipt.controlId).toBe("control");
+});

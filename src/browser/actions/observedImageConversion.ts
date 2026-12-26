@@ -145,13 +145,17 @@ function buildInstallImageConversionObservationExpression(original: string, toke
           seen.invalidated = true;
           return;
         }
-        // Remember the first unnamed preview as a continuity candidate, not
-        // as proof that the assigned file owns it. Only the per-file evidence
-        // owner may attest a generic control, and losing it is a permanent gap.
-        if (current.controls.length === 1 &&
-            (current.controls[0].name === seen.original || current.controls[0].name === '')) {
-          seen.control = current.controls[0].node;
-          seen.sourceAttributed = current.controls[0].name === seen.original;
+        // Classify the *first* sole visible removal control. Strict numeric
+        // same-extension collision aliases are named sources too. A generic
+        // control is only a continuity candidate until its per-file owner
+        // attests it. Any other first label (including an optimized-only label)
+        // is ambiguous and cannot be replaced by a later, matching source.
+        if (current.controls.length === 1) {
+          const first = current.controls[0];
+          const namedSource = ordinaryPattern.test(first.name);
+          if (!namedSource && first.name !== '') { seen.invalidated = true; return; }
+          seen.control = first.node;
+          seen.sourceAttributed = namedSource;
         }
       } else if (current.controls.length !== 1 || current.controls[0].node !== seen.control ||
                  !seen.control.isConnected) {
@@ -217,7 +221,18 @@ function buildInstallImageConversionObservationExpression(original: string, toke
       // This hook only supplies identity for a previously unnamed candidate.
       // A fully observed named source (including fast WebP optimization)
       // does not need, and must not depend on, late ordinary confirmation.
-      if (seen.sourceAttributed || !seen.control) return;
+      if (seen.sourceAttributed) {
+        if (seen.control !== control) seen.invalidated = true;
+        return;
+      }
+      if (!seen.control) {
+        // The owner has attributed a physical card that this observer cannot
+        // identify (for example, a removal control without a supported label).
+        // Preserve ordinary readiness, but this assignment cannot earn a
+        // conversion receipt from some later, differently observed card.
+        seen.unavailable = true;
+        return;
+      }
       const current = read();
       if (!current || current.composerNode !== seen.composer || current.controls.length !== 1 ||
           current.controls[0].node !== control || seen.control !== control || !control.isConnected ||
@@ -354,18 +369,20 @@ export class ImageConversionTracker {
         this.phase = "invalidated";
         return { wait: true };
       }
-      if (sameComposer && (name === this.originalName || name === "")) {
-        // Remember a sole generic control's continuity, but only the existing
-        // per-file evidence owner can attest that unnamed candidate.
-        if (!snapshot?.controlId) {
+      if (sameComposer && name !== undefined) {
+        // The first strict same-extension alias binds just like the exact
+        // original. A generic card still needs the existing owner's receipt;
+        // an unexpected first label cannot be replaced by a later source.
+        const namedSource = imageAliasOf(this.originalName, name, "same");
+        if (!snapshot?.controlId || (!namedSource && name !== "")) {
           this.phase = "invalidated";
           return { wait: true };
         }
         this.phase = "source";
         this.displayedName = name;
         this.controlId = snapshot.controlId;
-        this.sourceAttributed = name === this.originalName || snapshot.sourceAttributed === true;
-        this.sourceNameSeen = name === this.originalName;
+        this.sourceAttributed = namedSource || snapshot.sourceAttributed === true;
+        this.sourceNameSeen = namedSource;
         this.sourceProcessingSeen =
           this.sourceAttributed && this.sourceNameSeen && snapshot.uploading;
         return { wait: snapshot.uploading };

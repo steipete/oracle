@@ -44,6 +44,12 @@ const imageCases = new Set([
   "image-generic-source-success",
   "image-generic-source-ordinary",
   "image-generic-source-no-name",
+  "image-first-label-alias-gap",
+  "image-first-label-alias-success",
+  "image-first-label-alias-ordinary",
+  "image-first-label-unknown-gap",
+  "image-first-label-unobservable-gap",
+  "image-first-label-unobservable-ordinary",
   "image-delayed-webp",
   "image-collision",
   "image-gap-replacement",
@@ -71,7 +77,7 @@ ${mode === "localized-chat" ? '<button type="button" aria-pressed="true">Work</b
 <input id="upload" type="file"><div id="chips"></div><div id="progress" style="display:none" data-state="uploading">Uploading</div>
 <button type="button" ${mode === "missing-send" ? 'aria-label="Send prompt"' : 'data-testid="send-button"'} id="send">Send</button></form></main>
 <script>
-const mode=${JSON.stringify(mode).replace(/</g, "\\u003c")};const imageMode=mode.startsWith('image-');const genericImageMode=mode.startsWith('image-generic-source-');const state={mode,assignments:[],sends:0,editorEnters:0,genericClicks:0,sendKeys:[],busy:false,focusRecoveries:0,secureContext:window.isSecureContext,labels:[]};
+const mode=${JSON.stringify(mode).replace(/</g, "\\u003c")};const imageMode=mode.startsWith('image-');const genericImageMode=mode.startsWith('image-generic-source-');const firstLabelMode=mode.startsWith('image-first-label-');const unobservableFirst=mode.startsWith('image-first-label-unobservable-');const state={mode,assignments:[],sends:0,editorEnters:0,genericClicks:0,sendKeys:[],busy:false,focusRecoveries:0,secureContext:window.isSecureContext,labels:[]};
 const report=()=>fetch('/events/'+mode,{method:'POST',body:JSON.stringify(state)});
 const editor=document.querySelector('#prompt-textarea'), send=document.querySelector('#send'), progress=document.querySelector('#progress');
 if(mode.startsWith('contenteditable'))Object.defineProperty(editor,'value',{get(){return this.innerText;},set(value){this.textContent=value;}});
@@ -88,10 +94,33 @@ fileInput.onchange=async event=>{
   uploads.push(file);state.assignments.push({name:file.name,bytes:Array.from(new Uint8Array(await file.arrayBuffer()))});
   const tile=document.createElement('div');tile.className='tile';tile.dataset.testid='attachment-chip';
   const img=document.createElement('img');img.alt='Image preview';img.src=URL.createObjectURL(file);tile.append(img);
-  const remove=document.createElement('button');remove.type='button';remove.setAttribute('aria-label',imageMode&&!genericImageMode?'Remove file 1: '+file.name:'Remove attachment');remove.textContent='×';remove.onclick=()=>tile.remove();tile.append(remove);document.querySelector('#chips').append(tile);
+  const remove=document.createElement(unobservableFirst?'span':'button');if(unobservableFirst)remove.setAttribute('role','button');remove.type='button';remove.setAttribute('aria-label',imageMode&&!genericImageMode&&!unobservableFirst?'Remove file 1: '+(firstLabelMode?(mode.endsWith('unknown-gap')?'first-copy.png':'first(1).png'):file.name):'Remove attachment');remove.textContent='×';remove.onclick=()=>tile.remove();tile.append(remove);document.querySelector('#chips').append(tile);
   if(imageMode){
    const rename=(control,name)=>{control.setAttribute('aria-label','Remove file 1: '+name);state.labels.push(name);state.displayedName=name;report();};
-   if(!genericImageMode)rename(remove,file.name);
+   if(firstLabelMode){
+    // The first label is already collision-renamed or unrelated. Never mount
+    // the exact original first; wait for actual ordinary ownership evidence.
+    if(unobservableFirst){state.displayedName=file.name;state.labels.push('<unobservable>');report();}
+    else rename(remove,mode.endsWith('unknown-gap')?'first-copy.png':'first(1).png');
+    const receiptDeadline=Date.now()+5000;
+    const afterFirstLabelReceipt=()=>{
+     const receipt=[...(globalThis.__oracleAttachmentEvidence?.values()??[])].find(e=>e.control===remove);
+     if(!receipt){if(Date.now()<receiptDeadline)setTimeout(afterFirstLabelReceipt,25);return;}
+     state.firstLabelReceiptConfirmed=true;report();
+     if(mode.endsWith('-gap')){
+      setTimeout(()=>{tile.remove();state.labels.push('<empty>');report();
+       setTimeout(()=>{const replacement=tile.cloneNode(true);let control=replacement.querySelector('button');
+        if(!control){control=document.createElement('button');control.type='button';control.textContent='×';replacement.querySelector('[role=button]').replaceWith(control);}
+        document.querySelector('#chips').append(replacement);rename(control,file.name);busy();
+        setTimeout(()=>rename(control,'first.webp'),300);
+       },180);
+      },300);
+     }else if(mode==='image-first-label-alias-success'){
+      setTimeout(()=>rename(remove,'first(2).webp'),300);
+     }
+    };
+    setTimeout(afterFirstLabelReceipt,25);
+   }else if(!genericImageMode)rename(remove,file.name);
    else{
     state.displayedName=file.name;state.labels.push('<generic>');report();
     // Observe (do not write) the actual ordinary per-file receipt. This makes
@@ -482,6 +511,9 @@ try {
           "image-idle-source-gap",
           "image-generic-source-gap",
           "image-generic-source-no-name",
+          "image-first-label-alias-gap",
+          "image-first-label-unknown-gap",
+          "image-first-label-unobservable-gap",
         ].includes(run.mode);
       assert.equal(code, refused ? 1 : 0, output);
       assert.equal(state.sends, refused ? 0 : 1, JSON.stringify(state));
@@ -502,7 +534,10 @@ try {
             run.mode === "image-pre-source-ambiguity" ||
             run.mode === "image-idle-source-gap" ||
             run.mode === "image-generic-source-gap" ||
-            run.mode === "image-generic-source-no-name"
+            run.mode === "image-generic-source-no-name" ||
+            run.mode === "image-first-label-alias-gap" ||
+            run.mode === "image-first-label-unknown-gap" ||
+            run.mode === "image-first-label-unobservable-gap"
             ? /Attachments did not finish uploading before timeout/
             : run.mode === "missing-send"
               ? /exact ready send button/
@@ -591,6 +626,38 @@ try {
           assert.equal(state.genericReceiptConfirmed, true);
           assert.deepEqual(state.labels, ["<generic>", "first.webp"]);
           assert.equal(state.sends, 0);
+        } else if (
+          run.mode === "image-first-label-alias-gap" ||
+          run.mode === "image-first-label-unknown-gap" ||
+          run.mode === "image-first-label-unobservable-gap"
+        ) {
+          assert.equal(state.firstLabelReceiptConfirmed, true);
+          assert.deepEqual(state.labels, [
+            run.mode.endsWith("unobservable-gap")
+              ? "<unobservable>"
+              : run.mode.endsWith("unknown-gap")
+                ? "first-copy.png"
+                : "first(1).png",
+            "<empty>",
+            "first.png",
+            "first.webp",
+          ]);
+          assert.equal(state.sends, 0);
+        } else if (run.mode === "image-first-label-alias-success") {
+          assert.equal(state.firstLabelReceiptConfirmed, true);
+          assert.deepEqual(state.labels, ["first(1).png", "first(2).webp"]);
+          assert.deepEqual(state.sentFiles, ["first(2).webp"]);
+          assert.match(output, /Verified image optimization/);
+        } else if (run.mode === "image-first-label-alias-ordinary") {
+          assert.equal(state.firstLabelReceiptConfirmed, true);
+          assert.deepEqual(state.labels, ["first(1).png"]);
+          assert.deepEqual(state.sentFiles, ["first(1).png"]);
+          assert.doesNotMatch(output, /Verified image optimization/);
+        } else if (run.mode === "image-first-label-unobservable-ordinary") {
+          assert.equal(state.firstLabelReceiptConfirmed, true);
+          assert.deepEqual(state.labels, ["<unobservable>"]);
+          assert.deepEqual(state.sentFiles, ["first.png"]);
+          assert.doesNotMatch(output, /Verified image optimization/);
         } else if (run.mode === "image-delayed-webp") {
           assert.equal(state.idleWhileDisabled, true);
           assert.equal(state.enabledAfterOptimization, true);
