@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import path from "node:path";
 import { SEND_BUTTON_SELECTORS } from "../constants.js";
 import type { ChromeClient } from "../types.js";
 import { buildAttachmentProgressExpression } from "./attachmentProgress.js";
@@ -423,11 +424,18 @@ function buildInstallImageConversionObservationExpression(original: string, toke
   })()`;
 }
 
+// The local attachment pipeline passes platform-native path.basename values.
+// In particular, a POSIX basename can contain a literal backslash. Baseline
+// identification and the assignment hook must normalize exactly the same name.
+function normalizeSourceBasename(name: string): string {
+  return path.basename(name).toLowerCase().replace(/\s+/g, " ").trim();
+}
+
 export function buildMarkImageConversionAssignmentExpression(
   name: string,
   assignmentId: string,
 ): string {
-  const normalized = name.split(/[\\/]/).pop()?.toLowerCase().replace(/\s+/g, " ").trim() ?? "";
+  const normalized = normalizeSourceBasename(name);
   return `globalThis.__oracleImageConversionObservation?.mark?.(${JSON.stringify(normalized)}, ${JSON.stringify(assignmentId)})`;
 }
 
@@ -518,7 +526,7 @@ function imageAliasOf(original: string, candidate: string, extension: "same" | "
 
 export function singleOptimizableImage(names: string[]): string | undefined {
   if (names.length !== 1) return undefined;
-  const name = names[0].split(/[\\/]/).pop()?.toLowerCase().replace(/\s+/g, " ").trim();
+  const name = normalizeSourceBasename(names[0]);
   return name && /^.+\.(?:jpe?g|png)$/iu.test(name) ? name : undefined;
 }
 

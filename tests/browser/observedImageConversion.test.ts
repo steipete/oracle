@@ -1,7 +1,10 @@
+import path from "node:path";
 import { afterEach, expect, test, vi } from "vitest";
 import { waitForAttachmentCompletion } from "../../src/browser/actions/attachments.js";
 import {
   buildImageConversionSnapshotExpression,
+  buildMarkImageConversionAssignmentExpression,
+  singleOptimizableImage,
   buildIncompleteOrdinaryReceiptGuardExpression,
   captureImageConversionBaseline,
   ImageConversionTracker,
@@ -1243,5 +1246,54 @@ test.each([
       `return ${expr};`,
     )(doc, FakeElement, FakeInputElement, window, renderer);
     expect(actual).toBe(expected);
+  },
+);
+
+test.each([
+  "camera\\reference.jpg",
+  path.join("some", "directory", "Reference.PNG"),
+  "ordinary.jpeg",
+])("baseline and assignment hook preserve the platform-native basename of %s", (input) => {
+  const expected = path.basename(input).toLowerCase();
+  expect(singleOptimizableImage([input])).toBe(expected);
+  const mark = vi.fn();
+  new Function(
+    "globalThis",
+    `return ${buildMarkImageConversionAssignmentExpression(input, "assignment")};`,
+  )({ __oracleImageConversionObservation: { mark } });
+  expect(mark).toHaveBeenCalledExactlyOnceWith(expected, "assignment");
+});
+
+test.skipIf(process.platform === "win32").each([
+  ["camera\\reference(1).webp", true],
+  ["reference(1).webp", false],
+  ["camera\\other.webp", false],
+] as const)(
+  "POSIX conversion proves only the literal backslash stem (%s)",
+  async (output, expected) => {
+    vi.useFakeTimers();
+    vi.setSystemTime(0);
+    const original = "camera\\reference.jpg";
+    const initial = observation([original], true);
+    const final = observation([output], false);
+    const runtime = {
+      evaluate: vi.fn(async () => ({ result: { value: Date.now() < 500 ? initial : final } })),
+    } as unknown as ChromeClient["Runtime"];
+    const result = waitForAttachmentCompletion(
+      runtime,
+      5_000,
+      [original],
+      undefined,
+      "one-composer",
+    );
+    const assertion = expected
+      ? expect(result).resolves.toMatchObject({
+          originalName: original,
+          displayedName: output,
+          receipt: { composerId: "one-composer", controlId: "source-control" },
+        })
+      : expect(result).rejects.toThrow("Attachments did not finish uploading before timeout");
+    await vi.advanceTimersByTimeAsync(6_000);
+    await assertion;
   },
 );

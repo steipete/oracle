@@ -43,10 +43,18 @@ const literalImageCases = new Set(
         "image-literal-image-collision",
         "image-literal-image-ui-colon-webp",
         "image-literal-image-stripped-webp",
+        "image-literal-backslash-ordinary",
+        "image-literal-backslash-webp",
+        "image-literal-backslash-collision",
+        "image-literal-backslash-stripped-webp",
       ],
 );
 const literalImageFile = (mode) =>
-  mode.includes("-file-") ? "file 1: first.png" : "image: first.png";
+  mode.includes("-backslash-")
+    ? "camera\\first.png"
+    : mode.includes("-file-")
+      ? "file 1: first.png"
+      : "image: first.png";
 const imageCases = new Set([
   "image-fast-webp",
   "image-send-remount",
@@ -534,7 +542,12 @@ try {
       "--browser-attachments",
       "always",
       "--file",
-      ...caseFiles.map((f) => path.join(root, f)),
+      // POSIX backslashes are valid in matched file names. The CLI treats an
+      // explicit backslash in a --file argument as glob syntax; expand this
+      // one synthetic filename through an unambiguous wildcard instead.
+      ...caseFiles.map((f) =>
+        path.join(root, run.mode.includes("-backslash-") ? "camera*first.png" : f),
+      ),
       "--prompt",
       "Read the synthetic attachments and return the fixture marker.",
       "--no-notify",
@@ -637,6 +650,7 @@ try {
           "image-pre-source-hidden-replacement",
           "image-pre-source-existing-hidden",
           "image-literal-image-stripped-webp",
+          "image-literal-backslash-stripped-webp",
           "image-noun-attachment-webp",
           "image-label-init-loss-webp",
           "image-label-bound-loss-webp",
@@ -678,6 +692,7 @@ try {
             run.mode === "image-pre-source-hidden-replacement" ||
             run.mode === "image-pre-source-existing-hidden" ||
             run.mode === "image-literal-image-stripped-webp" ||
+            run.mode === "image-literal-backslash-stripped-webp" ||
             run.mode === "image-noun-attachment-webp" ||
             run.mode === "image-label-init-loss-webp" ||
             run.mode === "image-label-bound-loss-webp" ||
