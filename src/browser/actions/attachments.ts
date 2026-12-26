@@ -13,6 +13,13 @@ import { transferAttachmentViaDataTransfer } from "./attachmentDataTransfer.js";
 import { buildAttachmentProgressExpression } from "./attachmentProgress.js";
 import { buildActiveComposerRootExpression } from "./composerRoot.js";
 import {
+  buildImageConversionSnapshotExpression,
+  ImageConversionTracker,
+  singleOptimizableImage,
+  type ImageConversionSnapshot,
+  type VerifiedImageConversion,
+} from "./observedImageConversion.js";
+import {
   assertComposerPlusStayedInPlace,
   assertComposerNavigationSnapshot,
   buildComposerNavigationValidationExpression,
@@ -937,8 +944,13 @@ export async function waitForAttachmentCompletion(
   timeoutMs: number,
   expectedNames: string[] = [],
   logger?: BrowserLogger,
-): Promise<void> {
+  imageConversionBaseline?: string,
+): Promise<VerifiedImageConversion | void> {
   const deadline = Date.now() + timeoutMs;
+  const originalImage = singleOptimizableImage(expectedNames);
+  const imageTracker = originalImage
+    ? new ImageConversionTracker(originalImage, imageConversionBaseline)
+    : undefined;
   const expectedNormalized = expectedNames.map((name) => name.toLowerCase());
   const expectedInputBasenames = expectedNormalized
     .map((name) => name.split("/").pop()?.split("\\").pop() ?? name)
@@ -1054,6 +1066,7 @@ export async function waitForAttachmentCompletion(
       inputNames,
       fileCount,
       confirmedNames: ${JSON.stringify(expectedNormalized)}.filter((_, index) => confirmed[index]),
+      imageConversion: ${imageTracker ? buildImageConversionSnapshotExpression() : "null"},
     };
   })()`;
   while (Date.now() < deadline) {
@@ -1068,6 +1081,7 @@ export async function waitForAttachmentCompletion(
           inputNames?: string[];
           fileCount?: number;
           confirmedNames?: string[];
+          imageConversion?: ImageConversionSnapshot | null;
         }
       | undefined;
     if (!value && logger?.verbose) {
@@ -1098,7 +1112,23 @@ export async function waitForAttachmentCompletion(
           );
         }
       }
-      if (value.uploading) {
+      // Assignment-time observations may precede this completion poll. The
+      // renderer retains physical control continuity and drains them in order.
+      const observedAt = Date.now();
+      for (const sample of value.imageConversion?.history ?? []) {
+        imageTracker?.observe(sample, observedAt);
+      }
+      const conversion = imageTracker?.observe(value.imageConversion, observedAt);
+      if (conversion?.verified) {
+        logger?.(`Verified image optimization: ${JSON.stringify(conversion.verified)}`);
+        return conversion.verified;
+      }
+      if (
+        conversion?.wait ||
+        value.uploading ||
+        (conversion?.requireOrdinaryReceipt &&
+          !expectedNormalized.every((expected) => value.confirmedNames?.includes(expected)))
+      ) {
         attachmentMatchSince = null;
         inputMatchSince = null;
         await delay(250);
@@ -1161,6 +1191,8 @@ export async function waitForAttachmentCompletion(
         inputMatchSince ??= Date.now();
         if (Date.now() - inputMatchSince > 1500) return;
       }
+    } else {
+      imageTracker?.observe(undefined, Date.now());
     }
     await delay(250);
   }

@@ -1,6 +1,11 @@
 import { randomUUID } from "node:crypto";
 import type { ChromeClient } from "../types.js";
 import { buildActiveComposerRootExpression } from "./composerRoot.js";
+import {
+  buildClearImageConversionObservationExpression,
+  buildConfirmImageConversionControlExpression,
+  buildMarkImageConversionAssignmentExpression,
+} from "./observedImageConversion.js";
 
 // Receipts live in the renderer: retaining the actual removal control, rather than
 // its label/count, lets every stage reject removed, replaced, or sent attachments.
@@ -28,7 +33,7 @@ export function buildAttachmentEvidenceExpression(
     const action = ${JSON.stringify(action)};
     const id = ${JSON.stringify(id ?? "")};
     const key = '__oracleAttachmentEvidence';
-    if (action === 'clear') { delete globalThis[key]; return true; }
+    if (action === 'clear') { delete globalThis[key]; ${buildClearImageConversionObservationExpression()}; return true; }
     const empty = names.map(() => false);
     if (action === 'read' && !globalThis[key]) return empty;
     const receipts = globalThis[key] ??= new Map();
@@ -63,13 +68,17 @@ export function buildAttachmentEvidenceExpression(
       for (const [receiptId, receipt] of receipts) {
         if (receipt.name === names[0]) receipts.delete(receiptId);
       }
+      ${buildMarkImageConversionAssignmentExpression(names[0] ?? "", id ?? "")};
       receipts.set(id, { name: names[0], composer, before: new Set(currentControls), japaneseLabelPattern: ${JSON.stringify(japaneseLabelPattern)} ? new RegExp(${JSON.stringify(japaneseLabelPattern)}, 'iu') : null });
       return true;
     }
     if (action === 'confirm') {
       const receipt = receipts.get(id);
       if (!receipt || receipt.composer !== composer) return false;
-      if (valid(receipt)) return true;
+      if (valid(receipt)) {
+        ${buildConfirmImageConversionControlExpression(id ?? "", "composer", "receipt.control")};
+        return true;
+      }
       const claimed = new Set(Array.from(receipts.values()).map(entry => entry.control).filter(Boolean));
       const added = currentControls.filter(control => !receipt.before.has(control) && !claimed.has(control));
       // Ambiguous additions cannot identify which file was accepted.
@@ -77,6 +86,7 @@ export function buildAttachmentEvidenceExpression(
       receipt.control = added[0];
       receipt.label = added[0].getAttribute('aria-label');
       receipt.before.clear();
+      ${buildConfirmImageConversionControlExpression(id ?? "", "composer", "receipt.control")};
       return true;
     }
     return names.map(name => Array.from(receipts.values()).some(receipt => receipt.name === name && valid(receipt)));

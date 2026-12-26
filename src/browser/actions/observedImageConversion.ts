@@ -1,0 +1,672 @@
+import { randomUUID } from "node:crypto";
+import { SEND_BUTTON_SELECTORS } from "../constants.js";
+import type { ChromeClient } from "../types.js";
+import { buildAttachmentProgressExpression } from "./attachmentProgress.js";
+import { buildActiveComposerRootExpression } from "./composerRoot.js";
+
+export interface ImageConversionSnapshot {
+  composerId: string;
+  controlId?: string;
+  visibleRemovalNames: string[];
+  uploading: boolean;
+  sourceAttributed?: boolean;
+  ordinaryOnlyName?: string;
+  state: "ready" | "disabled" | "missing";
+  invalidated?: boolean;
+  history?: ImageConversionSnapshot[];
+}
+
+export interface VerifiedImageConversion {
+  originalName: string;
+  displayedName: string;
+  receipt: { composerId: string; controlId: string };
+}
+
+/** Parse both current labels and MutationRecord old values identically. */
+function buildRemovalNameParserExpression(): string {
+  return `(raw, japaneseScope, matchesLiteralName) => {
+    if (typeof raw !== 'string') return null;
+    const label = raw.toLowerCase().replace(/\\s+/g, ' ').trim();
+    if (/^remove(?: |$)/.test(label)) {
+      if (/^remove (?:file|attachment|image|photo)(?: [0-9]+)?$/.test(label)) return '';
+      // "image: reference.png" and "file 1: reference.png" are valid literal
+      // basenames, not necessarily UI metadata. The active assignment's strict
+      // literal/alias matcher takes precedence over a possible noun/index prefix.
+      const bare = label.replace(/^remove\\s*/, '');
+      if (matchesLiteralName?.(bare)) return bare;
+      // The provider also exposes indexed labels, e.g. "Remove file 1: reference.png".
+      return label.replace(/^remove (?:file|attachment|image|photo)(?: [0-9]+)?:\\s*/, '').replace(/^remove\\s*/, '');
+    }
+    if (/ を削除$/.test(label) && japaneseScope) return label.replace(/ を削除$/, '');
+    return null;
+  }`;
+}
+
+/** Use the same English removal affordances as ordinary per-file evidence,
+ * including non-button elements and scoped chip controls. Keep legacy native
+ * button names. A scoped but unparseable label is only an opaque generic
+ * control: its physical owner must attest it before any named-source proof. */
+function buildRemovalControlNameExpression(): string {
+  return `(node, raw, target = node) => {
+    if (!(node instanceof HTMLElement) || typeof raw !== 'string' ||
+        node.closest('textarea,[contenteditable="true"]') ||
+        target?.closest?.('textarea,[contenteditable="true"]')) return null;
+    const isButton = node.matches('button');
+    const japaneseScope = isButton && Boolean(node.closest('[data-composer-attachments]') ||
+      target?.closest?.('[data-composer-attachments]'));
+    const label = raw.toLowerCase().replace(/\\s+/g, ' ').trim();
+    const englishEvidence = /remove/i.test(raw) && (/^remove (?:file|attachment|image|photo)(?: |$)/.test(label) ||
+      Boolean(node.closest('[data-testid*="chip"],[data-testid*="attachment"],[data-testid*="upload"]') ||
+        target?.closest?.('[data-testid*="chip"],[data-testid*="attachment"],[data-testid*="upload"]')));
+    if (!isButton && !englishEvidence) return null;
+    const matchLiteral = globalThis.__oracleImageConversionObservation?.matchesLiteralName;
+    const name = (${buildRemovalNameParserExpression()})(raw, japaneseScope, matchLiteral);
+    return name === null && englishEvidence ? '' : name;
+  }`;
+}
+
+/** Return physical DOM controls and parsed labels without counting a control twice. */
+function buildVisibleRemovalControlsExpression(scope: string): string {
+  return `(() => {
+    const removalScope = ${scope};
+    if (!removalScope) return [];
+    const removalControlName = ${buildRemovalControlNameExpression()};
+    return Array.from(removalScope.querySelectorAll('[aria-label]')).flatMap(node => {
+      if (!(node instanceof HTMLElement) || node.closest('textarea,[contenteditable="true"]')) return [];
+      const rect = node.getBoundingClientRect();
+      const style = window.getComputedStyle(node);
+      if (rect.width <= 0 || rect.height <= 0 || style.display === 'none' || style.visibility === 'hidden') return [];
+      const name = removalControlName(node, node.getAttribute('aria-label'));
+      return name === null ? [] : [{node, name}];
+    });
+  })()`;
+}
+
+/** Count one physical remove control once irrespective of matching selectors. */
+export function buildVisibleRemovalNamesExpression(scope: string): string {
+  return `${buildVisibleRemovalControlsExpression(scope)}.map(entry => entry.name)`;
+}
+
+/** Scoped DOM identities use a page-local WeakMap, not secure-context crypto. */
+function buildImageConversionReadCoreExpression(): string {
+  return `(() => {
+    const composerNode = ${buildActiveComposerRootExpression()};
+    if (!composerNode) return null;
+    const identities = globalThis.__oracleImageCompletionIdentities ??= { map:new WeakMap(), next:0 };
+    const id = node => {
+      if (!identities.map.has(node)) identities.map.set(node, String(++identities.next));
+      return identities.map.get(node);
+    };
+    const controls = ${buildVisibleRemovalControlsExpression("composerNode")};
+    const visible = node => {
+      if (!(node instanceof HTMLElement)) return false;
+      const rect = node.getBoundingClientRect();
+      const style = window.getComputedStyle(node);
+      return rect.width > 0 && rect.height > 0 && style.display !== 'none' && style.visibility !== 'hidden';
+    };
+    const send = ${JSON.stringify(SEND_BUTTON_SELECTORS)}
+      .flatMap(selector => Array.from(composerNode.querySelectorAll(selector))).find(visible);
+    const state = !send ? 'missing' : (
+      send.hasAttribute('disabled') || send.getAttribute('aria-disabled') === 'true' ||
+      send.getAttribute('data-disabled') === 'true' || window.getComputedStyle(send).pointerEvents === 'none'
+        ? 'disabled' : 'ready'
+    );
+    const observation = globalThis.__oracleImageConversionObservation;
+    return {composerNode, controls, snapshot: {
+      composerId: observation?.composer === composerNode && observation.assigned && !observation.unavailable
+        ? observation.token : 'untracked:' + id(composerNode),
+      controlId: controls.length === 1 ? id(controls[0].node) : undefined,
+      visibleRemovalNames: controls.map(entry => entry.name),
+      sourceAttributed: observation?.composer === composerNode && observation.assigned && observation.sourceAttributed === true,
+      ordinaryOnlyName: observation?.composer === composerNode && observation.assigned ? observation.ordinaryOnlyName ?? undefined : undefined,
+      uploading: ${buildAttachmentProgressExpression("composerNode")},
+      state,
+    }};
+  })()`;
+}
+
+/** Observe the active composer, including observations retained while the upload helper ran. */
+export function buildImageConversionSnapshotExpression(): string {
+  return `(() => {
+    const observation = globalThis.__oracleImageConversionObservation;
+    observation?.sample?.(observation.observer?.takeRecords?.() ?? []);
+    const current = ${buildImageConversionReadCoreExpression()};
+    if (!current) return null;
+    if (observation?.assigned) {
+      const history = observation.history.splice(0);
+      if (observation.composer !== current.composerNode && observation.control) observation.invalidated = true;
+      return {...current.snapshot, history, invalidated: observation.invalidated};
+    }
+    return current.snapshot;
+  })()`;
+}
+
+/** Install before assignment; only the existing per-file assignment hook can arm it. */
+function buildInstallImageConversionObservationExpression(original: string, token: string): string {
+  return `(() => {
+    const prior = globalThis.__oracleImageConversionObservation;
+    prior?.observer?.disconnect();
+    delete globalThis.__oracleImageConversionObservation;
+    const read = () => ${buildImageConversionReadCoreExpression()};
+    const initial = read();
+    if (!initial || initial.controls.length || initial.snapshot.uploading ||
+        typeof MutationObserver !== 'function') return null;
+    const ordinaryPattern = new RegExp(${JSON.stringify(imageAliasPattern(original, "same")?.source)}, 'iu');
+    const webpPattern = new RegExp(${JSON.stringify(imageAliasPattern(original, "webp")?.source)}, 'iu');
+    const incompletePattern = new RegExp(${JSON.stringify(incompleteOrdinaryNamePattern(original)?.source)}, 'iu');
+    const removalControlName = ${buildRemovalControlNameExpression()};
+    const seen = {
+      token: ${JSON.stringify(token)}, original: ${JSON.stringify(original)},
+      composer: initial.composerNode, control: null, assigned: false, unavailable: false,
+      invalidated: false, history: [], signature: null, optimizedName: null,
+      sourceProcessingSeen: false, sourceAttributed: false, sourceNameSeen: false,
+      ordinaryOnlyName: null, ordinaryReceiptControl: null, matchesOrdinarySource: name => ordinaryPattern.test(name),
+      matchesLiteralName: name => ordinaryPattern.test(name) || webpPattern.test(name),
+      preSourceControl: null, beforeControls: new Set(),
+    };
+    // MutationRecord nodes can be detached or hidden by the time the observer
+    // runs. Keep physical identity for continuity only; never use structural
+    // presence as the visible source/progress/ready proof required to send.
+    const controlsIn = (root, target, records = []) => {
+      const candidates = new Set([
+        ...(root?.matches?.('[aria-label]') ? [root] : []),
+        ...Array.from(root?.querySelectorAll?.('[aria-label]') ?? []),
+        // An added/removed node may have lost its aria-label before the batch was delivered.
+        ...records.filter(record => record.type === 'attributes' && record.attributeName === 'aria-label' &&
+          (record.target === root || root?.contains?.(record.target))).map(record => record.target),
+      ]);
+      return Array.from(candidates).filter(node => {
+        const labels = [node.getAttribute('aria-label'), ...records.filter(record =>
+          record.type === 'attributes' && record.attributeName === 'aria-label' && record.target === node)
+          .map(record => record.oldValue)];
+        return labels.some(label => removalControlName(node, label, target) !== null);
+      });
+    };
+    const structuralHistory = records => {
+      const scoped = new Set();
+      const detached = [];
+      // An earlier record's target may now be inside a subtree that was
+      // removed by a later record. Resolve all such scopes before inspecting
+      // the controls, never counting records belonging to another composer.
+      let changed = true;
+      while (changed) {
+        changed = false;
+        for (const record of records) {
+          if (record.type !== 'childList' || scoped.has(record) ||
+              record.target?.closest?.('textarea,[contenteditable="true"]')) continue;
+          if (record.target !== seen.composer && !seen.composer.contains(record.target) &&
+              !detached.some(node => node === record.target || node.contains?.(record.target))) continue;
+          scoped.add(record);
+          detached.push(...Array.from(record.removedNodes || []));
+          changed = true;
+        }
+      }
+      const added = new Set(), removed = new Set();
+      for (const record of scoped) {
+        for (const root of Array.from(record.addedNodes || []))
+          for (const node of controlsIn(root, record.target, records))
+            if (!seen.beforeControls.has(node)) added.add(node);
+        for (const root of Array.from(record.removedNodes || []))
+          for (const node of controlsIn(root, record.target, records))
+            if (!seen.beforeControls.has(node)) removed.add(node);
+      }
+      return {added, removed, scoped};
+    };
+    seen.sample = (records = []) => {
+      if (!seen.assigned || seen.unavailable || seen.invalidated) return;
+      // Removal/re-addition in one observer batch is still a continuity break,
+      // even if the same filename is immediately visible again.
+      if (seen.control && records.some(record => Array.from(record.removedNodes || [])
+          .some(node => node === seen.control || node.contains?.(seen.control)))) {
+        seen.invalidated = true;
+        return;
+      }
+      const current = read();
+      if (!current || current.composerNode !== seen.composer) {
+        if (seen.control) seen.invalidated = true;
+        else seen.unavailable = true;
+        return;
+      }
+      const labelRecords = control => records.filter(record => record.type === 'attributes' &&
+        record.attributeName === 'aria-label' && record.target === control);
+      let freshlyInitializedControl = null;
+      const labelHistory = control => {
+        const history = labelRecords(control);
+        // A single first null oldValue is absence before initial label creation,
+        // not label loss, only for the exact newly mounted control attested below.
+        const start = freshlyInitializedControl === control && history[0]?.oldValue === null ? 1 : 0;
+        return history.slice(start).map(record => removalControlName(control, record.oldValue));
+      };
+      if (!seen.control) {
+        // Do not bind whichever source happens to survive a coalesced batch.
+        // Keep first structurally observed identity even if its card is still
+        // hidden; a lost candidate or another physical control is ambiguous.
+        const hadPreSourceControl = seen.preSourceControl !== null;
+        const {added, removed, scoped} = structuralHistory(records);
+        if (removed.size || added.size > 1 || (seen.preSourceControl &&
+            (!seen.preSourceControl.isConnected || !seen.composer.contains(seen.preSourceControl) ||
+             (added.size === 1 && !added.has(seen.preSourceControl))))) {
+          seen.invalidated = true; return;
+        }
+        if (!seen.preSourceControl && added.size === 1) seen.preSourceControl = added.values().next().value;
+        // Before a source control has been identified, two visible removal
+        // affordances make this single-file assignment ambiguous. The surviving
+        // control cannot later acquire the original assignment's receipt.
+        if (current.controls.length > 1) {
+          seen.invalidated = true;
+          return;
+        }
+        // Classify the *first* sole visible removal control. Strict numeric
+        // same-extension collision aliases are named sources too. A generic
+        // control is only a continuity candidate until its per-file owner
+        // attests it. Any other first label (including an optimized-only label)
+        // is ambiguous and cannot be replaced by a later, matching source.
+        if (current.controls.length === 1) {
+          const first = current.controls[0];
+          if (seen.beforeControls.has(first.node) ||
+              (seen.preSourceControl && seen.preSourceControl !== first.node)) {
+            seen.invalidated = true; return;
+          }
+          // The observer may deliver initial insertion and first aria-label
+          // creation together. Permit only the first raw null oldValue after a
+          // scoped fresh mount, never a prior recognized control or a later loss.
+          if (!hadPreSourceControl && added.has(first.node)) {
+            const firstLabelRecord = labelRecords(first.node)[0];
+            const mountIndex = records.findIndex(record => scoped.has(record) &&
+              Array.from(record.addedNodes || []).some(node => node === first.node || node.contains?.(first.node)));
+            const labelIndex = records.indexOf(firstLabelRecord);
+            if (firstLabelRecord?.oldValue === null && mountIndex >= 0 && mountIndex < labelIndex)
+              freshlyInitializedControl = first.node;
+          }
+          // The very first mounted control may already have been relabelled
+          // before this observer callback. Classify its earliest recorded name.
+          const history = labelHistory(first.node);
+          const firstName = history.length ? history[0] : first.name;
+          if (firstName === null) { seen.unavailable = true; return; }
+          const namedSource = ordinaryPattern.test(firstName);
+          const incomplete = !namedSource && firstName !== '' && incompletePattern.test(firstName);
+          if (!namedSource && firstName !== '' && !incomplete) { seen.invalidated = true; return; }
+          // An incomplete display label is ordinary-evidence-only, never a
+          // source name for conversion even if the same card later names itself.
+          if (incomplete) seen.ordinaryOnlyName = firstName;
+          seen.control = first.node;
+          seen.preSourceControl = null;
+          seen.beforeControls.clear();
+          seen.sourceAttributed = namedSource;
+        }
+      } else if (current.controls.length !== 1 || current.controls[0].node !== seen.control ||
+                 !seen.control.isConnected) {
+        seen.invalidated = true;
+        return;
+      }
+      // Continue tracking the label after the Node completion wait returns:
+      // a same physical node with a changed/reverted label cannot inherit the receipt.
+      if (seen.control) {
+        const name = current.controls[0].name;
+        // MutationObserver can coalesce synchronous A->B->A relabels. Validate
+        // each recorded old value, in order, and the final current label. Do
+        // not manufacture an observed processing marker for historical labels.
+        const history = labelHistory(seen.control);
+        if (seen.ordinaryOnlyName !== null) {
+          // Keep this source physically bound, but let the established ordinary
+          // per-file receipt/readiness path decide its unchanged incomplete UI.
+          if ([...history, name].some(label => label !== seen.ordinaryOnlyName &&
+              (label === null || !ordinaryPattern.test(label)))) { seen.invalidated = true; return; }
+        } else {
+          if (history.length) {
+            let named = seen.sourceNameSeen;
+            let optimized = seen.optimizedName;
+            for (const label of [...history, name]) {
+              if (label === null) { seen.invalidated = true; return; }
+              if (optimized !== null) {
+                if (label !== optimized) { seen.invalidated = true; return; }
+              } else if (webpPattern.test(label)) {
+                if (!seen.sourceAttributed || !named || !seen.sourceProcessingSeen) { seen.invalidated = true; return; }
+                optimized = label;
+              } else if (label === '' && !named) {
+                // An unlabelled candidate can become a named source once.
+              } else if (ordinaryPattern.test(label)) {
+                named = true;
+              } else { seen.invalidated = true; return; }
+            }
+          }
+          if (seen.optimizedName !== null) {
+            if (name !== seen.optimizedName) { seen.invalidated = true; return; }
+          } else if (webpPattern.test(name)) {
+            if (!seen.sourceAttributed || !seen.sourceNameSeen || !seen.sourceProcessingSeen) {
+              seen.invalidated = true; return;
+            }
+            seen.optimizedName = name;
+          } else if (name === '' && !seen.sourceNameSeen) {
+            // The attributed card may still have a generic removal label. This
+            // is not a filename or proof of named source processing.
+          } else if (!ordinaryPattern.test(name)) {
+            seen.invalidated = true; return;
+          } else {
+            seen.sourceNameSeen = true;
+            if (seen.sourceAttributed && current.snapshot.uploading) seen.sourceProcessingSeen = true;
+          }
+          // A same-extension label, even when idle, does not itself establish
+          // ordinary completion. The wait loop will return via its normal matcher
+          // when readiness is established; until then it may legitimately optimize.
+        }
+      }
+      // Keep only distinct observations. The bound fails closed instead of
+      // silently dropping a section of the sequence.
+      const sample = {...current.snapshot, sourceAttributed:seen.sourceAttributed, ordinaryOnlyName:seen.ordinaryOnlyName ?? undefined};
+      const signature = JSON.stringify(sample);
+      if (signature !== seen.signature) {
+        seen.signature = signature;
+        if (seen.history.length >= 128) { seen.invalidated = Boolean(seen.control); seen.unavailable = true; return; }
+        seen.history.push(sample);
+      }
+    };
+    seen.mark = (name, assignmentId) => {
+      if (name !== seen.original || seen.assigned || seen.unavailable) {
+        if (seen.control) seen.invalidated = true;
+        seen.unavailable = true;
+        return;
+      }
+      const current = read();
+      if (!current || current.composerNode !== seen.composer || current.controls.length || current.snapshot.uploading) {
+        seen.unavailable = true;
+        return;
+      }
+      // The assignment hook runs before the file-input dispatch. Hidden
+      // pre-existing controls are never evidence for this new assignment.
+      seen.observer?.takeRecords?.();
+      seen.beforeControls = new Set(controlsIn(current.composerNode, current.composerNode));
+      seen.assigned = true;
+      seen.assignmentId = assignmentId;
+      seen.sample();
+    };
+    seen.confirmControl = (assignmentId, composerNode, control) => {
+      // This hook is called only by the existing per-file evidence owner after
+      // its unique new control has been confirmed, using the same assignment ID.
+      if (!seen.assigned || seen.unavailable || seen.invalidated ||
+          seen.assignmentId !== assignmentId || seen.composer !== composerNode) return;
+      seen.sample(seen.observer?.takeRecords?.() ?? []);
+      if (seen.invalidated || seen.unavailable) return;
+      // This hook only supplies identity for a previously unnamed candidate.
+      // A fully observed named source (including fast WebP optimization)
+      // does not need, and must not depend on, late ordinary confirmation.
+      if (seen.sourceAttributed || seen.ordinaryOnlyName !== null) {
+        if (seen.control !== control) seen.invalidated = true;
+        else if (seen.ordinaryOnlyName !== null) seen.ordinaryReceiptControl = control;
+        return;
+      }
+      if (!seen.control) {
+        // The owner has attributed a physical card that this observer cannot
+        // identify (for example, a removal control without a supported label).
+        // Preserve ordinary readiness, but this assignment cannot earn a
+        // conversion receipt from some later, differently observed card.
+        seen.unavailable = true;
+        return;
+      }
+      const current = read();
+      if (!current || current.composerNode !== seen.composer || current.controls.length !== 1 ||
+          current.controls[0].node !== control || seen.control !== control || !control.isConnected ||
+          !(current.controls[0].name === '' || ordinaryPattern.test(current.controls[0].name))) {
+        seen.invalidated = true; return;
+      }
+      seen.sourceAttributed = true;
+      seen.sample();
+    };
+    seen.observer = new MutationObserver(records => {
+      if (records.some(record => seen.composer.contains(record.target) ||
+          Array.from(record.removedNodes || []).some(node => node === seen.composer || node.contains?.(seen.composer) ||
+             (seen.control && (node === seen.control || node.contains?.(seen.control)))))) seen.sample(records);
+    });
+    seen.observer.observe(document.documentElement, {subtree:true, childList:true, attributes:true, attributeOldValue:true, characterData:true});
+    globalThis.__oracleImageConversionObservation = seen;
+    return {...initial.snapshot, composerId:seen.token};
+  })()`;
+}
+
+export function buildMarkImageConversionAssignmentExpression(
+  name: string,
+  assignmentId: string,
+): string {
+  const normalized = name.split(/[\\/]/).pop()?.toLowerCase().replace(/\s+/g, " ").trim() ?? "";
+  return `globalThis.__oracleImageConversionObservation?.mark?.(${JSON.stringify(normalized)}, ${JSON.stringify(assignmentId)})`;
+}
+
+export function buildConfirmImageConversionControlExpression(
+  assignmentId: string,
+  composerExpression: string,
+  controlExpression: string,
+): string {
+  return `globalThis.__oracleImageConversionObservation?.confirmControl?.(${JSON.stringify(assignmentId)}, ${composerExpression}, ${controlExpression})`;
+}
+
+export function buildClearImageConversionObservationExpression(): string {
+  return `(() => { globalThis.__oracleImageConversionObservation?.observer?.disconnect(); delete globalThis.__oracleImageConversionObservation; })()`;
+}
+
+/** Validate the same physical assignment control and exact name at dispatch. */
+export function buildVerifiedImageReceiptExpression(
+  composerExpression: string,
+  expectedExpression: string,
+): string {
+  return `(() => {
+    const expectedReceipt = ${expectedExpression};
+    const rootNode = ${composerExpression};
+    const seen = globalThis.__oracleImageConversionObservation;
+    seen?.sample?.(seen.observer?.takeRecords?.() ?? []);
+    if (!expectedReceipt?.receipt || !seen?.assigned || !seen.assignmentId || seen.unavailable || seen.invalidated ||
+        seen.ordinaryOnlyName != null || !seen.sourceAttributed || !seen.sourceNameSeen || !seen.sourceProcessingSeen || seen.token !== expectedReceipt.receipt.composerId || seen.composer !== rootNode || !seen.control?.isConnected ||
+        seen.optimizedName !== expectedReceipt.name) return false;
+    const controls = ${buildVisibleRemovalControlsExpression("rootNode")};
+    const controlId = globalThis.__oracleImageCompletionIdentities?.map.get(seen.control);
+    return controls.length === 1 && controls[0].node === seen.control && controlId === expectedReceipt.receipt.controlId &&
+      controls[0].name === expectedReceipt.name && !${buildAttachmentProgressExpression("rootNode")};
+  })()`;
+}
+
+/** An incomplete display name may use ordinary owner evidence, never conversion. */
+function incompleteOrdinaryNamePattern(original: string): RegExp | undefined {
+  const match = original.match(/^(.+)\.(jpe?g|png)$/iu);
+  if (!match || !match[1] || !match[2]) return undefined;
+  const stem = match[1].replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const suffix = "(?:\\s*\\([0-9]+(?:-[0-9]+)*\\))?";
+  const ellipsis = "(?:…|⋯|\\.{3,})";
+  // Accept a literal source stem without its extension, a display label with
+  // no visible extension, an explicitly truncated same-extension label, or an
+  // ordinary UI noun prefix without a colon. Noun-prefixed labels are not
+  // named-source proof: ordinary ownership of the unchanged control is required.
+  // A visible different extension, and optimized-only WebP, stay outside this path.
+  const noun = "(?:file|attachment|image|photo)(?: [0-9]+)? ";
+  return new RegExp(
+    `^(?:${noun}${stem}${suffix}\\.${match[2]}|${stem}${suffix}|(?!.*${ellipsis}webp$)(?!.*\\.[a-z0-9]+$).+|.*${ellipsis}.*\\.?${match[2]})$`,
+    "iu",
+  );
+}
+
+/** Preserve ordinary owner readiness for a bound incomplete label, not a conversion. */
+export function buildIncompleteOrdinaryReceiptGuardExpression(
+  composerExpression: string,
+  uploadEvidenceExpression: string,
+): string {
+  return `(() => {
+    const seen = globalThis.__oracleImageConversionObservation;
+    seen?.sample?.(seen.observer?.takeRecords?.() ?? []);
+    if (!seen || seen.ordinaryOnlyName == null) return true;
+    const root = ${composerExpression};
+    const evidence = ${uploadEvidenceExpression};
+    if (!seen.assigned || seen.unavailable || seen.invalidated || seen.composer !== root || !seen.control?.isConnected) return false;
+    const controls = ${buildVisibleRemovalControlsExpression("root")};
+    if (controls.length !== 1 || controls[0].node !== seen.control) return false;
+    const name = controls[0].name;
+    if (name === seen.ordinaryOnlyName) return seen.ordinaryReceiptControl === seen.control && evidence.length === 1 && evidence[0] === true;
+    return seen.matchesOrdinarySource?.(name) === true;
+  })()`;
+}
+
+function imageAliasPattern(original: string, outputExtension: "same" | "webp"): RegExp | undefined {
+  const match = original.match(/^(.+)\.(jpe?g|png)$/iu);
+  if (!match || !match[1] || !match[2]) return undefined;
+  const stem = match[1].replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const extension = outputExtension === "same" ? match[2] : "webp";
+  // Only literal stems and provider collision suffixes qualify. This narrow
+  // matcher does not replace the existing ordinary attachment-name matcher.
+  return new RegExp(`^${stem}(?:\\s*\\([0-9]+(?:-[0-9]+)*\\))?\\.${extension}$`, "iu");
+}
+
+function imageAliasOf(original: string, candidate: string, extension: "same" | "webp"): boolean {
+  return imageAliasPattern(original, extension)?.test(candidate) === true;
+}
+
+export function singleOptimizableImage(names: string[]): string | undefined {
+  if (names.length !== 1) return undefined;
+  const name = names[0].split(/[\\/]/).pop()?.toLowerCase().replace(/\s+/g, " ").trim();
+  return name && /^.+\.(?:jpe?g|png)$/iu.test(name) ? name : undefined;
+}
+
+// Start only after cleanup and before setting the native file input. This
+// prevents an already-mounted preview from being attributed to a new upload.
+export async function captureImageConversionBaseline(
+  runtime: ChromeClient["Runtime"],
+  names: string[],
+): Promise<string | undefined> {
+  const original = singleOptimizableImage(names);
+  if (!original) return undefined;
+  const result = await runtime.evaluate({
+    expression: buildInstallImageConversionObservationExpression(original, randomUUID()),
+    returnByValue: true,
+  });
+  const value = result.result?.value as ImageConversionSnapshot | null | undefined;
+  if (value?.composerId && value.uploading === false && value.visibleRemovalNames?.length === 0) {
+    return value.composerId;
+  }
+  return undefined;
+}
+
+/**
+ * Only a continuously observed sole source image in one composer can earn a
+ * converted-name receipt. An optimized name seen alone is not a receipt.
+ */
+export class ImageConversionTracker {
+  private phase: "unarmed" | "source" | "optimized" | "invalidated" = "unarmed";
+  private displayedName: string | undefined;
+  private readySince: number | undefined;
+  private controlId: string | undefined;
+  private sourceProcessingSeen = false;
+  private sourceAttributed = false;
+  private sourceNameSeen = false;
+  private ordinaryOnlyName: string | undefined;
+
+  constructor(
+    private readonly originalName: string,
+    private readonly baselineId: string | undefined,
+  ) {}
+
+  observe(
+    snapshot: ImageConversionSnapshot | null | undefined,
+    now: number,
+  ): { wait: boolean; verified?: VerifiedImageConversion; requireOrdinaryReceipt?: boolean } {
+    if (this.phase === "invalidated" || snapshot?.invalidated) {
+      this.phase = "invalidated";
+      return { wait: true };
+    }
+    const names = snapshot?.visibleRemovalNames ?? [];
+    const name = names.length === 1 ? names[0] : undefined;
+    // The Send button may unmount while the same image control and composer
+    // remain continuously present. This affects readiness, not identity.
+    const sameComposer = Boolean(this.baselineId && snapshot?.composerId === this.baselineId);
+
+    if (this.phase === "unarmed") {
+      if (sameComposer && names.length > 1) {
+        this.phase = "invalidated";
+        return { wait: true };
+      }
+      if (sameComposer && name !== undefined) {
+        // The first strict same-extension alias binds just like the exact
+        // original. A generic card still needs the existing owner's receipt;
+        // an unexpected first label cannot be replaced by a later source.
+        const namedSource = imageAliasOf(this.originalName, name, "same");
+        const incomplete =
+          !namedSource &&
+          name !== "" &&
+          incompleteOrdinaryNamePattern(this.originalName)?.test(name);
+        if (!snapshot?.controlId || (!namedSource && name !== "" && !incomplete)) {
+          this.phase = "invalidated";
+          return { wait: true };
+        }
+        this.phase = "source";
+        this.displayedName = name;
+        this.controlId = snapshot.controlId;
+        this.ordinaryOnlyName = snapshot.ordinaryOnlyName ?? (incomplete ? name : undefined);
+        this.sourceAttributed =
+          !this.ordinaryOnlyName && (namedSource || snapshot.sourceAttributed === true);
+        this.sourceNameSeen = namedSource;
+        this.sourceProcessingSeen =
+          this.sourceAttributed && this.sourceNameSeen && snapshot.uploading;
+        return { wait: snapshot.uploading, requireOrdinaryReceipt: this.ordinaryOnlyName === name };
+      }
+      // A WebP seen without its original processing chip is not a receipt.
+      // Do not let a later same-named upload re-arm this assignment.
+      if (names.some((candidate) => imageAliasOf(this.originalName, candidate, "webp"))) {
+        this.phase = "invalidated";
+        return { wait: true };
+      }
+      // Leave all other pre-existing ordinary attachment readiness behavior intact.
+      return { wait: false };
+    }
+
+    // The baseline can attest to one continuous source only. Once continuity
+    // breaks, a replacement (even with the exact original name) cannot re-arm it.
+    const invalidate = () => {
+      this.phase = "invalidated";
+      this.displayedName = undefined;
+      this.readySince = undefined;
+      return { wait: true };
+    };
+    if (!snapshot || !sameComposer || name === undefined || snapshot.controlId !== this.controlId)
+      return invalidate();
+
+    if (this.phase === "source") {
+      this.ordinaryOnlyName ??= snapshot.ordinaryOnlyName;
+      if (this.ordinaryOnlyName !== undefined) {
+        if (name !== this.ordinaryOnlyName && !imageAliasOf(this.originalName, name, "same"))
+          return invalidate();
+        return { wait: snapshot.uploading, requireOrdinaryReceipt: name === this.ordinaryOnlyName };
+      }
+      this.sourceAttributed ||= snapshot.sourceAttributed === true;
+      if (name === "" && !this.sourceNameSeen) return { wait: snapshot.uploading };
+      if (imageAliasOf(this.originalName, name, "same")) {
+        this.sourceNameSeen = true;
+        this.sourceProcessingSeen ||= this.sourceAttributed && snapshot.uploading;
+        // Delegate ordinary same-extension completion (and progress changes)
+        // to the established readiness matcher. A brief idle label is not
+        // completion and must not seal out a later observed WebP conversion.
+        return { wait: snapshot.uploading };
+      }
+      if (
+        !this.sourceAttributed ||
+        !this.sourceNameSeen ||
+        !this.sourceProcessingSeen ||
+        !imageAliasOf(this.originalName, name, "webp")
+      )
+        return invalidate();
+      this.phase = "optimized";
+      this.displayedName = name;
+    }
+    if (this.phase !== "optimized" || name !== this.displayedName) return invalidate();
+    if (snapshot.uploading || snapshot.state !== "ready") {
+      this.readySince = undefined;
+      return { wait: true };
+    }
+    this.readySince ??= now;
+    if (now - this.readySince > 1500) {
+      return {
+        wait: false,
+        verified: {
+          originalName: this.originalName,
+          displayedName: name,
+          receipt: { composerId: snapshot.composerId, controlId: this.controlId! },
+        },
+      };
+    }
+    return { wait: true };
+  }
+}
