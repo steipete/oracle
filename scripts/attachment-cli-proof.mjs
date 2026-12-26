@@ -50,6 +50,10 @@ const imageCases = new Set([
   "image-first-label-unknown-gap",
   "image-first-label-unobservable-gap",
   "image-first-label-unobservable-ordinary",
+  "image-batch-optimized-aba",
+  "image-batch-source-aba",
+  "image-batch-compatible-alias",
+  "image-batch-first-unknown",
   "image-delayed-webp",
   "image-collision",
   "image-gap-replacement",
@@ -94,7 +98,7 @@ fileInput.onchange=async event=>{
   uploads.push(file);state.assignments.push({name:file.name,bytes:Array.from(new Uint8Array(await file.arrayBuffer()))});
   const tile=document.createElement('div');tile.className='tile';tile.dataset.testid='attachment-chip';
   const img=document.createElement('img');img.alt='Image preview';img.src=URL.createObjectURL(file);tile.append(img);
-  const remove=document.createElement(unobservableFirst?'span':'button');if(unobservableFirst)remove.setAttribute('role','button');remove.type='button';remove.setAttribute('aria-label',imageMode&&!genericImageMode&&!unobservableFirst?'Remove file 1: '+(firstLabelMode?(mode.endsWith('unknown-gap')?'first-copy.png':'first(1).png'):file.name):'Remove attachment');remove.textContent='×';remove.onclick=()=>tile.remove();tile.append(remove);document.querySelector('#chips').append(tile);
+  const remove=document.createElement(unobservableFirst?'span':'button');if(unobservableFirst)remove.setAttribute('role','button');remove.type='button';remove.setAttribute('aria-label',imageMode&&!genericImageMode&&!unobservableFirst?'Remove file 1: '+(mode==='image-batch-first-unknown'?'first-copy.png':firstLabelMode?(mode.endsWith('unknown-gap')?'first-copy.png':'first(1).png'):file.name):'Remove attachment');remove.textContent='×';remove.onclick=()=>tile.remove();tile.append(remove);document.querySelector('#chips').append(tile);
   if(imageMode){
    const rename=(control,name)=>{control.setAttribute('aria-label','Remove file 1: '+name);state.labels.push(name);state.displayedName=name;report();};
    if(firstLabelMode){
@@ -120,7 +124,7 @@ fileInput.onchange=async event=>{
      }
     };
     setTimeout(afterFirstLabelReceipt,25);
-   }else if(!genericImageMode)rename(remove,file.name);
+   }else if(!genericImageMode){if(mode==='image-batch-first-unknown')state.labels.push('first-copy.png');rename(remove,file.name);}
    else{
     state.displayedName=file.name;state.labels.push('<generic>');report();
     // Observe (do not write) the actual ordinary per-file receipt. This makes
@@ -146,6 +150,15 @@ fileInput.onchange=async event=>{
     setTimeout(afterGenericReceipt,25);
    }
    if(mode==='image-fast-webp'||mode==='image-send-remount')setTimeout(()=>rename(remove,'first(1).webp'),100);
+   if(mode==='image-batch-optimized-aba'){
+    setTimeout(()=>rename(remove,'first.webp'),100);
+    setTimeout(()=>{rename(remove,'unrelated.png');rename(remove,'first.webp');state.batchedRelabels=true;report();},350);
+   }
+   if(mode==='image-batch-source-aba'||mode==='image-batch-compatible-alias'){
+    setTimeout(()=>{rename(remove,mode==='image-batch-source-aba'?'unrelated.png':'first(1).png');rename(remove,file.name);state.batchedRelabels=true;report();},150);
+    setTimeout(()=>rename(remove,'first.webp'),500);
+   }
+   if(mode==='image-batch-first-unknown')setTimeout(()=>rename(remove,'first.webp'),500);
    if(mode==='image-send-remount'){
     setTimeout(()=>{send.remove();state.sendTemporarilyMissing=true;report();},180);
     setTimeout(()=>{document.querySelector('form').append(send);state.sendRemounted=true;report();},850);
@@ -514,6 +527,9 @@ try {
           "image-first-label-alias-gap",
           "image-first-label-unknown-gap",
           "image-first-label-unobservable-gap",
+          "image-batch-optimized-aba",
+          "image-batch-source-aba",
+          "image-batch-first-unknown",
         ].includes(run.mode);
       assert.equal(code, refused ? 1 : 0, output);
       assert.equal(state.sends, refused ? 0 : 1, JSON.stringify(state));
@@ -537,7 +553,10 @@ try {
             run.mode === "image-generic-source-no-name" ||
             run.mode === "image-first-label-alias-gap" ||
             run.mode === "image-first-label-unknown-gap" ||
-            run.mode === "image-first-label-unobservable-gap"
+            run.mode === "image-first-label-unobservable-gap" ||
+            run.mode === "image-batch-optimized-aba" ||
+            run.mode === "image-batch-source-aba" ||
+            run.mode === "image-batch-first-unknown"
             ? /Attachments did not finish uploading before timeout/
             : run.mode === "missing-send"
               ? /exact ready send button/
@@ -658,6 +677,27 @@ try {
           assert.deepEqual(state.labels, ["<unobservable>"]);
           assert.deepEqual(state.sentFiles, ["first.png"]);
           assert.doesNotMatch(output, /Verified image optimization/);
+        } else if (run.mode === "image-batch-optimized-aba") {
+          assert.equal(state.batchedRelabels, true);
+          assert.deepEqual(state.labels, [
+            "first.png",
+            "first.webp",
+            "unrelated.png",
+            "first.webp",
+          ]);
+          assert.equal(state.sends, 0);
+        } else if (run.mode === "image-batch-source-aba") {
+          assert.equal(state.batchedRelabels, true);
+          assert.deepEqual(state.labels, ["first.png", "unrelated.png", "first.png", "first.webp"]);
+          assert.equal(state.sends, 0);
+        } else if (run.mode === "image-batch-compatible-alias") {
+          assert.equal(state.batchedRelabels, true);
+          assert.deepEqual(state.labels, ["first.png", "first(1).png", "first.png", "first.webp"]);
+          assert.deepEqual(state.sentFiles, ["first.webp"]);
+          assert.match(output, /Verified image optimization/);
+        } else if (run.mode === "image-batch-first-unknown") {
+          assert.deepEqual(state.labels, ["first-copy.png", "first.png", "first.webp"]);
+          assert.equal(state.sends, 0);
         } else if (run.mode === "image-delayed-webp") {
           assert.equal(state.idleWhileDisabled, true);
           assert.equal(state.enabledAfterOptimization, true);

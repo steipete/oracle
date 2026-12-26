@@ -21,27 +21,34 @@ export interface VerifiedImageConversion {
   receipt: { composerId: string; controlId: string };
 }
 
+/** Parse both current labels and MutationRecord old values identically. */
+function buildRemovalNameParserExpression(): string {
+  return `(raw, japaneseScope) => {
+    if (typeof raw !== 'string') return null;
+    const label = raw.toLowerCase().replace(/\\s+/g, ' ').trim();
+    if (/^remove(?: |$)/.test(label)) {
+      if (/^remove (?:file|attachment|image|photo)(?: [0-9]+)?$/.test(label)) return '';
+      // The provider also exposes indexed labels, e.g. "Remove file 1: reference.png".
+      return label.replace(/^remove (?:file|attachment|image|photo)(?: [0-9]+)?:\\s*/, '').replace(/^remove\\s*/, '');
+    }
+    if (/ を削除$/.test(label) && japaneseScope) return label.replace(/ を削除$/, '');
+    return null;
+  }`;
+}
+
 /** Return physical DOM controls and parsed labels without counting a control twice. */
 function buildVisibleRemovalControlsExpression(scope: string): string {
   return `(() => {
     const removalScope = ${scope};
     if (!removalScope) return [];
+    const parseRemovalName = ${buildRemovalNameParserExpression()};
     return Array.from(removalScope.querySelectorAll('button[aria-label]')).flatMap(node => {
       if (!(node instanceof HTMLElement) || node.closest('textarea,[contenteditable="true"]')) return [];
       const rect = node.getBoundingClientRect();
       const style = window.getComputedStyle(node);
       if (rect.width <= 0 || rect.height <= 0 || style.display === 'none' || style.visibility === 'hidden') return [];
-      const label = (node.getAttribute('aria-label') ?? '').toLowerCase().replace(/\\s+/g, ' ').trim();
-      if (/^remove(?: |$)/.test(label)) {
-        if (/^remove (?:file|attachment|image|photo)(?: [0-9]+)?$/.test(label)) return [{node,name:''}];
-        // The provider also exposes indexed labels, e.g. "Remove file 1: reference.png".
-        const name = label.replace(/^remove (?:file|attachment|image|photo)(?: [0-9]+)?:\\s*/, '').replace(/^remove\\s*/, '');
-        return [{node, name}];
-      }
-      if (/ を削除$/.test(label) && node.closest('[data-composer-attachments]')) {
-        return [{node,name:label.replace(/ を削除$/, '')}];
-      }
-      return [];
+      const name = parseRemovalName(node.getAttribute('aria-label'), Boolean(node.closest('[data-composer-attachments]')));
+      return name === null ? [] : [{node, name}];
     });
   })()`;
 }
@@ -116,6 +123,7 @@ function buildInstallImageConversionObservationExpression(original: string, toke
         typeof MutationObserver !== 'function') return null;
     const ordinaryPattern = new RegExp(${JSON.stringify(imageAliasPattern(original, "same")?.source)}, 'iu');
     const webpPattern = new RegExp(${JSON.stringify(imageAliasPattern(original, "webp")?.source)}, 'iu');
+    const parseRemovalName = ${buildRemovalNameParserExpression()};
     const seen = {
       token: ${JSON.stringify(token)}, original: ${JSON.stringify(original)},
       composer: initial.composerNode, control: null, assigned: false, unavailable: false,
@@ -137,6 +145,9 @@ function buildInstallImageConversionObservationExpression(original: string, toke
         else seen.unavailable = true;
         return;
       }
+      const labelHistory = control => records.filter(record => record.type === 'attributes' &&
+          record.attributeName === 'aria-label' && record.target === control)
+        .map(record => parseRemovalName(record.oldValue, Boolean(control.closest('[data-composer-attachments]'))));
       if (!seen.control) {
         // Before a source control has been identified, two visible removal
         // affordances make this single-file assignment ambiguous. The surviving
@@ -152,8 +163,13 @@ function buildInstallImageConversionObservationExpression(original: string, toke
         // is ambiguous and cannot be replaced by a later, matching source.
         if (current.controls.length === 1) {
           const first = current.controls[0];
-          const namedSource = ordinaryPattern.test(first.name);
-          if (!namedSource && first.name !== '') { seen.invalidated = true; return; }
+          // The very first mounted control may already have been relabelled
+          // before this observer callback. Classify its earliest recorded name.
+          const history = labelHistory(first.node);
+          const firstName = history.length ? history[0] : first.name;
+          if (firstName === null) { seen.unavailable = true; return; }
+          const namedSource = ordinaryPattern.test(firstName);
+          if (!namedSource && firstName !== '') { seen.invalidated = true; return; }
           seen.control = first.node;
           seen.sourceAttributed = namedSource;
         }
@@ -166,6 +182,27 @@ function buildInstallImageConversionObservationExpression(original: string, toke
       // a same physical node with a changed/reverted label cannot inherit the receipt.
       if (seen.control) {
         const name = current.controls[0].name;
+        // MutationObserver can coalesce synchronous A->B->A relabels. Validate
+        // each recorded old value, in order, and the final current label. Do
+        // not manufacture an observed processing marker for historical labels.
+        const history = labelHistory(seen.control);
+        if (history.length) {
+          let named = seen.sourceNameSeen;
+          let optimized = seen.optimizedName;
+          for (const label of [...history, name]) {
+            if (label === null) { seen.invalidated = true; return; }
+            if (optimized !== null) {
+              if (label !== optimized) { seen.invalidated = true; return; }
+            } else if (webpPattern.test(label)) {
+              if (!seen.sourceAttributed || !named || !seen.sourceProcessingSeen) { seen.invalidated = true; return; }
+              optimized = label;
+            } else if (label === '' && !named) {
+              // An unlabelled candidate can become a named source once.
+            } else if (ordinaryPattern.test(label)) {
+              named = true;
+            } else { seen.invalidated = true; return; }
+          }
+        }
         if (seen.optimizedName !== null) {
           if (name !== seen.optimizedName) { seen.invalidated = true; return; }
         } else if (webpPattern.test(name)) {
@@ -247,7 +284,7 @@ function buildInstallImageConversionObservationExpression(original: string, toke
           Array.from(record.removedNodes || []).some(node => node === seen.composer || node.contains?.(seen.composer) ||
              (seen.control && (node === seen.control || node.contains?.(seen.control)))))) seen.sample(records);
     });
-    seen.observer.observe(document.documentElement, {subtree:true, childList:true, attributes:true, characterData:true});
+    seen.observer.observe(document.documentElement, {subtree:true, childList:true, attributes:true, attributeOldValue:true, characterData:true});
     globalThis.__oracleImageConversionObservation = seen;
     return {...initial.snapshot, composerId:seen.token};
   })()`;
