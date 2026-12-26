@@ -55,6 +55,29 @@ test.each([
 });
 
 test.each([
+  ["reference.jpg", "reference(1).jpg"],
+  ["reference.png", "reference (2-3).png"],
+  ["a+[x].jpeg", "a+[x](4).jpeg"],
+  ["ref(1).jpg", "ref(1)(2).jpg"],
+])("preserves ordinary same-extension collision rename %s → %s", async (original, renamed) => {
+  vi.useFakeTimers();
+  vi.setSystemTime(0);
+  const runtime = {
+    evaluate: vi.fn(async () => ({
+      result: {
+        value: Date.now() < 500 ? observation([original], true) : observation([renamed], false),
+      },
+    })),
+  } as unknown as ChromeClient["Runtime"];
+  const result = waitForAttachmentCompletion(runtime, 5_000, [original], undefined, "one-composer");
+  // Undefined means the established ordinary readiness matcher completed;
+  // a same-extension collision does not need a WebP receipt.
+  const assertion = expect(result).resolves.toBeUndefined();
+  await vi.advanceTimersByTimeAsync(6_000);
+  await assertion;
+});
+
+test.each([
   ["no observed original", [observation(["reference(1).webp"], false)]],
   [
     "another stem",
@@ -75,6 +98,37 @@ test.each([
       observation([], true),
       observation(["reference.webp"], false),
     ],
+  ],
+  [
+    "re-armed replacement after a continuity gap",
+    [
+      observation(["reference.jpg"], true),
+      observation([], true),
+      observation(["reference.jpg"], true),
+      observation(["reference.webp"], false),
+    ],
+  ],
+  [
+    "re-armed replacement after multiple controls",
+    [
+      observation(["reference.jpg"], true),
+      observation(["reference.jpg", "other.jpg"], true),
+      observation(["reference.jpg"], true),
+      observation(["reference.webp"], false),
+    ],
+  ],
+  [
+    "re-armed source after optimized preview was replaced",
+    [
+      observation(["reference.jpg"], true),
+      observation(["reference.webp"], true),
+      observation(["reference.jpg"], true),
+      observation(["reference.webp"], false),
+    ],
+  ],
+  [
+    "wrong same-extension stem",
+    [observation(["reference.jpg"], true), observation(["reference-copy.jpg"], false)],
   ],
   [
     "different composer",
@@ -262,5 +316,33 @@ test("does not infer a single-image conversion for a multi-attachment request", 
     "Attachments did not finish uploading before timeout",
   );
   await vi.advanceTimersByTimeAsync(6_000);
+  await assertion;
+});
+
+test("a replacement after a visible gap cannot reuse the consumed FileList's baseline", async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(0);
+  const states = [
+    observation(["reference.jpg"], true),
+    observation([], true),
+    observation(["reference.jpg"], true),
+    observation(["reference(1).webp"], false),
+  ];
+  const runtime = {
+    evaluate: vi.fn(async () => ({
+      result: { value: states[Math.min(Math.floor(Date.now() / 500), states.length - 1)] },
+    })),
+  } as unknown as ChromeClient["Runtime"];
+  const result = waitForAttachmentCompletion(
+    runtime,
+    6_000,
+    ["reference.jpg"],
+    undefined,
+    "one-composer",
+  );
+  const assertion = expect(result).rejects.toThrow(
+    "Attachments did not finish uploading before timeout",
+  );
+  await vi.advanceTimersByTimeAsync(7_000);
   await assertion;
 });

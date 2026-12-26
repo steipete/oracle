@@ -67,13 +67,20 @@ export function buildImageConversionSnapshotExpression(): string {
   })()`;
 }
 
-function webpAliasOf(original: string, candidate: string): boolean {
-  const match = original.match(/^(.+)\.(?:jpe?g|png)$/iu);
-  if (!match || !match[1]) return false;
+function imageAliasOf(
+  original: string,
+  candidate: string,
+  outputExtension: "same" | "webp",
+): boolean {
+  const match = original.match(/^(.+)\.(jpe?g|png)$/iu);
+  if (!match || !match[1] || !match[2]) return false;
   const stem = match[1].replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  // Do not generalize the attachment filename matcher: only an observed
-  // same-stem JPEG/PNG -> WebP provider optimization is relevant here.
-  return new RegExp(`^${stem}(?:\\s*\\([0-9]+(?:-[0-9]+)*\\))?\\.webp$`, "iu").test(candidate);
+  const extension = outputExtension === "same" ? match[2] : "webp";
+  // Only literal stems and provider collision suffixes qualify. This narrow
+  // matcher does not replace the existing ordinary attachment-name matcher.
+  return new RegExp(`^${stem}(?:\\s*\\([0-9]+(?:-[0-9]+)*\\))?\\.${extension}$`, "iu").test(
+    candidate,
+  );
 }
 
 export function singleOptimizableImage(names: string[]): string | undefined {
@@ -105,10 +112,10 @@ export async function captureImageConversionBaseline(
  * converted-name receipt. An optimized name seen alone is not a receipt.
  */
 export class ImageConversionTracker {
-  private composerId: string | undefined;
+  private phase: "unarmed" | "source" | "ordinary" | "optimized" | "invalidated" = "unarmed";
   private displayedName: string | undefined;
   private readySince: number | undefined;
-  private started = false;
+  private ordinaryCompleted = false;
 
   constructor(
     private readonly originalName: string,
@@ -119,56 +126,71 @@ export class ImageConversionTracker {
     snapshot: ImageConversionSnapshot | null | undefined,
     now: number,
   ): { wait: boolean; verified?: VerifiedImageConversion } {
+    if (this.phase === "invalidated") return { wait: true };
     const names = snapshot?.visibleRemovalNames ?? [];
     const name = names.length === 1 ? names[0] : undefined;
-    if (
-      snapshot?.composerId &&
-      snapshot.composerId === this.baselineId &&
-      name === this.originalName &&
-      snapshot.uploading &&
-      snapshot.state !== "missing"
-    ) {
-      this.started = true;
-      this.composerId = snapshot.composerId;
-      this.displayedName = this.originalName;
+    const sameComposer = Boolean(
+      this.baselineId && snapshot?.composerId === this.baselineId && snapshot.state !== "missing",
+    );
+
+    if (this.phase === "unarmed") {
+      if (sameComposer && name === this.originalName && snapshot?.uploading) {
+        this.phase = "source";
+        this.displayedName = name;
+        return { wait: true };
+      }
+      // A WebP seen without its original processing chip is not a receipt.
+      // Do not let a later same-named upload re-arm this assignment.
+      if (names.some((candidate) => imageAliasOf(this.originalName, candidate, "webp"))) {
+        this.phase = "invalidated";
+        return { wait: true };
+      }
+      // Leave all other pre-existing ordinary attachment readiness behavior intact.
+      return { wait: false };
+    }
+
+    // The baseline can attest to one continuous source only. Once continuity
+    // breaks, a replacement (even with the exact original name) cannot re-arm it.
+    const invalidate = () => {
+      this.phase = "invalidated";
+      this.displayedName = undefined;
+      this.readySince = undefined;
+      return { wait: true };
+    };
+    if (!snapshot || !sameComposer || !name) return invalidate();
+
+    if (this.phase === "source" || this.phase === "ordinary") {
+      const sameExtension = imageAliasOf(this.originalName, name, "same");
+      if (sameExtension) {
+        if (this.phase === "ordinary" && this.ordinaryCompleted && snapshot.uploading) {
+          return invalidate();
+        }
+        // Preserve ordinary same-extension provider collision renames. They
+        // belong to the existing readiness matcher, not the WebP receipt path.
+        if (name !== this.originalName || this.phase === "ordinary" || !snapshot.uploading) {
+          this.phase = "ordinary";
+          this.ordinaryCompleted = !snapshot.uploading;
+        }
+        return { wait: snapshot.uploading };
+      }
+      if (this.phase !== "source" || !imageAliasOf(this.originalName, name, "webp")) {
+        return invalidate();
+      }
+      this.phase = "optimized";
+      this.displayedName = name;
+    }
+    if (this.phase !== "optimized" || name !== this.displayedName) return invalidate();
+    if (snapshot.uploading || snapshot.state !== "ready") {
       this.readySince = undefined;
       return { wait: true };
     }
-    if (
-      this.composerId &&
-      snapshot?.composerId === this.composerId &&
-      name &&
-      snapshot.state !== "missing" &&
-      webpAliasOf(this.originalName, name) &&
-      (this.displayedName === this.originalName || this.displayedName === name)
-    ) {
-      this.displayedName = name;
-      if (snapshot.uploading || snapshot.state !== "ready") {
-        this.readySince = undefined;
-        return { wait: true };
-      }
-      this.readySince ??= now;
-      if (now - this.readySince > 1500) {
-        return {
-          wait: false,
-          verified: { originalName: this.originalName, displayedName: name },
-        };
-      }
-      return { wait: true };
+    this.readySince ??= now;
+    if (now - this.readySince > 1500) {
+      return {
+        wait: false,
+        verified: { originalName: this.originalName, displayedName: name },
+      };
     }
-    this.composerId = undefined;
-    this.displayedName = undefined;
-    this.readySince = undefined;
-    // The ordinary same-name path remains intact. Once a known source is
-    // observed, a loss/replacement cannot degrade into an input-only send.
-    if (name === this.originalName && snapshot && !snapshot.uploading) {
-      this.started = false;
-      return { wait: false };
-    }
-    // Even if the first observable chip is already the WebP alias, do not
-    // allow native file input evidence to attest to the unobserved conversion.
-    return {
-      wait: this.started || names.some((candidate) => webpAliasOf(this.originalName, candidate)),
-    };
+    return { wait: true };
   }
 }
