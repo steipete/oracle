@@ -547,3 +547,41 @@ test.each([
     expect(f.action(["reference.jpg"])).toEqual([valid]);
   },
 );
+
+test.each([
+  { alias: "reference(1).jpg", valid: true },
+  { alias: "reference (2-3).jpg", valid: true },
+  { alias: "reference-copy.jpg", valid: false },
+  { alias: "reference(1).png", valid: false },
+  { alias: "reference(1).webp", valid: false },
+])(
+  "a prior owner can survive a strict ordinary alias before ordinary-only relabel ($alias)",
+  ({ alias, valid }) => {
+    const f = fixture();
+    const id = "owner";
+    expect(f.action(["reference.jpg"], "begin", id)).toBe(true);
+    const control = f.addPreview();
+    control.setAttribute("aria-label", "Remove reference.jpg");
+    expect(f.action([], "confirm", id)).toBe(true);
+    const observed = {
+      assigned: true,
+      assignmentId: id,
+      composer: f.form,
+      control,
+      ordinaryReceiptControl: control,
+      sourceNameSeen: true,
+      ordinaryOnlyName: null as string | null,
+      optimizedName: null,
+      invalidated: false,
+      unavailable: false,
+      matchesOrdinarySource: (label: string) =>
+        /^reference(?:\s*\([0-9]+(?:-[0-9]+)*\))?\.jpg$/.test(label),
+    };
+    f.renderer.__oracleImageConversionObservation = observed;
+    control.setAttribute("aria-label", `Remove ${alias}`);
+    expect(f.action(["reference.jpg"])).toEqual([valid]);
+    observed.ordinaryOnlyName = "attachment reference(1).jpg";
+    control.setAttribute("aria-label", "Remove attachment reference(1).jpg");
+    expect(f.action(["reference.jpg"])).toEqual([valid]);
+  },
+);

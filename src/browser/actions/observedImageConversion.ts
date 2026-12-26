@@ -565,8 +565,8 @@ function incompleteOrdinaryNamePattern(original: string): RegExp | undefined {
   );
 }
 
-/** Retain an already-confirmed per-file owner only through the continuously
- * observed ordinary-only relabel of the same physical removal control. */
+/** Retain an already-confirmed per-file owner only through continuously
+ * observed ordinary aliases or ordinary-only relabels of the same control. */
 export function buildRetainedOrdinaryOwnerExpression(
   composerExpression: string,
   controlExpression: string,
@@ -580,12 +580,15 @@ export function buildRetainedOrdinaryOwnerExpression(
         seen.control !== ${controlExpression} || seen.ordinaryReceiptControl !== seen.control ||
         !seen.control?.isConnected) return false;
     seen.sample?.(seen.observer?.takeRecords?.() ?? []);
-    if (seen.unavailable || seen.invalidated || seen.ordinaryOnlyName == null ||
-        seen.optimizedName != null) return false;
+    if (seen.unavailable || seen.invalidated || seen.optimizedName != null) return false;
     const root = ${composerExpression};
     const controls = ${buildVisibleRemovalControlsExpression("root")};
-    return controls.length === 1 && controls[0].node === seen.control &&
-      controls[0].name === seen.ordinaryOnlyName;
+    if (controls.length !== 1 || controls[0].node !== seen.control) return false;
+    const name = controls[0].name;
+    // Do not destroy the original owner receipt during a supported numeric
+    // same-extension collision alias, before a later ordinary-only downgrade.
+    return (seen.sourceNameSeen === true && seen.matchesOrdinarySource?.(name) === true) ||
+      (seen.ordinaryOnlyName != null && name === seen.ordinaryOnlyName);
   })()`;
 }
 

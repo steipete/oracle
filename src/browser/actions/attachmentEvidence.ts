@@ -63,7 +63,7 @@ export function buildAttachmentEvidenceExpression(
       // A named image can become an ordinary-only abbreviated label after
       // upload confirmation has returned. Never reassign the receipt: require
       // the original owner's same physical control and its continuous, scoped
-      // ordinary-only observation, with the exact same assignment ID.
+      // ordinary alias/ordinary-only observation, with the exact assignment ID.
       return label === receipt.label ||
         Boolean(receipt.japaneseLabelPattern && receipt.japaneseLabelPattern.test(normalize(receipt.label)) && receipt.japaneseLabelPattern.test(normalize(label))) ||
         ${buildRetainedOrdinaryOwnerExpression("composer", "receipt.control", "receiptId")};

@@ -92,6 +92,13 @@ const imageCases = new Set([
   "image-retained-owner-abbrev-webp",
   "image-retained-owner-abbrev-replacement-webp",
   "image-retained-owner-abbrev-restored-webp",
+  "image-retained-alias-abbrev-ordinary",
+  "image-retained-alias-generic-ordinary",
+  "image-retained-alias-ordinary",
+  "image-retained-alias-webp",
+  "image-retained-alias-abbrev-webp",
+  "image-retained-alias-wrong-abbrev",
+  "image-retained-alias-replacement-abbrev",
   "image-first-label-alias-gap",
   "image-first-label-alias-success",
   "image-first-label-alias-ordinary",
@@ -315,6 +322,25 @@ fileInput.onchange=async event=>{
         else if(mode.endsWith('-webp'))setTimeout(()=>rename(remove,'first.webp'),350);
       },120);
     };setTimeout(afterOriginalReceipt,20);
+   }
+   if(mode.startsWith('image-retained-alias-')){
+    const until=Date.now()+5000;
+    const afterOriginalReceipt=()=>{
+      const receipt=[...(globalThis.__oracleAttachmentEvidence?.values()??[])].find(e=>e.control===remove&&e.label===remove.getAttribute('aria-label'));
+      if(!receipt){if(Date.now()<until)setTimeout(afterOriginalReceipt,20);return;}
+      state.priorAliasOwnerConfirmed=true;report();
+      setTimeout(()=>{
+        rename(remove,mode.includes('-wrong-')?'first-copy.png':'first(1).png');state.intermediateAlias=true;report();
+        setTimeout(()=>{
+          state.ownerAfterAlias=[...(globalThis.__oracleAttachmentEvidence?.values()??[])].some(e=>e.control===remove);report();
+          if(mode==='image-retained-alias-ordinary')return;
+          if(mode==='image-retained-alias-webp'){rename(remove,'first(1).webp');return;}
+          if(mode.includes('-replacement-')){tile.remove();state.labels.push('<empty>');const replacement=tile.cloneNode(true);document.querySelector('#chips').append(replacement);const control=replacement.querySelector('button');control.setAttribute('aria-label','Remove attachment first(1).png');state.labels.push('attachment first(1).png');report();return;}
+          const label=mode.includes('-generic-')?'<generic>':'attachment first(1).png';remove.setAttribute('aria-label',label==='<generic>'?'Remove attachment':'Remove '+label);state.labels.push(label);report();
+          if(mode.endsWith('-webp'))setTimeout(()=>rename(remove,'first(1).webp'),350);
+        },850);
+      },120);
+    };setTimeout(afterOriginalReceipt,25);
    }
    if(mode.startsWith('image-literal-')){
     if(mode.endsWith('-webp'))setTimeout(()=>rename(remove,mode.endsWith('-stripped-webp')?'first.webp':file.name.replace(/\\.png$/,'.webp')),500);
@@ -767,6 +793,9 @@ try {
           "image-retained-owner-abbrev-webp",
           "image-retained-owner-abbrev-replacement-webp",
           "image-retained-owner-abbrev-restored-webp",
+          "image-retained-alias-abbrev-webp",
+          "image-retained-alias-wrong-abbrev",
+          "image-retained-alias-replacement-abbrev",
           "image-first-label-alias-gap",
           "image-first-label-unknown-gap",
           "image-first-label-unobservable-gap",
@@ -828,6 +857,9 @@ try {
             run.mode === "image-retained-owner-abbrev-webp" ||
             run.mode === "image-retained-owner-abbrev-replacement-webp" ||
             run.mode === "image-retained-owner-abbrev-restored-webp" ||
+            run.mode === "image-retained-alias-abbrev-webp" ||
+            run.mode === "image-retained-alias-wrong-abbrev" ||
+            run.mode === "image-retained-alias-replacement-abbrev" ||
             run.mode === "image-first-label-alias-gap" ||
             run.mode === "image-first-label-unknown-gap" ||
             run.mode === "image-first-label-unobservable-gap" ||
@@ -947,6 +979,38 @@ try {
           } else {
             assert.deepEqual(state.labels, ["<generic>", label]);
             assert.deepEqual(state.sentFiles, ["first.png"]);
+            assert.doesNotMatch(output, /Verified image optimization/);
+          }
+        } else if (run.mode.startsWith("image-retained-alias-")) {
+          assert.equal(state.priorAliasOwnerConfirmed, true);
+          assert.equal(state.intermediateAlias, true);
+          assert.equal(state.ownerAfterAlias, !run.mode.includes("-wrong-"));
+          if (refused) {
+            assert.deepEqual(
+              state.labels,
+              run.mode.includes("-wrong-")
+                ? ["first.png", "first-copy.png", "attachment first(1).png"]
+                : run.mode.includes("-replacement-")
+                  ? ["first.png", "first(1).png", "<empty>", "attachment first(1).png"]
+                  : ["first.png", "first(1).png", "attachment first(1).png", "first(1).webp"],
+            );
+            assert.equal(state.sends, 0);
+          } else if (run.mode === "image-retained-alias-webp") {
+            assert.deepEqual(state.labels, ["first.png", "first(1).png", "first(1).webp"]);
+            assert.deepEqual(state.sentFiles, ["first(1).webp"]);
+            assert.match(output, /Verified image optimization/);
+          } else {
+            assert.deepEqual(
+              state.labels,
+              run.mode === "image-retained-alias-ordinary"
+                ? ["first.png", "first(1).png"]
+                : [
+                    "first.png",
+                    "first(1).png",
+                    run.mode.includes("-generic-") ? "<generic>" : "attachment first(1).png",
+                  ],
+            );
+            assert.deepEqual(state.sentFiles, ["first(1).png"]);
             assert.doesNotMatch(output, /Verified image optimization/);
           }
         } else if (run.mode.startsWith("image-retained-owner-")) {
