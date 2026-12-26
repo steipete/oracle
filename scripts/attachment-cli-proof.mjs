@@ -38,6 +38,8 @@ const imageCases = new Set([
   "image-send-remount",
   "image-progress-restart",
   "image-pre-source-ambiguity",
+  "image-idle-source-gap",
+  "image-idle-source-success",
   "image-delayed-webp",
   "image-collision",
   "image-gap-replacement",
@@ -99,6 +101,21 @@ fileInput.onchange=async event=>{
     setTimeout(()=>{tile.remove();state.labels.push('<assigned-control-removed>');report();},180);
     setTimeout(()=>rename(survivorControl,'first.webp'),650);
    }
+   if(mode==='image-idle-source-gap'||mode==='image-idle-source-success'){
+    // Provider chip mounts before any progress marker. Bind this original
+    // control now, even though the upload is not yet processing.
+    send.disabled=true;state.initialSourceIdle=!state.busy;report();
+    if(mode==='image-idle-source-gap'){
+     setTimeout(()=>{tile.remove();state.labels.push('<empty>');report();},180);
+     setTimeout(()=>{const replacement=tile.cloneNode(true);const control=replacement.querySelector('button');
+      document.querySelector('#chips').append(replacement);rename(control,file.name);busy();state.replacementProgress=true;report();
+      setTimeout(()=>{rename(control,'first.webp');send.disabled=false;report();},300);
+     },650);
+    }else{
+     setTimeout(()=>{busy();state.sameSourceProgress=true;report();},500);
+     setTimeout(()=>{rename(remove,'first.webp');send.disabled=false;report();},850);
+    }
+   }
    if(mode==='image-delayed-webp'){
     // Original processing marker clears while Send is still unavailable.
     setTimeout(()=>{state.busy=false;progress.style.display='none';send.disabled=true;state.idleWhileDisabled=true;report();},150);
@@ -114,7 +131,7 @@ fileInput.onchange=async event=>{
    }
   }
  }
- event.target.value='';busy();
+ event.target.value='';if(mode!=='image-idle-source-gap'&&mode!=='image-idle-source-success')busy();
  if(mode==='image-progress-restart'){
   setTimeout(()=>{state.busy=false;progress.style.display='none';state.progressBrieflyIdle=true;report();},800);
   setTimeout(()=>{state.busy=true;progress.style.display='block';state.progressRestarted=true;report();},1500);
@@ -434,6 +451,7 @@ try {
           "missing-send",
           "image-gap-replacement",
           "image-pre-source-ambiguity",
+          "image-idle-source-gap",
         ].includes(run.mode);
       assert.equal(code, refused ? 1 : 0, output);
       assert.equal(state.sends, refused ? 0 : 1, JSON.stringify(state));
@@ -450,7 +468,9 @@ try {
       if (refused)
         assert.match(
           output,
-          run.mode === "image-gap-replacement" || run.mode === "image-pre-source-ambiguity"
+          run.mode === "image-gap-replacement" ||
+            run.mode === "image-pre-source-ambiguity" ||
+            run.mode === "image-idle-source-gap"
             ? /Attachments did not finish uploading before timeout/
             : run.mode === "missing-send"
               ? /exact ready send button/
@@ -510,6 +530,17 @@ try {
             "first.webp",
           ]);
           assert.equal(state.sends, 0);
+        } else if (run.mode === "image-idle-source-gap") {
+          assert.equal(state.initialSourceIdle, true);
+          assert.equal(state.replacementProgress, true);
+          assert.deepEqual(state.labels, ["first.png", "<empty>", "first.png", "first.webp"]);
+          assert.equal(state.sends, 0);
+        } else if (run.mode === "image-idle-source-success") {
+          assert.equal(state.initialSourceIdle, true);
+          assert.equal(state.sameSourceProgress, true);
+          assert.deepEqual(state.labels, ["first.png", "first.webp"]);
+          assert.deepEqual(state.sentFiles, ["first.webp"]);
+          assert.match(output, /Verified image optimization/);
         } else if (run.mode === "image-delayed-webp") {
           assert.equal(state.idleWhileDisabled, true);
           assert.equal(state.enabledAfterOptimization, true);
