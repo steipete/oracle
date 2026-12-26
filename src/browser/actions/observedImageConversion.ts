@@ -203,7 +203,7 @@ function buildInstallImageConversionObservationExpression(original: string, toke
           for (const node of controlsIn(root, record.target, records))
             if (!seen.beforeControls.has(node)) removed.add(node);
       }
-      return {added, removed};
+      return {added, removed, scoped};
     };
     seen.sample = (records = []) => {
       if (!seen.assigned || seen.unavailable || seen.invalidated) return;
@@ -220,14 +220,22 @@ function buildInstallImageConversionObservationExpression(original: string, toke
         else seen.unavailable = true;
         return;
       }
-      const labelHistory = control => records.filter(record => record.type === 'attributes' &&
-          record.attributeName === 'aria-label' && record.target === control)
-        .map(record => removalControlName(control, record.oldValue));
+      const labelRecords = control => records.filter(record => record.type === 'attributes' &&
+        record.attributeName === 'aria-label' && record.target === control);
+      let freshlyInitializedControl = null;
+      const labelHistory = control => {
+        const history = labelRecords(control);
+        // A single first null oldValue is absence before initial label creation,
+        // not label loss, only for the exact newly mounted control attested below.
+        const start = freshlyInitializedControl === control && history[0]?.oldValue === null ? 1 : 0;
+        return history.slice(start).map(record => removalControlName(control, record.oldValue));
+      };
       if (!seen.control) {
         // Do not bind whichever source happens to survive a coalesced batch.
         // Keep first structurally observed identity even if its card is still
         // hidden; a lost candidate or another physical control is ambiguous.
-        const {added, removed} = structuralHistory(records);
+        const hadPreSourceControl = seen.preSourceControl !== null;
+        const {added, removed, scoped} = structuralHistory(records);
         if (removed.size || added.size > 1 || (seen.preSourceControl &&
             (!seen.preSourceControl.isConnected || !seen.composer.contains(seen.preSourceControl) ||
              (added.size === 1 && !added.has(seen.preSourceControl))))) {
@@ -251,6 +259,17 @@ function buildInstallImageConversionObservationExpression(original: string, toke
           if (seen.beforeControls.has(first.node) ||
               (seen.preSourceControl && seen.preSourceControl !== first.node)) {
             seen.invalidated = true; return;
+          }
+          // The observer may deliver initial insertion and first aria-label
+          // creation together. Permit only the first raw null oldValue after a
+          // scoped fresh mount, never a prior recognized control or a later loss.
+          if (!hadPreSourceControl && added.has(first.node)) {
+            const firstLabelRecord = labelRecords(first.node)[0];
+            const mountIndex = records.findIndex(record => scoped.has(record) &&
+              Array.from(record.addedNodes || []).some(node => node === first.node || node.contains?.(first.node)));
+            const labelIndex = records.indexOf(firstLabelRecord);
+            if (firstLabelRecord?.oldValue === null && mountIndex >= 0 && mountIndex < labelIndex)
+              freshlyInitializedControl = first.node;
           }
           // The very first mounted control may already have been relabelled
           // before this observer callback. Classify its earliest recorded name.
@@ -445,10 +464,13 @@ function incompleteOrdinaryNamePattern(original: string): RegExp | undefined {
   const suffix = "(?:\\s*\\([0-9]+(?:-[0-9]+)*\\))?";
   const ellipsis = "(?:…|⋯|\\.{3,})";
   // Accept a literal source stem without its extension, a display label with
-  // no visible extension, or an explicitly truncated same-extension label.
+  // no visible extension, an explicitly truncated same-extension label, or an
+  // ordinary UI noun prefix without a colon. Noun-prefixed labels are not
+  // named-source proof: ordinary ownership of the unchanged control is required.
   // A visible different extension, and optimized-only WebP, stay outside this path.
+  const noun = "(?:file|attachment|image|photo)(?: [0-9]+)? ";
   return new RegExp(
-    `^(?:${stem}${suffix}|(?!.*${ellipsis}webp$)(?!.*\\.[a-z0-9]+$).+|.*${ellipsis}.*\\.?${match[2]})$`,
+    `^(?:${noun}${stem}${suffix}\\.${match[2]}|${stem}${suffix}|(?!.*${ellipsis}webp$)(?!.*\\.[a-z0-9]+$).+|.*${ellipsis}.*\\.?${match[2]})$`,
     "iu",
   );
 }

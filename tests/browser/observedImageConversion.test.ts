@@ -903,7 +903,15 @@ test("unobserved source cannot issue a WebP receipt, while a delayed same-extens
   expect(delayed.observe(webp, 3000).verified?.receipt.controlId).toBe("control");
 });
 
-test.each(["ref…jpg", "reference", "ref...jpg"])(
+test.each([
+  "ref…jpg",
+  "reference",
+  "ref...jpg",
+  "attachment reference.jpg",
+  "file reference.jpg",
+  "image 2 reference(1).jpg",
+  "photo reference.jpg",
+])(
   "valid ordinary per-file receipt permits the unchanged incomplete removal label %s",
   async (label) => {
     vi.useFakeTimers();
@@ -931,16 +939,21 @@ test.each(["ref…jpg", "reference", "ref...jpg"])(
   },
 );
 
-test.each([false, true])(
-  "incomplete label cannot complete on input-only or missing ordinary receipt (%s)",
-  async (input) => {
+test.each([
+  ["reference", false],
+  ["reference", true],
+  ["attachment reference.jpg", false],
+  ["attachment reference.jpg", true],
+] as const)(
+  "incomplete or noun-prefixed label cannot complete on input-only or missing ordinary receipt (%s, %s)",
+  async (label, input) => {
     vi.useFakeTimers();
     vi.setSystemTime(0);
     const runtime = {
       evaluate: vi.fn(async () => ({
         result: {
           value: {
-            ...observation(["reference"], Date.now() < 500),
+            ...observation([label], Date.now() < 500),
             inputNames: input ? ["reference.jpg"] : [],
             confirmedNames: [],
           },
@@ -962,12 +975,16 @@ test.each([false, true])(
   },
 );
 
-test.each(["direct", "named", "replacement"])(
-  "an incomplete ordinary label cannot earn a conversion receipt (%s)",
-  async (mode) => {
+test.each(
+  ["ref…jpg", "attachment reference.jpg"].flatMap((label) =>
+    ["direct", "named", "replacement"].map((mode) => [label, mode] as const),
+  ),
+)(
+  "an incomplete or noun-prefixed ordinary label cannot earn a conversion receipt (%s, %s)",
+  async (label, mode) => {
     vi.useFakeTimers();
     vi.setSystemTime(0);
-    const initial = observation(["ref…jpg"], true);
+    const initial = observation([label], true);
     const normal = observation(["reference.jpg"], true);
     const converted = observation(["reference.webp"], false);
     const states = [
@@ -1018,6 +1035,9 @@ test.each([
   { name: "ref…jpg", same: false, owned: true, evidence: true, expected: false },
   { name: "reference.jpg", same: true, owned: false, evidence: false, expected: true },
   { name: "reference.webp", same: true, owned: true, evidence: true, expected: false },
+  { name: "attachment reference.jpg", same: true, owned: true, evidence: true, expected: true },
+  { name: "file reference.jpg", same: true, owned: true, evidence: false, expected: false },
+  { name: "attachment reference.jpg", same: false, owned: true, evidence: true, expected: false },
 ])(
   "final incomplete ordinary guard needs the same physical owner receipt (%j)",
   ({ name, same, owned, evidence, expected }) => {
@@ -1033,7 +1053,7 @@ test.each([
         assigned: true,
         composer,
         control: original,
-        ordinaryOnlyName: "ref…jpg",
+        ordinaryOnlyName: /^(?:file|attachment) /.test(name) ? name : "ref…jpg",
         ordinaryReceiptControl: owned ? original : null,
         matchesOrdinarySource: (label: string) => label === "reference.jpg",
         invalidated: false,
