@@ -33,6 +33,20 @@ assert.ok(chromePath, "Chrome/Chromium is required");
 const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const observations = new Map();
 const files = ["first.png", "second.png"];
+const literalImageCases = new Set(
+  process.platform === "win32"
+    ? []
+    : [
+        "image-literal-image-ordinary",
+        "image-literal-file-ordinary",
+        "image-literal-image-webp",
+        "image-literal-image-collision",
+        "image-literal-image-ui-colon-webp",
+        "image-literal-image-stripped-webp",
+      ],
+);
+const literalImageFile = (mode) =>
+  mode.includes("-file-") ? "file 1: first.png" : "image: first.png";
 const imageCases = new Set([
   "image-fast-webp",
   "image-send-remount",
@@ -81,12 +95,14 @@ const imageCases = new Set([
   "image-collision",
   "image-gap-replacement",
   "image-insecure-http",
+  ...literalImageCases,
 ]);
 const png = Buffer.from(
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aO1sAAAAASUVORK5CYII=",
   "base64",
 );
-for (const name of files) await fs.writeFile(path.join(root, name), png);
+for (const name of new Set([...files, ...Array.from(literalImageCases, literalImageFile)]))
+  await fs.writeFile(path.join(root, name), png);
 const page = (
   mode,
 ) => `<!doctype html><meta charset="utf-8"><title>Oracle attachment safety fixture</title>
@@ -132,9 +148,9 @@ fileInput.onchange=async event=>{
   const tile=document.createElement('div');tile.className='tile';tile.dataset.testid='attachment-chip';
   if(mode==='image-pre-source-hidden-replacement'||mode==='image-pre-source-hidden-same')tile.style.display='none';
   const img=document.createElement('img');img.alt='Image preview';img.src=URL.createObjectURL(file);tile.append(img);
-  const remove=document.createElement(unobservableFirst||mode==='image-supported-named-source'?'span':'button');if(unobservableFirst||mode==='image-supported-named-source')remove.setAttribute('role','button');remove.type='button';if(!mode.startsWith('image-label-init-'))remove.setAttribute('aria-label',mode.startsWith('image-noun-')?'Remove '+incompleteLabel:imageMode&&!genericImageMode&&!unobservableFirst?'Remove file 1: '+(incompleteImageMode?incompleteLabel:mode==='image-batch-first-unknown'?'first-copy.png':firstLabelMode?(mode.endsWith('unknown-gap')?'first-copy.png':'first(1).png'):file.name):'Remove attachment');remove.textContent='×';remove.onclick=()=>tile.remove();tile.append(remove);document.querySelector('#chips').append(tile);
+  const remove=document.createElement(unobservableFirst||mode==='image-supported-named-source'?'span':'button');if(unobservableFirst||mode==='image-supported-named-source')remove.setAttribute('role','button');remove.type='button';if(!mode.startsWith('image-label-init-'))remove.setAttribute('aria-label',mode.startsWith('image-literal-')?(mode.includes('-ui-colon-')?'Remove file 1: ':'Remove ')+file.name:mode.startsWith('image-noun-')?'Remove '+incompleteLabel:imageMode&&!genericImageMode&&!unobservableFirst?'Remove file 1: '+(incompleteImageMode?incompleteLabel:mode==='image-batch-first-unknown'?'first-copy.png':firstLabelMode?(mode.endsWith('unknown-gap')?'first-copy.png':'first(1).png'):file.name):'Remove attachment');remove.textContent='×';remove.onclick=()=>tile.remove();tile.append(remove);document.querySelector('#chips').append(tile);
   if(imageMode){
-   const rename=(control,name)=>{control.setAttribute('aria-label',mode.startsWith('image-noun-')&&name===incompleteLabel?'Remove '+name:'Remove file 1: '+name);state.labels.push(name);state.displayedName=name;report();};
+   const rename=(control,name)=>{control.setAttribute('aria-label',mode.startsWith('image-literal-')?(mode.includes('-ui-colon-')?'Remove file 1: ':'Remove ')+name:mode.startsWith('image-noun-')&&name===incompleteLabel?'Remove '+name:'Remove file 1: '+name);state.labels.push(name);state.displayedName=name;report();};
    if(incompleteImageMode){
     rename(remove,incompleteLabel);
     const receiptDeadline=Date.now()+5000;
@@ -199,6 +215,10 @@ fileInput.onchange=async event=>{
      }
     };
     setTimeout(afterGenericReceipt,25);
+   }
+   if(mode.startsWith('image-literal-')){
+    if(mode.endsWith('-webp'))setTimeout(()=>rename(remove,mode.endsWith('-stripped-webp')?'first.webp':file.name.replace(/\\.png$/,'.webp')),500);
+    if(mode.endsWith('-collision'))setTimeout(()=>rename(remove,file.name.replace(/\\.png$/,'(1).png')),500);
    }
    if(mode==='image-label-init-webp'||mode==='image-label-init-loss-webp'||mode==='image-label-bound-loss-webp'){
     if(mode==='image-label-init-loss-webp'){remove.removeAttribute('aria-label');rename(remove,file.name);state.initialLabelLoss=true;report();}
@@ -486,7 +506,11 @@ try {
     let finished = false;
     const initialPath =
       run.mode === "same-conversation" ? "/c/fixture-initial" : "/g/project-a/project";
-    const caseFiles = imageCases.has(run.mode) ? [files[0]] : files;
+    const caseFiles = literalImageCases.has(run.mode)
+      ? [literalImageFile(run.mode)]
+      : imageCases.has(run.mode)
+        ? [files[0]]
+        : files;
     const hostname = run.mode === "image-insecure-http" ? "oracle-synthetic.test" : "127.0.0.1";
     const args = [
       run.baseline ? baseline : (option("--cli") ?? path.join(repo, "dist/bin/oracle-cli.js")),
@@ -612,6 +636,7 @@ try {
           "image-pre-source-same-batch-ambiguity",
           "image-pre-source-hidden-replacement",
           "image-pre-source-existing-hidden",
+          "image-literal-image-stripped-webp",
           "image-noun-attachment-webp",
           "image-label-init-loss-webp",
           "image-label-bound-loss-webp",
@@ -652,6 +677,7 @@ try {
             run.mode === "image-pre-source-same-batch-ambiguity" ||
             run.mode === "image-pre-source-hidden-replacement" ||
             run.mode === "image-pre-source-existing-hidden" ||
+            run.mode === "image-literal-image-stripped-webp" ||
             run.mode === "image-noun-attachment-webp" ||
             run.mode === "image-label-init-loss-webp" ||
             run.mode === "image-label-bound-loss-webp" ||
@@ -838,6 +864,22 @@ try {
           assert.deepEqual(state.labels, ["first.png", "first.webp"]);
           assert.deepEqual(state.sentFiles, ["first.webp"]);
           assert.match(output, /Verified image optimization/);
+        } else if (run.mode.startsWith("image-literal-")) {
+          const initial = literalImageFile(run.mode);
+          const final = run.mode.endsWith("-stripped-webp")
+            ? "first.webp"
+            : run.mode.endsWith("-webp")
+              ? initial.replace(/\.png$/, ".webp")
+              : run.mode.endsWith("-collision")
+                ? initial.replace(/\.png$/, "(1).png")
+                : initial;
+          assert.deepEqual(state.labels, final === initial ? [initial] : [initial, final]);
+          if (refused) assert.equal(state.sends, 0);
+          else {
+            assert.deepEqual(state.sentFiles, [final]);
+            if (final.endsWith(".webp")) assert.match(output, /Verified image optimization/);
+            else assert.doesNotMatch(output, /Verified image optimization/);
+          }
         } else if (run.mode.startsWith("image-noun-")) {
           assert.equal(state.incompleteReceiptConfirmed, true);
           const initial = run.mode.includes("-file-") ? "file first.png" : "attachment first.png";

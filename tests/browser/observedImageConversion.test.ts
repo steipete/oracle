@@ -1147,3 +1147,101 @@ test.each([
     expect(actual).toBe(expected);
   },
 );
+
+test.each([
+  ["image: reference.jpg", "Remove image: reference.jpg", "image: reference.jpg"],
+  ["file 1: reference.jpg", "Remove file 1: reference.jpg", "file 1: reference.jpg"],
+  ["image: reference.jpg", "Remove file 1: image: reference.jpg", "image: reference.jpg"],
+  ["image: reference.jpg", "Remove image: reference(1).jpg", "image: reference(1).jpg"],
+  ["image: reference.jpg", "Remove image: reference(2).webp", "image: reference(2).webp"],
+  ["reference.jpg", "Remove image: reference.jpg", "reference.jpg"],
+  ["reference.jpg", "Remove file 1: reference(2).webp", "reference(2).webp"],
+  ["image: reference.jpg", "Remove file 1: reference.webp", "reference.webp"],
+] as const)(
+  "parses the literal assignment name before stripping a UI noun/index prefix (%s, %s)",
+  (original, label, expected) => {
+    const removal = new FakeElement("button", { "aria-label": label });
+    const composer = new FakeElement("form", { "data-testid": "composer" }, [
+      new FakeElement("textarea", { id: "prompt-textarea" }),
+      removal,
+      new FakeElement("button", { "data-testid": "send-button" }),
+    ]);
+    const doc = new FakeDocument([composer]);
+    const pattern = new RegExp(`^${original.slice(0, -4)}(?:\\([0-9]+\\))?\\.(?:jpg|webp)$`, "iu");
+    const renderer = {
+      __oracleImageConversionObservation: {
+        assigned: true,
+        composer,
+        token: "literal-composer",
+        history: [],
+        matchesLiteralName: (name: string) => pattern.test(name),
+      },
+    };
+    const window = {
+      getComputedStyle: () => ({ pointerEvents: "auto", display: "block", visibility: "visible" }),
+    };
+    const actual = new Function(
+      "document",
+      "HTMLElement",
+      "HTMLInputElement",
+      "window",
+      "globalThis",
+      `return ${buildImageConversionSnapshotExpression()};`,
+    )(doc, FakeElement, FakeInputElement, window, renderer);
+    expect(actual).toMatchObject({ visibleRemovalNames: [expected] });
+  },
+);
+
+test.each([
+  ["Remove image: reference.webp", true],
+  ["Remove file 1: image: reference.webp", true],
+  ["Remove file 1: reference.webp", false],
+  ["Remove image: reference(2).webp", false],
+] as const)(
+  "verified receipt requires the exact literal prefixed output name (%s)",
+  (label, expected) => {
+    const removal = new FakeElement("button", { "aria-label": label });
+    const composer = new FakeElement("form", { "data-testid": "composer" }, [
+      new FakeElement("textarea", { id: "prompt-textarea" }),
+      removal,
+      new FakeElement("button", { "data-testid": "send-button" }),
+    ]);
+    const doc = new FakeDocument([composer]);
+    const renderer = {
+      __oracleImageConversionObservation: {
+        assigned: true,
+        assignmentId: "fixture-assignment",
+        composer,
+        token: "literal-composer",
+        invalidated: false,
+        control: removal,
+        sourceProcessingSeen: true,
+        sourceAttributed: true,
+        sourceNameSeen: true,
+        optimizedName: "image: reference.webp",
+        matchesLiteralName: (name: string) =>
+          /^image: reference(?:\([0-9]+\))?\.(jpg|webp)$/.test(name),
+      },
+      __oracleImageCompletionIdentities: { map: new WeakMap([[removal, "literal-control"]]) },
+    };
+    const window = {
+      getComputedStyle: () => ({ pointerEvents: "auto", display: "block", visibility: "visible" }),
+    };
+    const expr = buildAttachmentReadyExpressionForTest([
+      {
+        name: "image: reference.webp",
+        verifiedVisibleName: true,
+        receipt: { composerId: "literal-composer", controlId: "literal-control" },
+      },
+    ]);
+    const actual = new Function(
+      "document",
+      "HTMLElement",
+      "HTMLInputElement",
+      "window",
+      "globalThis",
+      `return ${expr};`,
+    )(doc, FakeElement, FakeInputElement, window, renderer);
+    expect(actual).toBe(expected);
+  },
+);

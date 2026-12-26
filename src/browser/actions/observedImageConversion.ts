@@ -24,11 +24,16 @@ export interface VerifiedImageConversion {
 
 /** Parse both current labels and MutationRecord old values identically. */
 function buildRemovalNameParserExpression(): string {
-  return `(raw, japaneseScope) => {
+  return `(raw, japaneseScope, matchesLiteralName) => {
     if (typeof raw !== 'string') return null;
     const label = raw.toLowerCase().replace(/\\s+/g, ' ').trim();
     if (/^remove(?: |$)/.test(label)) {
       if (/^remove (?:file|attachment|image|photo)(?: [0-9]+)?$/.test(label)) return '';
+      // "image: reference.png" and "file 1: reference.png" are valid literal
+      // basenames, not necessarily UI metadata. The active assignment's strict
+      // literal/alias matcher takes precedence over a possible noun/index prefix.
+      const bare = label.replace(/^remove\\s*/, '');
+      if (matchesLiteralName?.(bare)) return bare;
       // The provider also exposes indexed labels, e.g. "Remove file 1: reference.png".
       return label.replace(/^remove (?:file|attachment|image|photo)(?: [0-9]+)?:\\s*/, '').replace(/^remove\\s*/, '');
     }
@@ -54,7 +59,8 @@ function buildRemovalControlNameExpression(): string {
       Boolean(node.closest('[data-testid*="chip"],[data-testid*="attachment"],[data-testid*="upload"]') ||
         target?.closest?.('[data-testid*="chip"],[data-testid*="attachment"],[data-testid*="upload"]')));
     if (!isButton && !englishEvidence) return null;
-    const name = (${buildRemovalNameParserExpression()})(raw, japaneseScope);
+    const matchLiteral = globalThis.__oracleImageConversionObservation?.matchesLiteralName;
+    const name = (${buildRemovalNameParserExpression()})(raw, japaneseScope, matchLiteral);
     return name === null && englishEvidence ? '' : name;
   }`;
 }
@@ -155,6 +161,7 @@ function buildInstallImageConversionObservationExpression(original: string, toke
       invalidated: false, history: [], signature: null, optimizedName: null,
       sourceProcessingSeen: false, sourceAttributed: false, sourceNameSeen: false,
       ordinaryOnlyName: null, ordinaryReceiptControl: null, matchesOrdinarySource: name => ordinaryPattern.test(name),
+      matchesLiteralName: name => ordinaryPattern.test(name) || webpPattern.test(name),
       preSourceControl: null, beforeControls: new Set(),
     };
     // MutationRecord nodes can be detached or hidden by the time the observer
