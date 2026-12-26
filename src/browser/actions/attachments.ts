@@ -949,12 +949,22 @@ export async function waitForAttachmentCompletion(
   let attachmentMatchSince: number | null = null;
   let lastVerboseLog = 0;
   const expression = `(() => {
-    ${buildUploadComposerLookup()}
-    const composerRoot = locateComposerRoot();
-    const composerScope = locateScope(composerRoot, document);
+    // Use the same visible editor scope as the final send guard. A foreign
+    // form's disabled send control or a stale file card must not decide whether
+    // the active composer completed its upload.
+    const composerRoot = ${buildActiveComposerRootExpression()};
+    if (!composerRoot) {
+      return { state: 'missing', uploading: false, filesAttached: false, attachedNames: [], inputNames: [], fileCount: 0, confirmedNames: [] };
+    }
+    const composerScope = composerRoot;
     let button = null;
-    for (const selector of sendSelectors) {
-      button = document.querySelector(selector);
+    for (const selector of ${JSON.stringify(SEND_BUTTON_SELECTORS)}) {
+      button = Array.from(composerRoot.querySelectorAll(selector)).find(node => {
+        if (!(node instanceof HTMLElement)) return false;
+        const rect = node.getBoundingClientRect();
+        const style = window.getComputedStyle(node);
+        return rect.width > 0 && rect.height > 0 && style.display !== 'none' && style.visibility !== 'hidden';
+      }) ?? null;
       if (button) break;
     }
     const disabled = button
@@ -972,6 +982,12 @@ export async function waitForAttachmentCompletion(
       '[aria-label*="Remove"]',
       'button[aria-label*="Remove"]',
     ];
+    // Older chip layouts expose the filename on a surrounding element.
+    // Never follow that fallback beyond the active composer.
+    const surroundingText = node => {
+      const parent = node.parentElement?.parentElement;
+      return parent && composerScope.contains(parent) ? parent.innerText ?? '' : '';
+    };
     const attachedNames = [];
     for (const selector of attachmentChipSelectors) {
       for (const node of Array.from(composerScope.querySelectorAll(selector))) {
@@ -979,7 +995,7 @@ export async function waitForAttachmentCompletion(
         const text = node.textContent ?? '';
         const aria = node.getAttribute?.('aria-label') ?? '';
         const title = node.getAttribute?.('title') ?? '';
-        const parentText = node.parentElement?.parentElement?.innerText ?? '';
+        const parentText = surroundingText(node);
         for (const value of [text, aria, title, parentText]) {
           const normalized = value?.toLowerCase?.();
           if (normalized) attachedNames.push(normalized);
@@ -987,14 +1003,13 @@ export async function waitForAttachmentCompletion(
       }
     }
     const cardTexts = Array.from(composerScope.querySelectorAll('[aria-label*="Remove"]')).map((btn) =>
-      btn?.parentElement?.parentElement?.innerText?.toLowerCase?.() ?? '',
+      surroundingText(btn).toLowerCase(),
     );
     attachedNames.push(...cardTexts.filter(Boolean));
 
     const inputNames = [];
-    const scope = composerScope;
-    ${FILE_INPUTS}
-    for (const input of inputs) {
+    // A selected file input in another form is not evidence for this prompt.
+    for (const input of Array.from(composerScope.querySelectorAll('input[type="file"]'))) {
       if (!(input instanceof HTMLInputElement) || !input.files?.length) continue;
       for (const file of Array.from(input.files)) {
         if (file?.name) inputNames.push(file.name.toLowerCase());
