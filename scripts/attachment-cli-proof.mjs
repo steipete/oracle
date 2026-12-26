@@ -37,6 +37,8 @@ const imageCases = new Set([
   "image-fast-webp",
   "image-send-remount",
   "image-progress-restart",
+  "image-pre-source-ambiguity",
+  "image-delayed-webp",
   "image-collision",
   "image-gap-replacement",
   "image-insecure-http",
@@ -90,6 +92,18 @@ fileInput.onchange=async event=>{
     setTimeout(()=>{document.querySelector('form').append(send);state.sendRemounted=true;report();},850);
    }
    if(mode==='image-collision')setTimeout(()=>rename(remove,'first(1).png'),100);
+   if(mode==='image-pre-source-ambiguity'){
+    // Two controls are visible in the very first assigned-source sample.
+    const survivor=tile.cloneNode(true);const survivorControl=survivor.querySelector('button');
+    document.querySelector('#chips').append(survivor);rename(survivorControl,file.name);
+    setTimeout(()=>{tile.remove();state.labels.push('<assigned-control-removed>');report();},180);
+    setTimeout(()=>rename(survivorControl,'first.webp'),650);
+   }
+   if(mode==='image-delayed-webp'){
+    // Original processing marker clears while Send is still unavailable.
+    setTimeout(()=>{state.busy=false;progress.style.display='none';send.disabled=true;state.idleWhileDisabled=true;report();},150);
+    setTimeout(()=>{rename(remove,'first(1).webp');send.disabled=false;state.enabledAfterOptimization=true;report();},750);
+   }
    if(mode==='image-gap-replacement'){
     setTimeout(()=>{tile.remove();state.labels.push('<empty>');report();},180);
     setTimeout(()=>{
@@ -419,6 +433,7 @@ try {
           "work",
           "missing-send",
           "image-gap-replacement",
+          "image-pre-source-ambiguity",
         ].includes(run.mode);
       assert.equal(code, refused ? 1 : 0, output);
       assert.equal(state.sends, refused ? 0 : 1, JSON.stringify(state));
@@ -435,7 +450,7 @@ try {
       if (refused)
         assert.match(
           output,
-          run.mode === "image-gap-replacement"
+          run.mode === "image-gap-replacement" || run.mode === "image-pre-source-ambiguity"
             ? /Attachments did not finish uploading before timeout/
             : run.mode === "missing-send"
               ? /exact ready send button/
@@ -487,6 +502,20 @@ try {
         } else if (run.mode === "image-gap-replacement") {
           assert.deepEqual(state.labels, ["first.png", "<empty>", "first.png", "first.webp"]);
           assert.equal(state.sends, 0);
+        } else if (run.mode === "image-pre-source-ambiguity") {
+          assert.deepEqual(state.labels, [
+            "first.png",
+            "first.png",
+            "<assigned-control-removed>",
+            "first.webp",
+          ]);
+          assert.equal(state.sends, 0);
+        } else if (run.mode === "image-delayed-webp") {
+          assert.equal(state.idleWhileDisabled, true);
+          assert.equal(state.enabledAfterOptimization, true);
+          assert.deepEqual(state.labels, ["first.png", "first(1).webp"]);
+          assert.deepEqual(state.sentFiles, ["first(1).webp"]);
+          assert.match(output, /Verified image optimization/);
         } else if (run.mode === "image-progress-restart") {
           assert.equal(state.progressBrieflyIdle, true);
           assert.equal(state.progressRestarted, true);

@@ -117,7 +117,7 @@ function buildInstallImageConversionObservationExpression(original: string, toke
     const seen = {
       token: ${JSON.stringify(token)}, original: ${JSON.stringify(original)},
       composer: initial.composerNode, control: null, assigned: false, unavailable: false,
-      invalidated: false, history: [], signature: null, optimizedName: null, ordinary: false,
+      invalidated: false, history: [], signature: null, optimizedName: null,
     };
     seen.sample = (records = []) => {
       if (!seen.assigned || seen.unavailable || seen.invalidated) return;
@@ -135,6 +135,13 @@ function buildInstallImageConversionObservationExpression(original: string, toke
         return;
       }
       if (!seen.control) {
+        // Before a source control has been identified, two visible removal
+        // affordances make this single-file assignment ambiguous. The surviving
+        // control cannot later acquire the original assignment's receipt.
+        if (current.controls.length > 1) {
+          seen.invalidated = true;
+          return;
+        }
         if (current.controls.length === 1 && current.controls[0].name === seen.original && current.snapshot.uploading) {
           seen.control = current.controls[0].node;
         }
@@ -149,13 +156,14 @@ function buildInstallImageConversionObservationExpression(original: string, toke
         const name = current.controls[0].name;
         if (seen.optimizedName !== null) {
           if (name !== seen.optimizedName) { seen.invalidated = true; return; }
-        } else if (ordinaryPattern.test(name)) {
-          if (name !== seen.original || !current.snapshot.uploading) seen.ordinary = true;
-        } else if (!seen.ordinary && webpPattern.test(name)) {
+        } else if (webpPattern.test(name)) {
           seen.optimizedName = name;
-        } else {
+        } else if (!ordinaryPattern.test(name)) {
           seen.invalidated = true; return;
         }
+        // A same-extension label, even when idle, does not itself establish
+        // ordinary completion. The wait loop will return via its normal matcher
+        // when readiness is established; until then it may legitimately optimize.
       }
       // Keep only distinct observations. The bound fails closed instead of
       // silently dropping a section of the sequence.
@@ -269,7 +277,7 @@ export async function captureImageConversionBaseline(
  * converted-name receipt. An optimized name seen alone is not a receipt.
  */
 export class ImageConversionTracker {
-  private phase: "unarmed" | "source" | "ordinary" | "optimized" | "invalidated" = "unarmed";
+  private phase: "unarmed" | "source" | "optimized" | "invalidated" = "unarmed";
   private displayedName: string | undefined;
   private readySince: number | undefined;
   private controlId: string | undefined;
@@ -294,6 +302,10 @@ export class ImageConversionTracker {
     const sameComposer = Boolean(this.baselineId && snapshot?.composerId === this.baselineId);
 
     if (this.phase === "unarmed") {
+      if (sameComposer && names.length > 1) {
+        this.phase = "invalidated";
+        return { wait: true };
+      }
       if (sameComposer && name === this.originalName && snapshot?.uploading && snapshot.controlId) {
         this.phase = "source";
         this.displayedName = name;
@@ -321,21 +333,14 @@ export class ImageConversionTracker {
     if (!snapshot || !sameComposer || !name || snapshot.controlId !== this.controlId)
       return invalidate();
 
-    if (this.phase === "source" || this.phase === "ordinary") {
-      const sameExtension = imageAliasOf(this.originalName, name, "same");
-      if (sameExtension) {
-        // Preserve ordinary same-extension provider collision renames. They
-        // belong to the existing readiness matcher, not the WebP receipt path.
-        if (name !== this.originalName || this.phase === "ordinary" || !snapshot.uploading) {
-          this.phase = "ordinary";
-        }
-        // An unchanged control can report upload progress again after a
-        // brief idle. The ordinary readiness loop resets its stability timer.
+    if (this.phase === "source") {
+      if (imageAliasOf(this.originalName, name, "same")) {
+        // Delegate ordinary same-extension completion (and progress changes)
+        // to the established readiness matcher. A brief idle label is not
+        // completion and must not seal out a later observed WebP conversion.
         return { wait: snapshot.uploading };
       }
-      if (this.phase !== "source" || !imageAliasOf(this.originalName, name, "webp")) {
-        return invalidate();
-      }
+      if (!imageAliasOf(this.originalName, name, "webp")) return invalidate();
       this.phase = "optimized";
       this.displayedName = name;
     }

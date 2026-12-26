@@ -543,3 +543,79 @@ test("ordinary unchanged image remains valid when its upload progress restarts",
   await vi.advanceTimersByTimeAsync(3_500);
   await assertion;
 });
+
+test("multiple pre-source controls permanently invalidate the single-image assignment", async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(0);
+  const ambiguous = observation(["reference.jpg", "reference.jpg"], true);
+  const surviving = observation(["reference.jpg"], true);
+  const converted = observation(["reference.webp"], false);
+  const runtime = {
+    evaluate: vi.fn(async () => ({
+      result: {
+        value:
+          Date.now() < 500
+            ? ambiguous
+            : Date.now() < 1000
+              ? {
+                  ...surviving,
+                  imageConversion: {
+                    ...surviving.imageConversion,
+                    controlId: "unassigned-survivor",
+                  },
+                }
+              : {
+                  ...converted,
+                  imageConversion: {
+                    ...converted.imageConversion,
+                    controlId: "unassigned-survivor",
+                  },
+                },
+      },
+    })),
+  } as unknown as ChromeClient["Runtime"];
+  const result = waitForAttachmentCompletion(
+    runtime,
+    5_000,
+    ["reference.jpg"],
+    undefined,
+    "one-composer",
+  );
+  const assertion = expect(result).rejects.toThrow(
+    "Attachments did not finish uploading before timeout",
+  );
+  await vi.advanceTimersByTimeAsync(6_000);
+  await assertion;
+});
+
+test.each(["disabled", "ready"])(
+  "same source idle with %s Send does not prematurely seal out conversion",
+  async (send) => {
+    vi.useFakeTimers();
+    vi.setSystemTime(0);
+    const states = [
+      observation(["reference.jpg"], true),
+      observation(["reference.jpg"], false, "one-composer", send),
+      observation(["reference(1).webp"], false),
+    ];
+    const runtime = {
+      evaluate: vi.fn(async () => ({
+        result: { value: states[Math.min(Math.floor(Date.now() / 500), states.length - 1)] },
+      })),
+    } as unknown as ChromeClient["Runtime"];
+    const result = waitForAttachmentCompletion(
+      runtime,
+      5_000,
+      ["reference.jpg"],
+      undefined,
+      "one-composer",
+    );
+    const assertion = expect(result).resolves.toEqual({
+      originalName: "reference.jpg",
+      displayedName: "reference(1).webp",
+      receipt: { composerId: "one-composer", controlId: "source-control" },
+    });
+    await vi.advanceTimersByTimeAsync(6_000);
+    await assertion;
+  },
+);
