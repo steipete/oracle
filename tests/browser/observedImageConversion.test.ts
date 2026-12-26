@@ -1,0 +1,266 @@
+import { afterEach, expect, test, vi } from "vitest";
+import { waitForAttachmentCompletion } from "../../src/browser/actions/attachments.js";
+import {
+  buildImageConversionSnapshotExpression,
+  captureImageConversionBaseline,
+} from "../../src/browser/actions/observedImageConversion.js";
+import { buildAttachmentReadyExpressionForTest } from "../../src/browser/actions/promptComposer.js";
+import type { ChromeClient } from "../../src/browser/types.js";
+import { FakeDocument, FakeElement, FakeInputElement } from "./domFixture.js";
+
+afterEach(() => vi.useRealTimers());
+
+function observation(
+  names: string[],
+  uploading: boolean,
+  composerId = "one-composer",
+  state = "ready",
+) {
+  return {
+    state,
+    uploading,
+    filesAttached: names.length > 0,
+    attachedNames: names.map((name) => `remove ${name}`),
+    confirmedNames: [],
+    inputNames: [],
+    fileCount: 0,
+    imageConversion: { composerId, visibleRemovalNames: names, state, uploading },
+  };
+}
+
+type Observation = ReturnType<typeof observation>;
+
+test.each([
+  ["reference.jpg", "reference(1).webp"],
+  ["reference.png", "reference.webp"],
+  ["a+[x].jpeg", "a+[x](4).webp"],
+  ["ref(1).jpg", "ref(1)(2).webp"],
+])("recognizes only actually observed image optimization %s → %s", async (original, converted) => {
+  vi.useFakeTimers();
+  vi.setSystemTime(0);
+  const first = observation([original], true);
+  const final = observation([converted], false);
+  const runtime = {
+    evaluate: vi.fn(async () => ({
+      result: { value: Date.now() < 500 ? first : final },
+    })),
+  } as unknown as ChromeClient["Runtime"];
+  const result = waitForAttachmentCompletion(runtime, 5_000, [original], undefined, "one-composer");
+  const assertion = expect(result).resolves.toEqual({
+    originalName: original,
+    displayedName: converted,
+  });
+  await vi.advanceTimersByTimeAsync(6_000);
+  await assertion;
+});
+
+test.each([
+  ["no observed original", [observation(["reference(1).webp"], false)]],
+  [
+    "another stem",
+    [observation(["reference.jpg"], true), observation(["reference-copy(1).webp"], false)],
+  ],
+  [
+    "non-image extension",
+    [observation(["reference.jpg"], true), observation(["reference(1).pdf"], false)],
+  ],
+  [
+    "ambiguous multiple cards",
+    [observation(["reference.jpg"], true), observation(["reference(1).webp", "other.jpg"], false)],
+  ],
+  [
+    "gap in the observed attachment",
+    [
+      observation(["reference.jpg"], true),
+      observation([], true),
+      observation(["reference.webp"], false),
+    ],
+  ],
+  [
+    "different composer",
+    [
+      observation(["reference.jpg"], true),
+      observation(["reference.webp"], false, "another-composer"),
+    ],
+  ],
+  [
+    "still processing",
+    [observation(["reference.jpg"], true), observation(["reference.webp"], true)],
+  ],
+  [
+    "disabled send",
+    [
+      observation(["reference.jpg"], true),
+      observation(["reference.webp"], false, "one-composer", "disabled"),
+    ],
+  ],
+] as [string, Observation[]][])("refuses %s", async (_case, states) => {
+  vi.useFakeTimers();
+  vi.setSystemTime(0);
+  const runtime = {
+    evaluate: vi.fn(async () => ({
+      result: {
+        value: {
+          ...states[Math.min(Math.floor(Date.now() / 500), states.length - 1)],
+          inputNames: ["reference.jpg"],
+        },
+      },
+    })),
+  } as unknown as ChromeClient["Runtime"];
+  const result = waitForAttachmentCompletion(
+    runtime,
+    5_000,
+    ["reference.jpg"],
+    undefined,
+    "one-composer",
+  );
+  const assertion = expect(result).rejects.toThrow(
+    "Attachments did not finish uploading before timeout",
+  );
+  await vi.advanceTimersByTimeAsync(6_000);
+  await assertion;
+});
+
+test.each([
+  [["reference(1).webp"], false, true],
+  [["reference(1).webp", "other.jpg"], false, false],
+  [["reference(2).webp"], false, false],
+  [[], true, false],
+])(
+  "last send guard requires exactly the observed visible name (%j)",
+  (names, inputOnly, expected) => {
+    const composer = new FakeElement("form", { "data-testid": "composer" }, [
+      new FakeElement("textarea", { id: "prompt-textarea" }),
+      ...names.map((name) => new FakeElement("button", { "aria-label": `Remove ${name}` })),
+      ...(inputOnly ? [new FakeInputElement([{ name: "reference(1).webp" }])] : []),
+      new FakeElement("button", { "data-testid": "send-button" }),
+    ]);
+    const doc = new FakeDocument([composer]);
+    const getComputedStyle = () => ({
+      pointerEvents: "auto",
+      display: "block",
+      visibility: "visible",
+    });
+    const expr = buildAttachmentReadyExpressionForTest([
+      { name: "reference(1).webp", verifiedVisibleName: true },
+    ]);
+    const actual = new Function(
+      "document",
+      "HTMLElement",
+      "HTMLInputElement",
+      "window",
+      `return ${expr};`,
+    )(doc, FakeElement, FakeInputElement, { getComputedStyle });
+    expect(actual).toBe(expected);
+  },
+);
+
+test("observes the single active composer removal control with real DOM expression", () => {
+  const unrelated = new FakeElement("form", {}, [
+    new FakeElement("button", { "aria-label": "Remove foreign.jpg" }),
+    new FakeElement("button", { "data-testid": "send-button" }),
+  ]);
+  const removal = new FakeElement("button", { "aria-label": "Remove reference.jpg" });
+  const hidden = new FakeElement("button", {
+    "aria-label": "Remove hidden.webp",
+    "data-hidden": "true",
+  });
+  const send = new FakeElement("button", { "data-testid": "send-button" });
+  const composer = new FakeElement("form", { "data-testid": "composer" }, [
+    new FakeElement("textarea", { id: "prompt-textarea" }),
+    removal,
+    hidden,
+    send,
+  ]);
+  const doc = new FakeDocument([unrelated, composer]);
+  const getComputedStyle = (node: FakeElement) => ({
+    pointerEvents: "auto",
+    display: node.hasAttribute("data-hidden") ? "none" : "block",
+    visibility: "visible",
+  });
+  const expression = buildImageConversionSnapshotExpression();
+  const read = () =>
+    new Function("document", "HTMLElement", "HTMLInputElement", "window", `return ${expression};`)(
+      doc,
+      FakeElement,
+      FakeInputElement,
+      { getComputedStyle },
+    );
+  const original = read();
+  expect(original).toMatchObject({ visibleRemovalNames: ["reference.jpg"], state: "ready" });
+  removal.setAttribute("aria-label", "Remove reference(1).webp");
+  send.setAttribute("disabled", "");
+  const final = read();
+  expect(final).toMatchObject({
+    composerId: original.composerId,
+    visibleRemovalNames: ["reference(1).webp"],
+    state: "disabled",
+  });
+});
+
+test("does not attribute an unverified/stale composer to the current file assignment", async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(0);
+  const runtime = {
+    evaluate: vi.fn(async () => ({
+      result: {
+        value:
+          Date.now() < 500
+            ? observation(["reference.jpg"], true)
+            : observation(["reference(1).webp"], false),
+      },
+    })),
+  } as unknown as ChromeClient["Runtime"];
+  const result = waitForAttachmentCompletion(
+    runtime,
+    5_000,
+    ["reference.jpg"],
+    undefined,
+    "different-empty-composer",
+  );
+  const assertion = expect(result).rejects.toThrow(
+    "Attachments did not finish uploading before timeout",
+  );
+  await vi.advanceTimersByTimeAsync(6_000);
+  await assertion;
+});
+
+test.each([
+  [[], false, "one-composer"],
+  [["old.jpg"], false, undefined],
+  [[], true, undefined],
+])("before-upload baseline requires an empty idle composer (%j)", async (names, busy, expected) => {
+  const runtime = {
+    evaluate: vi.fn().mockResolvedValue({
+      result: { value: observation(names, busy).imageConversion },
+    }),
+  } as unknown as ChromeClient["Runtime"];
+  await expect(captureImageConversionBaseline(runtime, ["reference.jpg"])).resolves.toBe(expected);
+});
+
+test("does not infer a single-image conversion for a multi-attachment request", async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(0);
+  const runtime = {
+    evaluate: vi.fn(async () => ({
+      result: {
+        value:
+          Date.now() < 500
+            ? observation(["reference.jpg", "notes.txt"], true)
+            : observation(["reference.webp", "notes.txt"], false),
+      },
+    })),
+  } as unknown as ChromeClient["Runtime"];
+  const result = waitForAttachmentCompletion(
+    runtime,
+    5_000,
+    ["reference.jpg", "notes.txt"],
+    undefined,
+    "one-composer",
+  );
+  const assertion = expect(result).rejects.toThrow(
+    "Attachments did not finish uploading before timeout",
+  );
+  await vi.advanceTimersByTimeAsync(6_000);
+  await assertion;
+});

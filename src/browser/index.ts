@@ -69,6 +69,7 @@ import {
   readAssistantSnapshot,
 } from "./pageActions.js";
 import { INPUT_SELECTORS } from "./constants.js";
+import { captureImageConversionBaseline } from "./actions/observedImageConversion.js";
 import { uploadAttachmentViaDataTransfer } from "./actions/remoteFileTransfer.js";
 import { ensureThinkingTime } from "./actions/thinkingTime.js";
 import {
@@ -1162,6 +1163,7 @@ function createTurnSubmitter(
     const attachmentExpectations = submissionAttachments.map((a) => ({
       name: path.basename(a.path),
       generatedBundle: a.generatedBundle === true,
+      verifiedVisibleName: false,
     }));
     const attachmentNames = attachmentExpectations.map((entry) => entry.name);
     let inputOnlyAttachments = false;
@@ -1173,6 +1175,9 @@ function createTurnSubmitter(
       }
       attachmentNavigationUrl = await raceWithDisconnect(captureComposerNavigationUrl(Runtime));
       await clearComposerAttachments(Runtime, 5_000, logger);
+      const imageConversionBaseline = await raceWithDisconnect(
+        captureImageConversionBaseline(Runtime, attachmentNames),
+      );
       for (const [attachmentIndex, attachment] of submissionAttachments.entries()) {
         await raceWithDisconnect(assertComposerPlusStayedInPlace(Runtime, attachmentNavigationUrl));
         logger(`Uploading attachment: ${attachment.displayPath}`);
@@ -1199,7 +1204,29 @@ function createTurnSubmitter(
         Math.max(config.inputTimeoutMs ?? 30_000, firstFileMs) +
         (submissionAttachments.length - 1) * additionalFileMs;
       const attachmentWaitBudget = Math.max(config.attachmentTimeoutMs ?? 0, waitBudget);
-      await waitForAttachmentCompletion(Runtime, attachmentWaitBudget, attachmentNames, logger);
+      const imageConversion = await waitForAttachmentCompletion(
+        Runtime,
+        attachmentWaitBudget,
+        attachmentNames,
+        logger,
+        imageConversionBaseline,
+      );
+      if (imageConversion) {
+        if (
+          attachmentExpectations.length !== 1 ||
+          attachmentExpectations[0].name.toLowerCase().replace(/\s+/g, " ").trim() !==
+            imageConversion.originalName
+        ) {
+          throw new Error(
+            "Observed image optimization did not match the requested source attachment.",
+          );
+        }
+        // The exact observed name, not a broader pattern, is checked at Send.
+        attachmentExpectations[0].name = imageConversion.displayedName;
+        attachmentExpectations[0].verifiedVisibleName = true;
+        attachmentNames[0] = imageConversion.displayedName;
+        inputOnlyAttachments = false;
+      }
       logger("All attachments uploaded");
     }
     if (deepResearch) {

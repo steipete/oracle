@@ -28,6 +28,7 @@ import { BrowserAutomationError } from "../../oracle/errors.js";
 import { buildAttachmentEvidenceExpression } from "./attachmentEvidence.js";
 import { buildAttachmentProgressExpression } from "./attachmentProgress.js";
 import { buildActiveComposerRootExpression } from "./composerRoot.js";
+import { buildVisibleRemovalNamesExpression } from "./observedImageConversion.js";
 import {
   buildArchiveDispatchExpression,
   buildInstallCompletionAnnouncementExpression,
@@ -51,6 +52,8 @@ const ESCAPE_KEY_EVENT = {
 export interface AttachmentReadyExpectation {
   name: string;
   generatedBundle?: boolean;
+  /** The provider visibly converted this sole, observed source image. */
+  verifiedVisibleName?: boolean;
 }
 
 type AttachmentReadyInput = string | AttachmentReadyExpectation;
@@ -541,6 +544,8 @@ function buildAttachmentReadyExpression(attachmentNames: AttachmentReadyInput[])
       stem: normalized.replace(/\.[a-z0-9]{1,10}$/i, ""),
       namePattern: buildAttachmentNamePattern(normalized, generatedBundle)?.source ?? "",
       generatedBundle,
+      verifiedVisibleName:
+        typeof attachment === "object" && attachment.verifiedVisibleName === true,
     };
   });
   const namesLiteral = JSON.stringify(attachmentExpectations);
@@ -604,6 +609,14 @@ function buildAttachmentReadyExpression(attachmentNames: AttachmentReadyInput[])
     ];
     const composer = ${buildActiveComposerRootExpression()};
     if (!composer) return false;
+    if (expected.some(item => item.verifiedVisibleName)) {
+      const visibleNames = ${buildVisibleRemovalNamesExpression("composer")};
+      // Re-read the actual completed image label immediately before trusted send.
+      // Do not fall back to native inputs or accept additional visible chips.
+      return expected.length === 1 && expected[0].verifiedVisibleName &&
+        visibleNames.length === 1 && visibleNames[0] === expected[0].name &&
+        !${buildAttachmentProgressExpression("composer")};
+    }
     // Labels may be on the chip or its wrapper. Exclude the editor and its ancestors.
     const collectOwnLabelHaystack = (node) => {
       if (!node) return '';
