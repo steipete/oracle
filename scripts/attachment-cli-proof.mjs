@@ -50,6 +50,7 @@ ${mode === "machine-work" ? '<button type="button" data-mode="work" data-state="
 ${mode === "localized-chat" ? '<button type="button" aria-pressed="true">Work</button>' : ""}
 <a class="__menu-item" href="/c/fixture-initial" aria-label="Synthetic Chat">Synthetic Chat</a>
 <aside><div data-state="uploading">Unrelated activity</div></aside>
+${mode.startsWith("composer-scope-") ? '<form id="foreign"><div id="foreign-chips"></div><button type="button" data-testid="send-button" id="foreign-send">Send</button></form>' : ""}
 <main><div id="turns"></div><form data-testid="composer">${mode.startsWith("contenteditable") ? '<div id="prompt-textarea" contenteditable="true" role="textbox" data-placeholder="Ask anything"></div>' : '<textarea id="prompt-textarea" name="prompt-textarea" placeholder="Ask anything"></textarea>'}
 <button type="button" ${mode.startsWith("generic-plus") ? 'id="unrelated-plus" aria-label="Add suggestion"' : 'id="composer-plus-btn"'} aria-expanded="false">+</button>
 <input id="upload" type="file"><div id="chips"></div><div id="progress" style="display:none" data-state="uploading">Uploading</div>
@@ -58,6 +59,10 @@ ${mode === "localized-chat" ? '<button type="button" aria-pressed="true">Work</b
 const mode=${JSON.stringify(mode).replace(/</g, "\\u003c")};const state={mode,assignments:[],sends:0,editorEnters:0,genericClicks:0,sendKeys:[],busy:false,focusRecoveries:0};
 const report=()=>fetch('/events/'+mode,{method:'POST',body:JSON.stringify(state)});
 const editor=document.querySelector('#prompt-textarea'), send=document.querySelector('#send'), progress=document.querySelector('#progress');
+const activeForm=editor.closest('form');
+const scopeCase=mode.startsWith('composer-scope-');
+if(mode==='composer-scope-foreign-disabled')document.querySelector('#foreign-send').disabled=true;
+if(scopeCase)document.querySelector('#foreign-send').onclick=()=>{state.foreignSends=(state.foreignSends||0)+1;report();};
 if(mode.startsWith('contenteditable'))Object.defineProperty(editor,'value',{get(){return this.innerText;},set(value){this.textContent=value;}});
 let uploads=[];let busyTimer;
 function busy(){clearTimeout(busyTimer);state.busy=true;progress.style.display='block';report();busyTimer=setTimeout(()=>{state.busy=false;progress.style.display='none';report();},3500);}
@@ -70,11 +75,31 @@ fileInput.onchange=async event=>{
  if(mode.endsWith('file-handler-switch')){state.fileHandlerRan=true;state.selectionAfterHandler=event.target.files.length;history.replaceState({},'', '/g/project-b/project?mode='+mode);report();return;}
  for(const file of Array.from(event.target.files||[])){
   uploads.push(file);state.assignments.push({name:file.name,bytes:Array.from(new Uint8Array(await file.arrayBuffer()))});
+  if(scopeCase){
+   state.uploadedAt=Date.now();
+   const card=(name)=>{const tile=document.createElement('div');tile.dataset.testid='attachment-chip';const remove=document.createElement('button');remove.type='button';remove.setAttribute('aria-label','Remove file: '+name);remove.textContent='×';tile.append(remove);return tile;};
+   const actual=card(file.name);document.querySelector('#chips').append(actual);
+   // First let the CLI witness the active upload receipt. Move the evidence to
+   // the unrelated form before the completion poll can mature. These cases
+   // exercise completion, not the earlier upload-visibility guard.
+   if(['composer-scope-foreign-card','composer-scope-foreign-input','composer-scope-foreign-text'].includes(mode))setTimeout(()=>{
+    actual.remove();
+    if(mode==='composer-scope-foreign-card')document.querySelector('#foreign-chips').append(actual);
+    else if(mode==='composer-scope-foreign-input'){const input=document.createElement('input');input.type='file';const dt=new DataTransfer();dt.items.add(file);input.files=dt.files;document.querySelector('#foreign').append(input);}
+    else{document.querySelector('#chips').append(card('different.png'));document.querySelector('#foreign-chips').textContent=file.name;}
+    state.foreignEvidenceAt=Date.now();report();
+   },850);
+   if(['composer-scope-active-disabled','composer-scope-active-hidden-disabled'].includes(mode)){
+    send.disabled=true;if(mode.endsWith('hidden-disabled'))send.style.display='none';
+    setTimeout(()=>{send.disabled=false;send.style.display='';state.activeReadyAt=Date.now();report();},4500);
+   }else state.activeReadyAt=Date.now();
+   continue;
+  }
   const tile=document.createElement('div');tile.className='tile';tile.dataset.testid='attachment-chip';
   const img=document.createElement('img');img.alt='Image preview';img.src=URL.createObjectURL(file);tile.append(img);
   const remove=document.createElement('button');remove.type='button';remove.setAttribute('aria-label','Remove attachment');remove.textContent='×';remove.onclick=()=>tile.remove();tile.append(remove);document.querySelector('#chips').append(tile);
  }
- event.target.value='';busy();
+ event.target.value='';if(!scopeCase)busy();
  if(state.assignments.length===(mode==='project-switch-first'?1:2)){
   if(mode.startsWith('project-switch'))history.replaceState({},'', '/g/project-b/project?mode='+mode);
   if(mode==='same-conversation')history.replaceState({},'', '/g/project-a/project/c/fixture-initial?mode='+mode);
@@ -98,8 +123,8 @@ if(mode==='prompt-input-switch')window.addEventListener('beforeinput',event=>{if
 if(mode==='focus-recovery')send.addEventListener('focus',()=>queueMicrotask(()=>{state.focusRecoveries++;editor.focus();report();}),{once:true});
 if(mode==='readiness-recovery')send.addEventListener('focus',busy,{once:true});
 function commit(){
- state.sends++;state.sentWhileBusy=state.busy;state.sentUrl=location.href;state.sentFiles=uploads.map(f=>f.name);report();
- const prompt=editor.value;const stop=document.createElement('button');stop.type='button';stop.dataset.testid='stop-button';stop.textContent='Stop';document.querySelector('form').append(stop);
+ state.sends++;state.sentAt=Date.now();state.sentWhileUnavailable=send.disabled||getComputedStyle(send).display==='none';state.sentWhileBusy=state.busy;state.sentUrl=location.href;state.sentFiles=uploads.map(f=>f.name);report();
+ const prompt=editor.value;const stop=document.createElement('button');stop.type='button';stop.dataset.testid='stop-button';stop.textContent='Stop';activeForm.append(stop);
  setTimeout(()=>{
   const user=document.createElement('article');user.dataset.testid='conversation-turn-0';user.dataset.turn='user';const message=document.createElement('div');message.dataset.messageAuthorRole='user';message.dataset.messageId='attachment-user';message.textContent=prompt;user.append(message);
   for(const file of uploads){const chip=document.createElement('div');chip.dataset.testid='attachment-chip';chip.textContent=file.name;user.append(chip);}document.querySelector('#turns').append(user);
@@ -110,7 +135,7 @@ function commit(){
 send.onclick=commit;send.onkeydown=e=>{if(e.key==='Enter')state.sendKeys.push(e.type);};
 editor.onkeydown=e=>{if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();state.editorEnters++;commit();}};
 editor.addEventListener('input',()=>{state.stagedPromptLength=editor.value.length;report();});
-document.querySelector('form').onsubmit=e=>e.preventDefault();
+activeForm.onsubmit=e=>e.preventDefault();
 if(mode==='assignment-switch'){
  const OriginalFile=window.File;let triggered=false;
  window.File=class extends OriginalFile{constructor(...args){super(...args);if(!triggered){triggered=true;history.replaceState({},'', '/g/project-b/project?mode='+mode);report();}}};
@@ -251,6 +276,12 @@ const cases = [
     "same-conversation",
     "focus-recovery",
     "readiness-recovery",
+    "composer-scope-foreign-disabled",
+    "composer-scope-active-disabled",
+    "composer-scope-active-hidden-disabled",
+    "composer-scope-foreign-card",
+    "composer-scope-foreign-input",
+    "composer-scope-foreign-text",
   ].map((mode) => ({ mode, route: mode.startsWith("plus-") ? "local" : "remote" })),
   { mode: "normal", route: "local" },
   { mode: "generic-plus", route: "local" },
@@ -260,10 +291,22 @@ const cases = [
 ];
 try {
   const selectedCase = option("--case");
-  const selectedCases = cases.filter((run) => !selectedCase || run.mode === selectedCase);
+  const selectedCases = cases.filter(
+    (run) =>
+      !selectedCase ||
+      run.mode === selectedCase ||
+      (selectedCase === "composer-scope" && run.mode.startsWith("composer-scope-")),
+  );
   assert.ok(selectedCases.length, "Unknown proof case");
   for (const run of selectedCases) {
     const name = `${run.baseline ? "baseline" : "candidate"}-${run.route}-${run.mode}`;
+    const scopeCase = run.mode.startsWith("composer-scope-");
+    const caseFiles = scopeCase ? files.slice(0, 1) : files;
+    const scopeRefused = [
+      "composer-scope-foreign-card",
+      "composer-scope-foreign-input",
+      "composer-scope-foreign-text",
+    ].includes(run.mode);
     const home = path.join(root, name);
     await fs.mkdir(home);
     observations.delete(run.mode);
@@ -295,7 +338,7 @@ try {
       "--browser-attachments",
       "always",
       "--file",
-      ...files.map((f) => path.join(root, f)),
+      ...caseFiles.map((f) => path.join(root, f)),
       "--prompt",
       "Read the synthetic attachments and return the fixture marker.",
       "--no-notify",
@@ -364,25 +407,26 @@ try {
       assert.ok(state, output);
       const refused =
         !run.baseline &&
-        [
-          "project-switch",
-          "project-switch-first",
-          "dispatch-switch",
-          "assignment-switch",
-          "native-assignment-switch",
-          "localized-work",
-          "machine-work",
-          "plus-focus-race",
-          "plus-boundary-focus",
-          "prompt-focus-switch",
-          "prompt-input-switch",
-          "prompt-handler-switch",
-          "file-handler-switch",
-          "native-file-handler-switch",
-          "generic-plus-switch",
-          "work",
-          "missing-send",
-        ].includes(run.mode);
+        (scopeRefused ||
+          [
+            "project-switch",
+            "project-switch-first",
+            "dispatch-switch",
+            "assignment-switch",
+            "native-assignment-switch",
+            "localized-work",
+            "machine-work",
+            "plus-focus-race",
+            "plus-boundary-focus",
+            "prompt-focus-switch",
+            "prompt-input-switch",
+            "prompt-handler-switch",
+            "file-handler-switch",
+            "native-file-handler-switch",
+            "generic-plus-switch",
+            "work",
+            "missing-send",
+          ].includes(run.mode));
       assert.equal(code, refused ? 1 : 0, output);
       assert.equal(state.sends, refused ? 0 : 1, JSON.stringify(state));
       assert.equal(state.editorEnters, 0, JSON.stringify(state));
@@ -395,18 +439,34 @@ try {
         assert.equal(state.sendKeys.length, 1, JSON.stringify(state));
         assert.match(output, /ORACLE_ATTACHMENT_CLI_OK/);
       }
+      if (scopeCase) {
+        assert.equal(state.foreignSends ?? 0, 0);
+        if (!scopeRefused) {
+          assert.deepEqual(state.sentFiles, caseFiles);
+          assert.equal(state.sentWhileUnavailable, false);
+          assert.ok(state.sentAt >= state.activeReadyAt, JSON.stringify(state));
+          if (run.mode.includes("active-")) {
+            assert.ok(state.activeReadyAt - state.uploadedAt >= 4400, JSON.stringify(state));
+            assert.match(output, /"state":"disabled"/);
+          }
+        } else {
+          assert.doesNotMatch(output, /All attachments uploaded/);
+        }
+      }
       if (refused)
         assert.match(
           output,
-          run.mode === "missing-send"
-            ? /exact ready send button/
-            : run.mode.startsWith("plus-")
-              ? /Attachment menu focus changed/
-              : /navigated to Work or another ChatGPT context|Work mode/,
+          scopeRefused
+            ? /Attachments did not finish uploading before timeout/
+            : run.mode === "missing-send"
+              ? /exact ready send button/
+              : run.mode.startsWith("plus-")
+                ? /Attachment menu focus changed/
+                : /navigated to Work or another ChatGPT context|Work mode/,
         );
       if (refused && !["missing-send", "dispatch-switch"].includes(run.mode))
         assert.equal(state.stagedPromptLength ?? 0, 0);
-      for (const name of files) {
+      for (const name of caseFiles) {
         const assigned = state.assignments.filter((f) => f.name === name);
         const expected =
           [
