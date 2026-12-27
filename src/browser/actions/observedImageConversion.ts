@@ -28,7 +28,7 @@ export interface VerifiedImageConversion {
 
 /** Parse both current labels and MutationRecord old values identically. */
 function buildRemovalNameParserExpression(): string {
-  return `(raw, japaneseScope, matchesLiteralName, matchesLiteralStem) => {
+  return `(raw, japaneseScope, matchesLiteralName, matchesLiteralOrdinary) => {
     if (typeof raw !== 'string') return null;
     const label = raw.toLowerCase().replace(/\\s+/g, ' ').trim();
     if (/^remove(?: |$)/.test(label)) {
@@ -37,7 +37,7 @@ function buildRemovalNameParserExpression(): string {
       // basenames, not necessarily UI metadata. The active assignment's strict
       // literal/alias matcher takes precedence over a possible noun/index prefix.
       const bare = label.replace(/^remove\\s*/, '');
-      if (matchesLiteralName?.(bare) || matchesLiteralStem?.(bare)) return bare;
+      if (matchesLiteralName?.(bare) || matchesLiteralOrdinary?.(bare)) return bare;
       // Strip one UI prefix only. The remaining literal filename can itself
       // start with "remove", including after the indexed colon layout.
       const indexedPrefix = label.match(/^remove (?:file|attachment|image|photo)(?: [0-9]+)?:\\s*/);
@@ -91,7 +91,7 @@ function buildRemovalControlNameExpression(): string {
     const englishEvidence = (${buildEnglishRemovalEvidenceExpression()})(node, label, scoped, matchLiteral, actionable);
     if (!isButton && !englishEvidence) return null;
     const name = (${buildRemovalNameParserExpression()})(raw, japaneseScope, matchLiteral,
-      globalThis.__oracleImageConversionObservation?.matchesLiteralStem);
+      globalThis.__oracleImageConversionObservation?.matchesLiteralOrdinary);
     return name === null && englishEvidence ? '' : name;
   }`;
 }
@@ -196,7 +196,6 @@ function buildInstallImageConversionObservationExpression(original: string, toke
         typeof MutationObserver !== 'function') return null;
     const ordinaryPattern = new RegExp(${JSON.stringify(imageAliasPattern(original, "same")?.source)}, 'iu');
     const webpPattern = new RegExp(${JSON.stringify(imageAliasPattern(original, "webp")?.source)}, 'iu');
-    const literalStemPattern = new RegExp(${JSON.stringify(imageAliasPattern(original, "stem")?.source)}, 'iu');
     const incompletePattern = new RegExp(${JSON.stringify(incompleteOrdinaryNamePattern(original)?.source)}, 'iu');
     const matchesSpecificOrdinaryOnly = label =>
       (${sourceMatchingOrdinaryOnlyName.toString()})(${JSON.stringify(original)}, label);
@@ -208,9 +207,10 @@ function buildInstallImageConversionObservationExpression(original: string, toke
       sourceProcessingSeen: false, pendingNamedSourceProgress: false, sourceAttributed: false, sourceNameSeen: false,
       ordinaryOnlyName: null, ordinaryReceiptControl: null, matchesOrdinarySource: name => ordinaryPattern.test(name),
       matchesLiteralName: name => ordinaryPattern.test(name) || webpPattern.test(name),
-      // Only the parser gets literal extensionless recognition. Never use an
-      // incomplete basename to hide a different removal affordance.
-      matchesLiteralStem: name => literalStemPattern.test(name),
+      // Only the parser gets literal incomplete-name recognition. Never use it
+      // to hide another removal affordance or prove a converted filename.
+      matchesLiteralOrdinary: label =>
+        (${sourceMatchingOrdinaryOnlyName.toString()})(${JSON.stringify(original)}, label, true),
       preSourceControl: null, beforeControls: new Set(),
       freshUnlabelled: new WeakSet(), retiredUnlabelled: new WeakSet(),
     };
@@ -248,7 +248,7 @@ function buildInstallImageConversionObservationExpression(original: string, toke
       const boundaryAttributeChanges = new Map();
       for (let index = 0; index < records.length; index++) {
         const record = records[index];
-        if (record.type !== 'attributes' || !['contenteditable','role'].includes(record.attributeName)) continue;
+        if (record.type !== 'attributes' || !['contenteditable','role','aria-label'].includes(record.attributeName)) continue;
         const byAttribute = boundaryAttributeChanges.get(record.target) ?? new Map();
         const changes = byAttribute.get(record.attributeName) ?? [];
         changes.push({index, oldValue:record.oldValue});
@@ -391,25 +391,36 @@ function buildInstallImageConversionObservationExpression(original: string, toke
         }
       }
       // A pre-existing, initially unlabelled element can become a removal
-      // control and lose its label without any childList mutation. Include
-      // the actual scoped aria-label mutation targets in the same physical
+      // control and lose its label or the actionable role without any childList
+      // mutation. Include exact scoped aria-label and role histories in the same physical
       // identity set, including old recognized values. This evidence can
       // only reject ambiguity/continuity loss, not attest upload or readiness.
-      const relabelled = new Map();
+      const historicalCandidates = new Map();
       for (const record of records) {
-        if (record.type !== 'attributes' || record.attributeName !== 'aria-label') continue;
+        if (record.type !== 'attributes' || !['aria-label','role'].includes(record.attributeName)) continue;
         const chain = targetAncestries.get(record);
         if (!recordedOutside(chain)) continue;
         const node = record.target;
-        const history = relabelled.get(node) ?? [];
+        const history = historicalCandidates.get(node) ?? [];
         history.push({record,chain});
-        relabelled.set(node,history);
+        historicalCandidates.set(node,history);
       }
-      for (const [node,history] of relabelled) {
+      for (const [node,history] of historicalCandidates) {
         if (seen.beforeControls.has(node)) continue;
         const currentLabel = seen.composer.contains(node) ? removalControlName(node,node.getAttribute?.('aria-label')) : null;
-        const hadLabel = history.some(({record,chain}) => removalControlName(node,record.oldValue,node,
-          historicalScopeFor(node,node,undefined,chain)) !== null);
+        const hadLabel = history.some(({record,chain}) => {
+          const scope = historicalScopeFor(node,node,undefined,chain);
+          if (record.attributeName === 'aria-label') {
+            return removalControlName(node,record.oldValue,node,scope) !== null;
+          }
+          // A role-only action must coexist with its actual label in the same
+          // recorded composer scope. Do not combine a future label with a past
+          // role. A native button remains actionable independent of role.
+          const label = attributeAt(node,'aria-label',chain.index);
+          const wasActionable = node.matches?.('button') || record.oldValue === 'button';
+          return removalControlName(node,label,node,scope) !== null ||
+            (wasActionable && removalControlName(node,label,node,{...scope,actionable:true}) !== null);
+        });
         if (currentLabel !== null || hadLabel) added.add(node);
         if (hadLabel && currentLabel === null) removed.add(node);
       }
@@ -775,23 +786,28 @@ function incompleteOrdinaryNamePattern(original: string): RegExp | undefined {
  * not just be an arbitrary extensionless display name. Self-contained so both
  * the renderer expression and Node tracker use the exact same predicate.
  */
-function sourceMatchingOrdinaryOnlyName(original: string, candidate: string): boolean {
+function sourceMatchingOrdinaryOnlyName(
+  original: string,
+  candidate: string,
+  literalOnly = false,
+): boolean {
   const match = original.match(/^(.+)\.(jpe?g|png)$/iu);
   if (!match || !match[1] || !match[2] || !candidate) return false;
   const stem = match[1].replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const collision = "(?:\\s*\\([0-9]+(?:-[0-9]+)*\\))?";
   const noun = "(?:file|attachment|image|photo)(?: [0-9]+)? ";
   const direct = new RegExp(
-    `^(?:${stem}${collision}|${noun}${stem}${collision}(?:\\.${match[2]})?)$`,
+    literalOnly
+      ? `^${stem}${collision}$`
+      : `^(?:${stem}${collision}|${noun}${stem}${collision}(?:\\.${match[2]})?)$`,
     "iu",
   );
   if (direct.test(candidate)) return true;
   // For a visibly truncated name, both retained pieces must fit the source
   // (including a shown strict numeric collision suffix, if present).
-  const variants = [
-    candidate,
-    candidate.replace(/^(?:file|attachment|image|photo)(?: [0-9]+)? /iu, ""),
-  ];
+  const variants = [candidate];
+  if (!literalOnly)
+    variants.push(candidate.replace(/^(?:file|attachment|image|photo)(?: [0-9]+)? /iu, ""));
   return variants.some((value) => {
     const truncated = value.match(/^(.*?)(?:…|⋯|\.{3,})(.*?)$/u);
     if (!truncated || /…|⋯|\.{3,}/u.test(truncated[2])) return false;
@@ -874,18 +890,14 @@ export function buildIncompleteOrdinaryReceiptGuardExpression(
   })()`;
 }
 
-function imageAliasPattern(
-  original: string,
-  outputExtension: "same" | "webp" | "stem",
-): RegExp | undefined {
+function imageAliasPattern(original: string, outputExtension: "same" | "webp"): RegExp | undefined {
   const match = original.match(/^(.+)\.(jpe?g|png)$/iu);
   if (!match || !match[1] || !match[2]) return undefined;
   const stem = match[1].replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const extension = outputExtension === "same" ? match[2] : "webp";
-  const extensionPattern = outputExtension === "stem" ? "" : `\\.${extension}`;
   // Only literal stems and provider collision suffixes qualify. This narrow
   // matcher does not replace the existing ordinary attachment-name matcher.
-  return new RegExp(`^${stem}(?:\\s*\\([0-9]+(?:-[0-9]+)*\\))?${extensionPattern}$`, "iu");
+  return new RegExp(`^${stem}(?:\\s*\\([0-9]+(?:-[0-9]+)*\\))?\\.${extension}$`, "iu");
 }
 
 function imageAliasOf(original: string, candidate: string, extension: "same" | "webp"): boolean {

@@ -2594,3 +2594,127 @@ test("literal extensionless parser cannot hide a separate scoped remove affordan
     invalidated: true,
   });
 });
+
+test.each(["scoped", "editor", "outside", "nonchip"])(
+  "role-only transient opaque action is included only within the active attachment scope (%s)",
+  async (kind) => {
+    const candidate = new FakeElement("span", {
+      "aria-label": "Click to remove this file",
+      role: "group",
+    });
+    const wrapper = new FakeElement(
+      "div",
+      {
+        ...(kind === "nonchip" ? {} : { "data-testid": "attachment-chip" }),
+        ...(kind === "editor" ? { contenteditable: "true" } : {}),
+      },
+      [candidate],
+    );
+    const composer = new FakeElement("form", { "data-testid": "composer" }, [
+      new FakeElement("textarea", { id: "prompt-textarea" }),
+      new FakeElement("button", { "data-testid": "send-button" }),
+      ...(kind === "outside" ? [] : [wrapper]),
+    ]);
+    const f = imageObserverFixture(composer);
+    if (kind === "outside") f.doc.body.append(wrapper);
+    const token = await f.start();
+    candidate.setAttribute("role", "button");
+    candidate.setAttribute("role", "group");
+    const b = new FakeElement("button", { "aria-label": "Remove file 1: reference.jpg" });
+    composer.append(b);
+    expect(
+      f.sample([
+        { type: "attributes", attributeName: "role", target: candidate, oldValue: "group" },
+        { type: "attributes", attributeName: "role", target: candidate, oldValue: "button" },
+        childRecord(composer, [b], []),
+      ]),
+    ).toMatchObject({ composerId: token, invalidated: kind === "scoped" });
+  },
+);
+
+test.each([
+  ["image: reference.jpg", "image: ref…jpg", true],
+  ["image: reference.jpg", "image: ref…(1).jpg", true],
+  ["file 1: reference.jpg", "file 1: ref…jpg", true],
+  ["image: reference.jpg", "image: bogus…jpg", false],
+  ["image: reference.jpg", "image: ref…webp", false],
+  ["reference.jpg", "image: ref…jpg", true],
+] as const)(
+  "literal truncated prefix is preserved for source-specific ordinary owner only (%s / %s)",
+  async (original, truncated, allowed) => {
+    const composer = new FakeElement("form", { "data-testid": "composer" }, [
+      new FakeElement("textarea", { id: "prompt-textarea" }),
+      new FakeElement("button", { "data-testid": "send-button" }),
+    ]);
+    const f = imageObserverFixture(composer);
+    const token = await f.start(original);
+    const a = new FakeElement("button", { "aria-label": "Remove " + original });
+    composer.append(a);
+    const initial = f.sample([childRecord(composer, [a], [])]);
+    a.setAttribute("aria-label", "Remove " + truncated);
+    const ordinary = f.sample([
+      {
+        type: "attributes",
+        attributeName: "aria-label",
+        target: a,
+        oldValue: "Remove " + original,
+      },
+    ]);
+    if (allowed) {
+      const expected =
+        original.startsWith("image:") || original.startsWith("file 1:")
+          ? truncated
+          : truncated.replace(/^image: /, "");
+      expect(ordinary).toMatchObject({
+        composerId: token,
+        controlId: initial?.controlId,
+        visibleRemovalNames: [expected],
+        ordinaryOnlyName: expected,
+        invalidated: false,
+      });
+      a.setAttribute("aria-label", "Remove " + original.replace(/\.jpg$/, ".webp"));
+      expect(
+        f.sample([
+          {
+            type: "attributes",
+            attributeName: "aria-label",
+            target: a,
+            oldValue: "Remove " + truncated,
+          },
+        ]),
+      ).toMatchObject({ invalidated: true });
+    } else expect(ordinary).toMatchObject({ invalidated: true });
+  },
+);
+
+test("role and label must coexist at the recorded position, not merely in the same batch", async () => {
+  const a = new FakeElement("span", { role: "group", "aria-label": "Click to remove this file" });
+  const wrapper = new FakeElement("div", { "data-testid": "attachment-chip" }, [a]);
+  const composer = new FakeElement("form", { "data-testid": "composer" }, [
+    new FakeElement("textarea", { id: "prompt-textarea" }),
+    new FakeElement("button", { "data-testid": "send-button" }),
+    wrapper,
+  ]);
+  const f = imageObserverFixture(composer);
+  const token = await f.start();
+  a.setAttribute("aria-label", "View this file");
+  a.setAttribute("role", "button");
+  a.setAttribute("role", "group");
+  a.setAttribute("aria-label", "Click to remove this file");
+  const b = new FakeElement("button", { "aria-label": "Remove file 1: reference.jpg" });
+  composer.append(b);
+  expect(
+    f.sample([
+      {
+        type: "attributes",
+        attributeName: "aria-label",
+        target: a,
+        oldValue: "Click to remove this file",
+      },
+      { type: "attributes", attributeName: "role", target: a, oldValue: "group" },
+      { type: "attributes", attributeName: "role", target: a, oldValue: "button" },
+      { type: "attributes", attributeName: "aria-label", target: a, oldValue: "View this file" },
+      childRecord(composer, [b], []),
+    ]),
+  ).toMatchObject({ composerId: token, invalidated: false });
+});
