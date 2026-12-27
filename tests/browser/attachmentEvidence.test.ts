@@ -122,6 +122,17 @@ describe("per-file attachment evidence", () => {
     expect(f.action(["file.md"])).toEqual([true]);
   });
 
+  test("retains the receipt as a sibling toolbar mounts beside a form and help text", () => {
+    const f = fixture();
+    f.form.remove();
+    const wrapper = new FakeElement("div", {}, [f.form, new FakeElement("span", {}, [], "Help")]);
+    f.document.body.append(wrapper);
+    expect(f.action(["image.jpg"], "begin", "first")).toBe(true);
+    f.addPreview();
+    expect(f.action([], "confirm", "first")).toBe(true);
+    wrapper.append(new FakeElement("div", { "data-testid": "composer-toolbar" }));
+    expect(f.action(["image.jpg"])).toEqual([true]);
+  });
   test("rejects a changed explicit root even when the actual attachment control survives", () => {
     const f = currentComposerFixture();
     expect(f.action(["file.md"], "begin", "current")).toBe(true);
@@ -461,4 +472,41 @@ describe("per-file attachment evidence", () => {
     f.form.remove();
     expect(f.action(["image.jpg"])).toEqual([false]);
   });
+});
+test("a form-less composer keeps the same receipt owner as a toolbar mounts", () => {
+  const f = currentComposerFixture(false, "composer");
+  f.root.remove();
+  const wrapper = new FakeElement("div", {}, [f.root]);
+  f.document.body.append(wrapper);
+  expect(f.action(["image.jpg"], "begin", "first")).toBe(true);
+  f.addPreview(f.body);
+  wrapper.append(new FakeElement("div", { "data-testid": "composer-toolbar" }));
+  expect(f.action([], "confirm", "first")).toBe(true);
+  expect(f.action(["image.jpg"])).toEqual([true]);
+});
+
+test("accepts a verified Japanese preview before Send is mounted", async () => {
+  vi.useFakeTimers();
+  try {
+    const f = currentComposerFixture(false);
+    expect(f.action(["image.jpg"], "begin", "first")).toBe(true);
+    f.addCurrentPreview("image.jpg", f.body);
+    expect(f.action([], "confirm", "first")).toBe(true);
+    const done = expect(
+      waitForAttachmentCompletion(f.runtime as never, 3000, ["image.jpg"]),
+    ).resolves.toBeUndefined();
+    await Promise.all([done, vi.advanceTimersByTimeAsync(3500)]);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("a standalone composer's first preview cannot change the receipt owner", () => {
+  const f = currentComposerFixture(false, "legacy");
+  f.root.setAttribute("data-testid", "composer-input");
+  expect(f.action(["photo.png"], "begin", "photo")).toBe(true);
+  f.addPreview(f.body);
+  expect(f.action([], "confirm", "photo")).toBe(true);
+  f.root.querySelector('input[type="file"]')!.remove();
+  expect(f.action(["photo.png"])).toEqual([true]);
 });

@@ -114,8 +114,9 @@ oracle --engine api --model gpt-6.2-astra --reasoning-mode pro --reasoning-effor
 
 Oracle supports Astra's `low`, `medium`, `high`, `xhigh`, and `max` efforts and
 rejects `none` before inference. The default effort is `medium`. GPT-6.3 Astra
-does not support Pro mode or the Ultrafast service tier. Browser selection
-requires the exact `GPT-6.3 Astra` label and rejects Pro and Heavy.
+does not support API Pro mode or the Ultrafast service tier. In browser mode,
+use `--model gpt-6.3-astra --browser-thinking-time pro` if ChatGPT offers Pro.
+Oracle checks the named model and verifies Pro before submitting. Heavy is still rejected.
 The older explicit `gpt-6-astra` remains available with
 its `xhigh` default and legacy `GPT-6` radio matching. `gpt-6-pro` selects that
 older browser model with verified Pro effort; API calls use an exact model ID

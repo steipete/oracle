@@ -20,7 +20,12 @@ function fixture(label = "送信", attributes: Record<string, string> = {}, inFo
   });
   const listeners = new Map<string, (event: unknown) => void>();
   const window = {
-    getComputedStyle: () => ({ pointerEvents: "auto", display: "block", visibility: "visible" }),
+    getComputedStyle: (node: FakeElement) => ({
+      opacity: node.hasAttribute("data-transparent") ? "0" : "1",
+      pointerEvents: "auto",
+      display: "block",
+      visibility: "visible",
+    }),
     addEventListener: (type: string, handler: (event: unknown) => void) =>
       listeners.set(type, handler),
     removeEventListener: (type: string) => listeners.delete(type),
@@ -119,3 +124,14 @@ test.each<{ label: string; attributes: Record<string, string>; inForm: boolean }
     expect(f.input.dispatchKeyEvent).not.toHaveBeenCalled();
   },
 );
+
+test("an explicitly linked Send inside a transparent toolbar cannot receive Enter", async () => {
+  const f = fixture("Send", { form: "active" }, false);
+  f.form.setAttribute("id", "active");
+  Object.assign(f.button, { form: f.form });
+  Object.assign(f.form, { elements: [f.button] });
+  f.button.remove();
+  f.document.body.append(new FakeElement("div", { "data-transparent": "" }, [f.button]));
+  expect(await f.activate()).toBe(false);
+  expect(f.input.dispatchKeyEvent).not.toHaveBeenCalled();
+});

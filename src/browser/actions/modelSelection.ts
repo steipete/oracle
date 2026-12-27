@@ -80,6 +80,7 @@ export async function ensureModelSelection(
       expression: buildModelSelectionExpression(
         desiredModel,
         options.observeOnly ? "current" : strategy,
+        strategy === "strict" && options.observeOnly,
       ),
       awaitPromise: true,
       returnByValue: true,
@@ -198,6 +199,12 @@ function isNewerModelLabel(current: string, target: string): boolean {
   return Boolean(from && to && (from[0] > to[0] || (from[0] === to[0] && from[1] > to[1])));
 }
 
+export function requiresModelRow(target: string): boolean {
+  return /^(?:latest|gpt 6(?: (?:[123] )?(?:astra|sol|terra|luna))?)$/.test(
+    normalizeResolvedModelLabel(target.toLowerCase()),
+  );
+}
+
 function assertResolvedModelSelection(desiredModel: string, resolvedLabel: string): void {
   const desired = desiredModel.toLowerCase();
   const resolved = resolvedLabel.toLowerCase();
@@ -253,6 +260,7 @@ function assertResolvedModelSelection(desiredModel: string, resolvedLabel: strin
   }
   if (
     !hasCurrentProSignal(resolved) ||
+    /(?:^| )(?:6|5 (?!5(?: |$))\d+)(?: |$)/.test(normalizedResolved) ||
     hasLegacyProVersionLabel(resolved) ||
     resolved.includes("thinking")
   ) {
@@ -295,6 +303,7 @@ export function assertResolvedModelSelectionForTest(
 function buildModelSelectionExpression(
   targetModel: string,
   strategy: BrowserModelStrategy,
+  strictFollowup = false,
 ): string {
   const matchers = buildModelMatchersLiteral(targetModel);
   const composerSignalMatchers = buildComposerSignalMatchers(targetModel);
@@ -341,12 +350,14 @@ function buildModelSelectionExpression(
     const hasToken = (value, token) => normalizeText(value).split(' ').includes(token);
     // Normalize every candidate token to keep fuzzy matching deterministic.
     const normalizedTarget = normalizeText(PRIMARY_LABEL);
-    const targetIsNamedGpt6 = /^gpt 6(?: [123])? (?:astra|sol|terra|luna)$/.test(normalizedTarget);
     const namedGpt6Matches = (value) => namedGpt6Identity(value) === namedGpt6Identity(PRIMARY_LABEL);
     // GPT-6 (formerly "Latest") is a radio whose composer pill reads "6 Pro" / "6 High"…,
     // while GPT-5.6 Sol's reads "5.6 Pro". Declared up front: getResolvedLabel
     // runs on the picker-less path before the selection helpers below are initialized.
     const targetIsGpt6 = normalizedTarget === 'gpt 6' || normalizedTarget === 'latest';
+    const requireModelRow = ${requiresModelRow(targetModel)};
+    const targetIsNamedGpt6 = requireModelRow && !targetIsGpt6;
+    const observeModelRow = ${strictFollowup} && requireModelRow;
     // Prefer GPT-6 and retain the legacy localized Latest labels (for example, Japanese "最新").
     // Keep this allow-list exact so GPT-5.6 Sol or an arbitrary localized menu
     // row can never satisfy a Latest request.
@@ -383,7 +394,8 @@ function buildModelSelectionExpression(
     const legacyProVersionTokens = ['5 4', '5 2', '5 1', '5 0', 'gpt54', 'gpt52', 'gpt51', 'gpt50', 'gpt 5 pro'];
     const labelHasLegacyProVersion = (value) => {
       const label = normalizeText(value);
-      return legacyProVersionTokens.some((token) => label.includes(token));
+      return (targetUsesCurrentGpt55Alias && /(?:^| )(?:6|5 (?!5(?: |$))[0-9]+)(?: |$)/.test(label)) ||
+        legacyProVersionTokens.some((token) => label.includes(token));
     };
     const isTargetGpt55VisibleAlias = (value) => {
       if (!targetUsesCurrentGpt55Alias) return false;
@@ -616,10 +628,10 @@ function buildModelSelectionExpression(
     const ADVANCED_VIEW_SELECTOR = '[data-testid="composer-model-picker-slider-advanced-view"]';
     const INTELLIGENCE_PICKER_SELECTOR = '[data-testid="composer-intelligence-picker-content"]';
     const SUBMENU_OPENER_SELECTOR = '[role="menuitem"][aria-haspopup="menu"]';
-    const ADVANCED_WORDS = ['advanced', 'erweitert', '高级', '고급', 'avanzado', 'avancado', 'avance'];
-    const MODEL_WORDS = ['model', 'modell', '模型', '모델', 'modelo', 'modello', 'modele'];
+    const ADVANCED_WORDS = ['advanced', 'erweitert', '高级', '詳細設定', '詳細表示', '고급', 'avanzado', 'avancado', 'avance'];
+    const MODEL_WORDS = ['model', 'modell', '模型', 'モデル', '모델', 'modelo', 'modello', 'modele'];
     const EFFORT_WORDS = [
-      'effort', 'aufwand', '强度', '努力', '추론 수준',
+      'effort', 'aufwand', '强度', '努力', '推論レベル', '思考量', '추론 수준',
       'esfuerzo', 'esforco', 'sforzo', 'inspanning', 'wysilek',
     ];
     const pickerNodeLabel = (node) => {
@@ -689,16 +701,40 @@ function buildModelSelectionExpression(
     };
     const isOlderModels = item => isSubmenuOpener(item) &&
       (normalizeText(item.getAttribute('aria-label') || item.textContent) === 'older models' ||
+        ['以前のモデル', '旧モデル', '이전 모델'].includes(normalizeAstraLabel(item.getAttribute('aria-label') || item.textContent)) ||
         item.closest?.('[data-model-picker-view="models"]') != null);
+    const modelRootSelector = '[role="menu"], [role="listbox"], [role="dialog"]';
+    const modelRowSelector = '[role="menuitemradio"], [role="option"], [role="radio"]';
+    const rowState = row => {
+      const checked = row.getAttribute('aria-checked');
+      const selected = row.getAttribute('aria-selected');
+      if (checked !== null && selected !== null && checked !== selected) return 'conflict';
+      return checked ?? selected;
+    };
+    let legacyTrigger = null;
+    let priorMenus = null;
+    let openedMenu = null;
     const findVersionMenu = () => {
       const menu = findUnifiedPickerMenu();
-      if (menu || !(targetIsGpt6 || targetIsNamedGpt6)) return menu;
+      if (menu || !requireModelRow) return menu;
       const trigger = findModelButton();
-      return Array.from(document.querySelectorAll('[role="menu"]')).find(root =>
+      const roots = Array.from(document.querySelectorAll(modelRootSelector));
+      const linked = roots.find(root =>
         ((trigger?.id && root.getAttribute('aria-labelledby') === trigger.id) ||
           (root.id && trigger?.getAttribute?.('aria-controls') === root.id)) &&
-        (root.querySelector('[role="menuitemradio"]') ||
+        (root.querySelector(modelRowSelector) ||
           Array.from(root.querySelectorAll(SUBMENU_OPENER_SELECTOR)).some(isOlderModels)));
+      if (linked || !priorMenus || trigger !== legacyTrigger || trigger.getAttribute('aria-controls') ||
+          trigger.getAttribute('aria-expanded') !== 'true') return linked;
+      // Older dropdowns have no ARIA link. Bind only the single new flat menu opened by our click.
+      if (openedMenu) return roots.includes(openedMenu) && isVisibleElement(openedMenu) ? openedMenu : null;
+      const fresh = roots.filter(root => !priorMenus.has(root) && isVisibleElement(root) &&
+        root.getAttribute('role') === 'menu' && !root.getAttribute('aria-labelledby') &&
+        (root.querySelector(modelRowSelector) ||
+          Array.from(root.querySelectorAll(SUBMENU_OPENER_SELECTOR)).some(isOlderModels)));
+      if (fresh.length !== 1) return null;
+      openedMenu = fresh[0];
+      return openedMenu;
     };
     const hasConflictingRadio = (row, menu) =>
       Array.from(menu?.querySelectorAll?.('[role="menuitemradio"][aria-checked="true"]') ?? [])
@@ -712,7 +748,7 @@ function buildModelSelectionExpression(
     };
     const gpt6RadioMatches = (row, menu, inspectedOlder = false) => {
       if (!isGpt6ModelLabel(row.textContent)) return false;
-      if (row.getAttribute?.('aria-checked') === 'true') {
+      if (rowState(row) === 'true') {
         if (hasConflictingRadio(row, menu)) return false;
         readSimpleBadge(menu);
         if (simpleBadge && !gpt6ButtonSelected(simpleBadge)) return false;
@@ -722,7 +758,8 @@ function buildModelSelectionExpression(
       if (row.textContent.trim() === 'GPT-6') return true;
       // Latest can name another version even when a GPT-6 row is still available.
       const identity = row.getAttribute?.('data-model-selection-label');
-      if (identity && identity !== 'gpt-6') return false;
+      // A portalled Model menu may own Older models outside the root menu.
+      if ((inspectedOlder || identity) && identity !== 'gpt-6') return false;
       const rows = menu?.querySelectorAll?.('[role="menuitemradio"], ' + SUBMENU_OPENER_SELECTOR) ?? [];
       return !Array.from(rows).some((item) => item.textContent?.trim() === 'GPT-6' ||
         (isOlderModels(item) && !(inspectedOlder && identity === 'gpt-6')));
@@ -798,64 +835,90 @@ function buildModelSelectionExpression(
     // The open pill reads "Select effort". For this layout, read the model back
     // from the owning menu, including a portalled Older models list.
     const modelViewChoice = (menu) => {
-      if (!(targetIsGpt6 || targetIsNamedGpt6) || !menu) return null;
+      if (!requireModelRow || !menu) return null;
       const visible = (root, selector) => Array.from(root.querySelectorAll(selector)).filter(isVisibleElement);
-      const radios = (root) => visible(root, '[role="menuitemradio"]');
+      const radios = (root) => visible(root, modelRowSelector);
       const marked = menu.querySelector?.('[data-model-picker-view]');
-      const openers = visible(menu, SUBMENU_OPENER_SELECTOR).filter(isOlderModels);
-      if (!marked && !openers.length && !menu.querySelector('[role="menuitemradio"]')) return null;
-      const top = radios(menu).filter(row => row.closest('[role="menu"]') === menu);
+      const modelOpener = findModelSubmenuOpener(menu);
+      const openers = visible(menu, SUBMENU_OPENER_SELECTOR).filter(item =>
+        item.closest(modelRootSelector) === menu && (isOlderModels(item) || item === modelOpener));
+      if (!marked && !openers.length && !radios(menu).length) {
+        const toggle = findAdvancedToggle(menu);
+        return toggle ? { toggle } : null;
+      }
+      const top = radios(menu).filter(row => row.closest(modelRootSelector) === menu);
       // A radio beside Power can be a summary. Once the list opens, its toggle can stay visible.
       const simple = menu.querySelector?.('[data-model-picker-view="simple"]');
-      const summaryOnly = top.length === 1 && top[0].getAttribute('aria-checked') === 'true' &&
+      const summaryOnly = top.length === 1 && rowState(top[0]) === 'true' &&
         !top[0].closest('[data-model-picker-view="models"], [data-model-picker-view="advanced"]');
-      if (MODEL_STRATEGY !== 'current' && simple && !openers.length &&
+      if ((MODEL_STRATEGY !== 'current' || observeModelRow) && simple && !openers.length &&
           (summaryOnly || top.every(row => simple.contains(row)))) {
         const toggle = simple.querySelector('[data-model-picker-view-toggle]');
         if (toggle && isVisibleElement(toggle)) return { toggle };
+        return {};
       }
       const exact = row => targetIsGpt6
         ? row.textContent?.trim() === 'GPT-6'
         : namedGpt6Matches(row.textContent);
       const matches = top.filter(exact);
       const observation = rows => {
-        const selected = rows.filter(row => row.getAttribute('aria-checked') === 'true');
+        const selected = rows.filter(row => rowState(row) === 'true');
         const label = selected.length === 1 ? selected[0].textContent.trim() : '';
         return isGpt6ModelLabel(label) || (targetIsNamedGpt6 && namedGpt6Matches(label)) ? '' : label;
       };
       if (openers.length > 1) return {};
-      const older = openers[0];
-      let rows = top;
-      if (older) {
-        const controlled = older.getAttribute('aria-controls');
-        const submenus = visible(document, '[role="menu"]').filter(root =>
-          root !== menu && (controlled ? root.id === controlled :
-            (older.id && root.getAttribute('aria-labelledby') === older.id) || older.contains(root)));
+      const rows = [...top];
+      const visited = new Set([menu]);
+      let opener = openers[0];
+      let inspectedOlder = false;
+      const inspected = new Set();
+      // Follow only owned portals, including Advanced → Model → Older models.
+      while (opener) {
+        const controlled = opener.getAttribute('aria-controls');
+        const submenus = visible(document, modelRootSelector).filter(root =>
+          controlled ? root.id === controlled :
+            (opener.id && root.getAttribute('aria-labelledby') === opener.id) || opener.contains(root));
         if (submenus.length > 1) return {};
-        if (submenus.length) {
-          const nested = radios(submenus[0]).filter(row => row.closest('[role="menu"]') === submenus[0]);
-          if (!matches.length) matches.push(...nested.filter(exact));
-          rows = [...top, ...nested];
-        } else if (!matches.length) {
-          return { opener: older, observed: observation(top) };
-        } else if (older.getAttribute('aria-expanded') === 'true') return {};
-      } else if (!top.length) {
-        if (findModelSubmenuOpener(menu)) return null;
+        const child = submenus[0];
+        if (!child) {
+          if (!matches.length) return { opener, observed: observation(rows) };
+          if (opener.getAttribute('aria-expanded') === 'true') return {};
+          break;
+        }
+        if (visited.has(child)) return {};
+        visited.add(child);
+        inspected.add(opener);
+        inspectedOlder ||= isOlderModels(opener);
+        const nested = radios(child).filter(row => row.closest(modelRootSelector) === child);
+        matches.push(...nested.filter(exact));
+        rows.push(...nested);
+        const more = visible(child, SUBMENU_OPENER_SELECTOR).filter(item =>
+          item.closest(modelRootSelector) === child && isOlderModels(item));
+        if (more.length > 1) return {};
+        opener = more[0];
+      }
+      if (!rows.length && !openers.length) {
         const toggle = menu.querySelector('[data-model-picker-view-toggle]');
         if (toggle && isVisibleElement(toggle)) return { toggle };
         return null;
       }
+      if (rows.some(row => rowState(row) === 'conflict')) return {};
       if (!matches.length && targetIsGpt6) {
-        matches.push(...rows.filter(row => gpt6RadioMatches(row, menu, Boolean(older))));
+        // Unknown submenu labels can hide an explicit version. Do not guess at Latest.
+        for (const root of visited) {
+          if (visible(root, SUBMENU_OPENER_SELECTOR).some(item =>
+            !inspected.has(item) && !containsPickerWord(pickerNodeLabel(item), EFFORT_WORDS))) return {};
+        }
+        matches.push(...rows.filter(row => gpt6RadioMatches(row, menu, inspectedOlder)));
       }
       if (matches.length !== 1) return { observed: observation(rows) };
       const row = matches[0];
-      const checked = rows.filter(item => item.getAttribute('aria-checked') === 'true');
+      const checked = rows.filter(item => rowState(item) === 'true');
       readSimpleBadge(menu);
       const versions = [simpleBadge, getButtonLabel(), clickedTargetOption ? '' : initialButtonLabel];
       const namedConflict = targetIsNamedGpt6 && versions.some(conflictsWithGpt6Target);
       return { row, observed: observation(rows), verified: checked.length === 1 && checked[0] === row &&
-        !namedConflict && (!targetIsGpt6 || gpt6RadioMatches(row, menu, Boolean(older))) };
+        !namedConflict && (!targetIsGpt6 || gpt6RadioMatches(row, menu, inspectedOlder)) };
     };
     const getResolvedLabel = (observedOptionLabel = '') => {
       if (MODEL_STRATEGY === 'current' && findModelButton()?.getAttribute?.('aria-expanded') === 'true') {
@@ -935,7 +998,7 @@ function buildModelSelectionExpression(
         (wantsPro && hasProComposerPill() ? 'Pro' : '')
       );
     };
-    if (MODEL_STRATEGY === 'current') {
+    if (MODEL_STRATEGY === 'current' && !observeModelRow) {
       const currentLabel = getResolvedLabel('') || null;
       return {
         status: 'already-selected',
@@ -1032,18 +1095,6 @@ function buildModelSelectionExpression(
       return COMPOSER_SIGNAL_INCLUDES.some((token) => token && signal.includes(token));
     };
     const activeSelectionMatchesTarget = () => {
-      if (targetIsNamedGpt6) {
-        const checked = findCheckedAdvancedModelRadio();
-        if (checked) return !hasConflictingRadio(checked, findUnifiedPickerMenu()) && namedGpt6Matches(checked.textContent ?? '');
-        return namedGpt6Matches(getButtonLabel());
-      }
-      if (targetIsGpt6) {
-        const checkedAdvancedRadio = findCheckedAdvancedModelRadio();
-        if (checkedAdvancedRadio) {
-          return gpt6RadioMatches(checkedAdvancedRadio, findUnifiedPickerMenu());
-        }
-        return gpt6ButtonSelected();
-      }
       if (advancedModelSignalMatchesTarget()) {
         return true;
       }
@@ -1068,14 +1119,21 @@ function buildModelSelectionExpression(
       return currentComposerSignal !== previousComposerSignal;
     };
 
-    const openVersionMenu = button.getAttribute?.('aria-expanded') === 'true' && modelViewChoice(findVersionMenu());
-    if (!openVersionMenu && activeSelectionMatchesTarget()) {
+    // Default can display the exact same model and effort as an explicit selection.
+    if (!requireModelRow && activeSelectionMatchesTarget()) {
       return { status: 'already-selected', label: getResolvedLabel() };
     }
 
     let lastPointerClick = 0;
     const pointerClick = () => {
-      if (dispatchClickSequence(findModelButton())) {
+      const trigger = findModelButton();
+      if (requireModelRow && trigger?.getAttribute?.('data-testid') === 'model-switcher-dropdown-button' &&
+          trigger.getAttribute('aria-expanded') !== 'true') {
+        legacyTrigger = trigger;
+        priorMenus = new Set(Array.from(document.querySelectorAll(modelRootSelector)).filter(isVisibleElement));
+        openedMenu = null;
+      }
+      if (dispatchClickSequence(trigger)) {
         lastPointerClick = performance.now();
       }
     };
@@ -1118,15 +1176,6 @@ function buildModelSelectionExpression(
     };
 
     const scoreOption = (normalizedText, testid, node, menu) => {
-      if (targetIsNamedGpt6) return namedGpt6Matches(node?.textContent ?? '') ? 2000 : 0;
-      // Assign a score to every node so we can pick the most likely match without brittle equality checks.
-      // GPT-6 also has legacy localized labels. Match the documented labels
-      // exactly instead of falling through to generic scoring, which could select Sol.
-      if (targetIsGpt6) {
-        if (!gpt6RadioMatches(node, menu)) return 0;
-        // Prefer the canonical model name when both rollout names are present.
-        return (node.textContent ?? '').trim() === 'GPT-6' ? 2000 : 1900;
-      }
       if (!normalizedText && !testid) {
         return 0;
       }
@@ -1635,13 +1684,21 @@ function buildModelSelectionExpression(
         }
       };
 
-      // Open once and wait a tick before first scan.
-      if (button.getAttribute?.('aria-expanded') !== 'true') pointerClick();
       const openDelay = () => new Promise((r) => setTimeout(r, INITIAL_WAIT_MS));
+      const openPicker = async () => {
+        // An already-open, unlinked legacy menu has no ownership evidence yet.
+        if (requireModelRow && button.getAttribute?.('data-testid') === 'model-switcher-dropdown-button' &&
+            button.getAttribute('aria-expanded') === 'true' && !button.getAttribute('aria-controls') && !findVersionMenu()) {
+          pointerClick();
+          await openDelay();
+        }
+        if (button.getAttribute?.('aria-expanded') !== 'true') pointerClick();
+        await openDelay();
+      };
       const finishSelection = async (status, label) => {
         closeMenu();
         // The open trigger can hide a version mismatch behind "Select effort".
-        if (targetIsGpt6 || targetIsNamedGpt6) {
+        if (requireModelRow) {
           await openDelay();
           if (conflictsWithGpt6Target(getButtonLabel())) {
             resolve({ status: 'option-not-found' });
@@ -1653,6 +1710,7 @@ function buildModelSelectionExpression(
       let initialized = false;
       const attempt = async () => {
         if (performance.now() - start > MAX_WAIT_MS) {
+          if (requireModelRow && button.getAttribute?.('aria-expanded') === 'true') closeMenu();
           resolve({
             status: 'option-not-found',
             hint: { temporaryChat: detectTemporaryChat(), availableOptions: collectAvailableOptions() },
@@ -1661,12 +1719,14 @@ function buildModelSelectionExpression(
         }
         if (!initialized) {
           initialized = true;
-          await openDelay();
+          await openPicker();
         }
         ensureMenuOpen();
         const choice = modelViewChoice(findVersionMenu());
-        if (choice || inModelView) {
-          if (!choice?.toggle) inModelView = true;
+        // A delayed model list must never fall through to fuzzy menu, badge or dialog matching.
+        // A strict resume may open the list but cannot click a model.
+        if (requireModelRow) {
+          if (choice && !choice.toggle) inModelView = true;
           if (choice?.verified) {
             return finishSelection(clickedTargetOption ? 'switched' : 'already-selected', getOptionLabel(choice.row));
           }
@@ -1675,8 +1735,12 @@ function buildModelSelectionExpression(
           } else if (choice?.toggle) {
             // The model list replaces the simple view and its version badge.
             readSimpleBadge(findUnifiedPickerMenu());
-            dispatchClickSequence(choice.toggle);
-          } else if (choice?.row && !clickedTargetOption && choice.row.getAttribute('aria-checked') === 'false') {
+            if (choice.toggle.getAttribute('aria-expanded') !== 'true') dispatchClickSequence(choice.toggle);
+          } else if (observeModelRow && choice && !choice.opener) {
+            closeMenu();
+            resolve({ status: 'option-not-found' });
+            return;
+          } else if (!observeModelRow && choice?.row && !clickedTargetOption && rowState(choice.row) === 'false') {
             clickedTargetOption = true;
             simpleBadge = '';
             dispatchClickSequence(choice.row);
@@ -2023,6 +2087,7 @@ function buildModelMatchersLiteral(targetModel: string): {
 export function buildModelSelectionExpressionForTest(
   targetModel: string,
   strategy: BrowserModelStrategy = "select",
+  strictFollowup = false,
 ): string {
-  return buildModelSelectionExpression(targetModel, strategy);
+  return buildModelSelectionExpression(targetModel, strategy, strictFollowup);
 }

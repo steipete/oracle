@@ -17,14 +17,20 @@ const evaluateImmediateModelSelectionExpression = (
   composerLabel = "",
   proPillLabel = "",
   modernCheckedModel?: string,
+  strategy: "select" | "current" = "select",
 ): unknown => {
-  const expression = buildModelSelectionExpressionForTest(targetModel);
+  const expression = buildModelSelectionExpressionForTest(targetModel, strategy);
   const modelButton = {
     textContent: modernCheckedModel ? `Thinking effortThinking effort${buttonLabel}` : buttonLabel,
     innerText: buttonLabel,
     id: modernCheckedModel ? "current-model-trigger" : "",
   };
-  const currentRadio = modernCheckedModel ? { textContent: modernCheckedModel } : null;
+  const currentRadio = modernCheckedModel
+    ? {
+        textContent: modernCheckedModel,
+        getAttribute: (name: string) => (name === "aria-checked" ? "true" : null),
+      }
+    : null;
   const currentMenu = modernCheckedModel
     ? {
         getAttribute: (name: string) => (name === "aria-labelledby" ? modelButton.id : null),
@@ -125,6 +131,9 @@ const evaluateMenuModelSelectionExpression = async (
     }
 
     querySelector(selector: string): FakeElement | null {
+      if (selector.startsWith('[role="menuitemradio"]')) {
+        return this.children.find((item) => item.getAttribute("role") === "menuitemradio") ?? null;
+      }
       if (selector.includes("model-switcher-")) {
         return (
           this.children.find((child) =>
@@ -136,11 +145,14 @@ const evaluateMenuModelSelectionExpression = async (
     }
 
     querySelectorAll(_selector: string): FakeElement[] {
+      if (_selector.includes("aria-haspopup")) return [];
+      if (_selector.startsWith('[role="menuitemradio"]'))
+        return this.children.filter((item) => item.getAttribute("role") === "menuitemradio");
       return [...this.children];
     }
 
-    closest(_selector: string): FakeElement | null {
-      return null;
+    closest(selector: string): FakeElement | null {
+      return selector.startsWith('[role="menu"]') ? menu : null;
     }
 
     override dispatchEvent(event: unknown): boolean {
@@ -162,6 +174,7 @@ const evaluateMenuModelSelectionExpression = async (
   const expression = buildModelSelectionExpressionForTest(targetModel);
   const modelButton = new FakeElement("ChatGPT", {
     "data-testid": "model-switcher-dropdown-button",
+    "aria-controls": "model-menu",
   });
   const options = Array.isArray(option) ? option : [option];
   const modelOptions = options.map(
@@ -192,6 +205,7 @@ const evaluateMenuModelSelectionExpression = async (
     { role: "menu" },
     modelOptions,
   );
+  Object.assign(menu, { id: "model-menu" });
   const menus = [...extraMenus, menu];
   const documentStub = {
     querySelector: (selector: string) => {
@@ -1373,15 +1387,22 @@ describe("browser model selection matchers", () => {
     },
   );
 
-  it.each(["GPT-6", "Latest"])("accepts a GPT-6 composer pill for target %s", (target) => {
-    expect(evaluateImmediateModelSelectionExpression(target, "6 Pro")).toEqual({
-      status: "already-selected",
-      label: "GPT-6",
-    });
-  });
+  it.each(["GPT-6", "Latest"])(
+    "observes a GPT-6 composer pill for current strategy with target %s",
+    (target) => {
+      expect(
+        evaluateImmediateModelSelectionExpression(target, "6 Pro", "", "", undefined, "current"),
+      ).toEqual({
+        status: "already-selected",
+        label: "GPT-6",
+      });
+    },
+  );
 
   it("verifies the current hidden-measurement picker from its checked Latest radio", () => {
-    expect(evaluateImmediateModelSelectionExpression("GPT-6", "Pro", "", "", "Latest")).toEqual({
+    expect(
+      evaluateImmediateModelSelectionExpression("GPT-6", "Pro", "", "", "Latest", "current"),
+    ).toEqual({
       status: "already-selected",
       label: "Latest",
     });
@@ -1390,7 +1411,9 @@ describe("browser model selection matchers", () => {
   it.each(["GPT-6", "Latest"])(
     "verifies the GPT-6 radio for target %s with an effort-only pill",
     (target) => {
-      expect(evaluateImmediateModelSelectionExpression(target, "Pro", "", "", "GPT-6")).toEqual({
+      expect(
+        evaluateImmediateModelSelectionExpression(target, "Pro", "", "", "GPT-6", "current"),
+      ).toEqual({
         status: "already-selected",
         label: "GPT-6",
       });
@@ -2371,9 +2394,30 @@ describe("ensureModelSelection composer-pill wait", () => {
 });
 
 describe("current public Work model fixtures", () => {
+  it("refuses an unverified flat option even if the click changes the badge", async () => {
+    await expect(
+      evaluateMenuModelSelectionExpression("GPT-6.3 Astra", { label: "GPT-6.3 Astra" }),
+    ).resolves.toMatchObject({ status: "option-not-found" });
+  });
+  it("keeps explicit earlier Pro versions separate from the current Pro alias", () => {
+    expect(evaluateImmediateModelSelectionExpression("GPT-5.3 Pro", "GPT-5.3 Pro")).toMatchObject({
+      status: "already-selected",
+    });
+  });
+  it("does not confuse a named Pro effort with a legacy Pro model", () => {
+    expect(() => assertResolvedModelSelectionForTest("GPT-5.5 Pro", "6.3 Astra Pro")).toThrow();
+    expect(evaluateImmediateModelSelectionExpression("pro", "6 Pro")).toBeInstanceOf(Promise);
+  });
   it.each(["Max", "Pro"])("verifies named models with a %s effort suffix", async (effort) => {
     const label = `6.2 Astra ${effort}`;
-    const result = evaluateImmediateModelSelectionExpression("GPT-6.2 Astra", label);
+    const result = evaluateImmediateModelSelectionExpression(
+      "GPT-6.2 Astra",
+      label,
+      "",
+      "",
+      undefined,
+      "current",
+    );
     expect(result).toMatchObject({ status: "already-selected", label });
     for (const strategy of ["select", "strict"] as const) {
       const runtime = {

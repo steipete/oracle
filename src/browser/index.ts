@@ -1172,7 +1172,7 @@ function createTurnSubmitter(
         throw new Error("Chrome DOM domain unavailable while uploading attachments.");
       }
       attachmentNavigationUrl = await raceWithDisconnect(captureComposerNavigationUrl(Runtime));
-      await clearComposerAttachments(Runtime, 5_000, logger);
+      await clearComposerAttachments(Runtime, 5_000, logger, attachmentExpectations);
       for (const [attachmentIndex, attachment] of submissionAttachments.entries()) {
         await raceWithDisconnect(assertComposerPlusStayedInPlace(Runtime, attachmentNavigationUrl));
         logger(`Uploading attachment: ${attachment.displayPath}`);

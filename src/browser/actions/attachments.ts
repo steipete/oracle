@@ -11,7 +11,7 @@ import { logDomFailure } from "../domDebug.js";
 import { BrowserAutomationError } from "../../oracle/errors.js";
 import { transferAttachmentViaDataTransfer } from "./attachmentDataTransfer.js";
 import { buildAttachmentProgressExpression } from "./attachmentProgress.js";
-import { buildActiveComposerRootExpression } from "./composerRoot.js";
+import { buildActiveComposerScopeExpression, composerControlVisible } from "./composerRoot.js";
 import {
   assertComposerPlusStayedInPlace,
   assertComposerNavigationSnapshot,
@@ -846,15 +846,169 @@ export async function uploadAttachmentFile(
   throw new Error("Attachment did not register with the ChatGPT composer in time.");
 }
 
+export interface AttachmentReadyExpectation {
+  name: string;
+  generatedBundle?: boolean;
+}
+
+export type AttachmentReadyInput = string | AttachmentReadyExpectation;
+
+export function buildAttachmentReadyExpression(
+  attachmentNames: AttachmentReadyInput[],
+  check: "send" | "residual" = "send",
+): string {
+  const attachmentExpectations = attachmentNames.map((attachment) => {
+    const name = typeof attachment === "string" ? attachment : attachment.name;
+    const normalized = name.toLowerCase().replace(/\s+/g, " ").trim();
+    const generatedBundle = typeof attachment === "object" && attachment.generatedBundle === true;
+    return {
+      name: normalized,
+      stem: normalized.replace(/\.[a-z0-9]{1,10}$/i, ""),
+      namePattern: buildAttachmentNamePattern(normalized, generatedBundle)?.source ?? "",
+      generatedBundle,
+    };
+  });
+  const namesLiteral = JSON.stringify(attachmentExpectations);
+  return `(() => {
+    const expected = ${namesLiteral};
+    const normalize = (value) => String(value || '').toLowerCase().replace(/\\s+/g, ' ').trim();
+    const matchesExpected = (value, item) => {
+      const text = normalize(value);
+      if (!text) return false;
+      const namePattern = item.namePattern ? new RegExp(item.namePattern, 'iu') : null;
+      if (
+        namePattern &&
+        String(value || '').split('\\n').some((candidate) => namePattern.test(normalize(candidate)))
+      ) {
+        return true;
+      }
+      if (text.includes('…') || text.includes('...')) {
+        const marker = text.includes('…') ? '…' : '...';
+        const [prefixRaw, suffixRaw] = text.split(marker);
+        const prefix = normalize(prefixRaw);
+        const suffix = normalize(suffixRaw);
+        const prefixParts = prefix.split(' ').filter(Boolean);
+        const suffixParts = suffix.split(' ').filter(Boolean);
+        const prefixCandidates = prefixParts.map((_, index) => prefixParts.slice(index).join(' '));
+        const suffixCandidates = suffixParts.map((_, index) =>
+          suffixParts.slice(0, suffixParts.length - index).join(' '),
+        );
+        if (prefixCandidates.length === 0 || suffixCandidates.length === 0) return false;
+        const targets = [item.name, item.stem && item.stem.length >= 4 ? item.stem : ''].filter(Boolean);
+        return targets.some((target) => {
+          return prefixCandidates.some((prefixPart) =>
+            suffixCandidates.some((suffixPart) => {
+              const strongEnough =
+                suffixPart.length >= 2 &&
+                (prefixPart.length >= 3 || (prefixPart.length >= 2 && suffixPart.length >= 4));
+              return strongEnough && target.startsWith(prefixPart) && target.endsWith(suffixPart);
+            }),
+          );
+        });
+      }
+      return false;
+    };
+    // Restrict to attachment affordances; never scan generic div/span nodes (prompt text can contain the file name).
+    const attachmentSelectors = [
+      // Current ChatGPT file tiles expose the filename through a role-group aria label.
+      '[role="group"][aria-label]',
+      '[data-testid*="chip"]',
+      '[data-testid*="attachment"]',
+      '[data-testid*="upload"]',
+      '[data-testid*="file"]',
+      '[aria-label*="Remove file"]',
+      'button[aria-label*="Remove file"]',
+      '[aria-label*="remove file"]',
+      'button[aria-label*="remove file"]',
+      '[aria-label*="Remove attachment"]',
+      'button[aria-label*="Remove attachment"]',
+      '[aria-label*="remove attachment"]',
+      'button[aria-label*="remove attachment"]',
+      // ChatGPT also renders uploaded tiles as a bare "Remove <filename>" button.
+      'button[aria-label^="Remove "]',
+    ];
+    const scope = ${buildActiveComposerScopeExpression()};
+    if (!scope) return false;
+    const composer = scope.root;
+    // Labels may be on the chip or its wrapper. Exclude the editor and its ancestors.
+    const collectOwnLabelHaystack = (node) => {
+      if (!node) return '';
+      const pieces = [];
+      const pushAttrs = (el) => {
+        if (!el || typeof el.getAttribute !== 'function') return;
+        for (const attr of ['aria-label', 'title', 'data-testid', 'data-tooltip', 'data-tooltip-content']) {
+          const v = el.getAttribute(attr);
+          if (v) pieces.push(v);
+        }
+      };
+      const pushText = (el) => {
+        if (!el) return;
+        const text = (el.innerText ?? el.textContent ?? '').trim();
+        if (text) pieces.push(text);
+      };
+      pushAttrs(node);
+      pushText(node);
+      return pieces.join('\\n').toLowerCase();
+    };
+    const collectLabelHaystack = (node) => {
+      if (!node) return '';
+      const pieces = [collectOwnLabelHaystack(node)];
+      const push = (el) => {
+        if (!el || el === composer || !scope.contains(el) || el.querySelector?.('textarea,[contenteditable="true"]')) return;
+        const text = collectOwnLabelHaystack(el);
+        if (text) pieces.push(text);
+      };
+      const parent = node.parentElement;
+      push(parent);
+      const grandparent = parent?.parentElement;
+      push(grandparent);
+      return pieces.join('\\n').toLowerCase();
+    };
+    const chipNodes = scope.query(attachmentSelectors.join(','))
+      .filter(node => node instanceof HTMLElement && !node.closest('textarea,[contenteditable="true"]') &&
+        !node.querySelector('textarea,[contenteditable="true"]'));
+    const chipLabels = chipNodes.map((node) => {
+      // Bare filename labels stand alone; generic controls need the adjacent chip's text.
+      const removeLabel = node.tagName?.toLowerCase() === 'button'
+        ? node.getAttribute('aria-label') || ''
+        : '';
+      return /^remove /i.test(removeLabel) && !/^remove (?:attachment|file|image|photo)$/i.test(removeLabel)
+        ? removeLabel.toLowerCase()
+        : collectLabelHaystack(node);
+    });
+    // Before assignment, even one existing match is unsafe, including during an upload.
+    if (${check === "residual"}) return expected.some(item => chipLabels.some(label => matchesExpected(label, item)));
+    const uploadEvidence = ${buildAttachmentEvidenceExpression(attachmentExpectations.map((item) => item.name))};
+    const chipsReady = (() => {
+      const used = new Set();
+      return expected.every((item, expectedIndex) => {
+        if (uploadEvidence[expectedIndex]) return true;
+        const index = chipLabels.findIndex((label, candidateIndex) =>
+          !used.has(candidateIndex) && matchesExpected(label, item),
+        );
+        if (index === -1) return false;
+        used.add(index);
+        return true;
+      });
+    })();
+    const inputs = scope.query('input[type="file"]');
+    const inputsReady = expected.every(item => inputs.some(el =>
+      el instanceof HTMLInputElement && Array.from(el.files || []).some(file => matchesExpected(file?.name, item))
+    ));
+    return (chipsReady || inputsReady) && !${buildAttachmentProgressExpression()};
+  })()`;
+}
+
 export async function clearComposerAttachments(
   Runtime: ChromeClient["Runtime"],
   timeoutMs: number,
   logger?: BrowserLogger,
+  pending: AttachmentReadyInput[] = [],
 ): Promise<void> {
   const deadline = Date.now() + Math.max(0, timeoutMs);
   const expression = `(() => {
     ${buildAttachmentEvidenceExpression([], "clear")};
-    const scope = ${buildActiveComposerRootExpression()};
+    const scope = ${buildActiveComposerScopeExpression({ cleanup: true })};
     const removeSelectors = [
       '[aria-label="Remove file"]',
       'button[aria-label="Remove file"]',
@@ -881,7 +1035,7 @@ export async function clearComposerAttachments(
       );
     };
     const removeButtons = scope
-      ? Array.from(scope.querySelectorAll(removeSelectors.join(','))).filter(visible).filter(isRemoveControl)
+      ? scope.query(removeSelectors.join(',')).filter(visible).filter(isRemoveControl)
       : [];
     for (const button of removeButtons.slice(0, 20)) {
       try {
@@ -892,13 +1046,28 @@ export async function clearComposerAttachments(
         button.click();
       } catch {}
     }
-    const chipCount = removeButtons.length;
-    const inputs = scope ? Array.from(scope.querySelectorAll('input[type="file"]')) : [];
+    let chipCount = removeButtons.length;
+    const inputs = scope ? scope.query('input[type="file"]') : [];
     let inputCount = 0;
     for (const input of inputs) {
       if (!(input instanceof HTMLInputElement)) continue;
       inputCount += Array.from(input.files || []).length;
       try { input.value = ''; } catch {}
+    }
+    // Never reuse a stale sibling file as proof of a new assignment. Readiness
+    // can see more than we may safely clear, so wait or abort on residual files.
+    if (!chipCount && !inputCount) {
+      const active = ${buildActiveComposerScopeExpression()};
+      if (active) {
+        const cards = '[aria-label^="Remove file" i],[aria-label^="Remove attachment" i],[aria-label^="Remove image" i],[aria-label^="Remove photo" i],button[aria-label$=" を削除"],[data-testid*="attachment-chip"],[data-testid*="file-card"]';
+        chipCount = active.query(cards).filter(node => visible(node) && isRemoveControl(node) &&
+          !node.closest('textarea,[contenteditable="true"]') &&
+          !node.querySelector('textarea,[contenteditable="true"]') &&
+          (!scope || !scope.contains(node) || node.matches('[data-testid*="attachment-chip"],[data-testid*="file-card"]'))).length;
+        if (!chipCount && ${pending.length ? buildAttachmentReadyExpression(pending, "residual") : "false"}) chipCount = 1;
+        inputCount = active.query('input[type="file"]').reduce((count, input) =>
+          count + (input.files?.length ?? 0), 0);
+      }
     }
     const hadAttachments = chipCount > 0 || inputCount > 0;
     return { removeClicks: removeButtons.length, chipCount, inputCount, hadAttachments };
@@ -952,22 +1121,20 @@ export async function waitForAttachmentCompletion(
     // Use the same visible editor scope as the final send guard. A foreign
     // form's disabled send control or a stale file card must not decide whether
     // the active composer completed its upload.
-    const composerRoot = ${buildActiveComposerRootExpression()};
-    if (!composerRoot) {
+    const scope = ${buildActiveComposerScopeExpression()};
+    if (!scope) {
       return { state: 'missing', uploading: false, filesAttached: false, attachedNames: [], inputNames: [], fileCount: 0, confirmedNames: [] };
     }
-    const composerScope = composerRoot;
+    const {root: composerRoot, query} = scope;
     let button = null;
-    let hasSendControl = false;
+    let hasSendControl = scope.ambiguousSend ?? false;
     for (const selector of ${JSON.stringify(SEND_BUTTON_SELECTORS)}) {
-      const candidates = Array.from(composerRoot.querySelectorAll(selector)).filter(node => node instanceof HTMLElement);
-      hasSendControl ||= candidates.length > 0;
-      button = candidates.find(node => {
-        const rect = node.getBoundingClientRect();
-        const style = window.getComputedStyle(node);
-        return rect.width > 0 && rect.height > 0 && style.display !== 'none' && style.visibility !== 'hidden';
-      }) ?? null;
-      if (button) break;
+      const candidates = query(selector);
+      if (!candidates.length) continue;
+      hasSendControl = true;
+      // Final activation also uses the first exact match, including while hidden.
+      button = (${composerControlVisible})(candidates[0]) ? candidates[0] : null;
+      break; // A weaker selector must not override a hidden primary Send.
     }
     // A hidden control is still present but unavailable. Keep waiting even if
     // no upload spinner is rendered; only a genuinely absent Send may use the
@@ -978,7 +1145,7 @@ export async function waitForAttachmentCompletion(
         button.getAttribute('data-disabled') === 'true' ||
         window.getComputedStyle(button).pointerEvents === 'none'
       : null;
-    const uploading = ${buildAttachmentProgressExpression("composerRoot")};
+    const uploading = ${buildAttachmentProgressExpression()};
     const attachmentChipSelectors = [
       '[data-testid*="chip"]',
       '[data-testid*="attachment"]',
@@ -989,32 +1156,29 @@ export async function waitForAttachmentCompletion(
     ];
     // Older chip layouts expose the filename on a surrounding element.
     // Never follow that fallback beyond the active composer.
-    const surroundingText = node => {
-      const parent = node.parentElement?.parentElement;
-      return parent && composerScope.contains(parent) ? parent.innerText ?? '' : '';
+    const surroundingText = parent => {
+      if (!parent || parent === composerRoot || !scope.contains(parent) ||
+          parent.querySelector('textarea,[contenteditable="true"]')) return '';
+      return parent.innerText ?? '';
     };
     const attachedNames = [];
     for (const selector of attachmentChipSelectors) {
-      for (const node of Array.from(composerScope.querySelectorAll(selector))) {
-        if (!node) continue;
+      for (const node of query(selector)) {
+        if (!(node instanceof HTMLElement) || node.closest('textarea,[contenteditable="true"]') ||
+            node.querySelector('textarea,[contenteditable="true"]')) continue;
         const text = node.textContent ?? '';
         const aria = node.getAttribute?.('aria-label') ?? '';
         const title = node.getAttribute?.('title') ?? '';
-        const parentText = surroundingText(node);
-        for (const value of [text, aria, title, parentText]) {
+        const row = node.parentElement;
+        for (const value of [text, aria, title, surroundingText(row), surroundingText(row?.parentElement)]) {
           const normalized = value?.toLowerCase?.();
           if (normalized) attachedNames.push(normalized);
         }
       }
     }
-    const cardTexts = Array.from(composerScope.querySelectorAll('[aria-label*="Remove"]')).map((btn) =>
-      surroundingText(btn).toLowerCase(),
-    );
-    attachedNames.push(...cardTexts.filter(Boolean));
-
     const inputNames = [];
     // A selected file input in another form is not evidence for this prompt.
-    for (const input of Array.from(composerScope.querySelectorAll('input[type="file"]'))) {
+    for (const input of query('input[type="file"]')) {
       if (!(input instanceof HTMLInputElement) || !input.files?.length) continue;
       for (const file of Array.from(input.files)) {
         if (file?.name) inputNames.push(file.name.toLowerCase());
@@ -1056,16 +1220,9 @@ export async function waitForAttachmentCompletion(
       }
       return count;
     };
-    const fileCountScope =
-      composerScope && composerScope !== document && composerScope !== document.body
-        ? composerScope
-        : null;
-    const localFileCountNodes = fileCountScope
-      ? Array.from(fileCountScope.querySelectorAll(fileCountSelectors))
-      : [];
-    const fileCount = collectFileCount(localFileCountNodes);
+    const fileCount = collectFileCount(query(fileCountSelectors));
     const confirmed = ${buildAttachmentEvidenceExpression(expectedNormalized)};
-    const filesAttached = attachedNames.length > 0;
+    const filesAttached = attachedNames.length > 0 || confirmed.some(Boolean);
     return {
       state: button ? (disabled ? 'disabled' : 'ready') : (hasSendControl ? 'disabled' : 'missing'),
       uploading,

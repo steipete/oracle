@@ -1,12 +1,13 @@
 // Use the same composer-scoped signal at completion and immediately before send.
-export function buildAttachmentProgressExpression(composerExpression: string): string {
+export function buildAttachmentProgressExpression(): string {
   return String.raw`(() => {
-    const root = ${composerExpression};
-    if (!root || root === document || root === document.body) return false;
     // Text can name a file or describe a completed operation; only explicit state blocks sending.
     const selectors = ['[data-state="loading"]', '[data-state="uploading"]', '[data-state="pending"]', '[aria-busy="true"]', '[role~="progressbar"]', 'progress'];
-    const candidates = new Set(selectors.flatMap(selector => Array.from(root.querySelectorAll(selector))));
-    if (selectors.some(selector => root.matches?.(selector))) candidates.add(root);
+    const candidates = new Set(selectors.flatMap(selector => scope.query(selector)));
+    // The owning wrapper can be busy itself, without owning other live regions below it.
+    for (const node of scope.wrappers) {
+      if (selectors.some(selector => node.matches(selector))) candidates.add(node);
+    }
     return Array.from(candidates).some(node => {
       if (typeof node.getBoundingClientRect !== 'function') return false;
       // Non-editable widgets inside rich-text editors own their upload controls.

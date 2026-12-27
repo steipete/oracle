@@ -663,3 +663,31 @@ describe("prompt composer attachment expressions", () => {
     expect(evaluateAttachmentReadyExpression([fileName], document)).toBe(false);
   });
 });
+test("a composer-wide attachment marker cannot make prompt text look like a file", () => {
+  const editor = new FakeElement(
+    "div",
+    { id: "prompt-textarea", contenteditable: "true" },
+    [],
+    "Review missing.jpg",
+  );
+  const root = new FakeElement("div", { "data-testid": "composer-with-attachments" }, [editor]);
+  expect(evaluateAttachmentReadyExpression(["missing.jpg"], new FakeDocument([root]))).toBe(false);
+});
+
+test("an external Remove button cannot borrow filename text from the other form at Send", () => {
+  const form = new FakeElement("form", { id: "active" }, [
+    new FakeElement("textarea", { id: "prompt-textarea" }),
+  ]);
+  const remove = Object.assign(
+    new FakeElement("button", { form: "active", "aria-label": "Remove file" }),
+    { form },
+  );
+  Object.assign(form, { elements: [remove] });
+  const foreign = new FakeElement("form", {}, [
+    remove,
+    new FakeElement("span", {}, [], "missing.jpg"),
+  ]);
+  expect(
+    evaluateAttachmentReadyExpression(["missing.jpg"], new FakeDocument([form, foreign])),
+  ).toBe(false);
+});
