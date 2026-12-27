@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Browser: check uploads and Send in the active ChatGPT composer. Ignore other forms and wait for a hidden or disabled Send button to become available. Thanks @moeuu (#705).
 - Browser: verify the checked GPT-6 model even when Default shows a matching badge. Support Pro on the explicit GPT-6.3 Astra row when ChatGPT confirms it, including on Japanese Power sliders. API limits are unchanged. Thanks @kiyo-e (#704) and @liby (#661).
 - Browser: recover from a frozen ChatGPT tab during answers and Deep Research. Reattach to the saved conversation without sending the prompt again. Thanks @CandyButcher27 (#700).
 - Browser: find GPT-6 under Older models and verify its Power slider. Prefer the exact model over Latest and recognize Light on the six-position Power slider. Thanks @postoso (#659) and @alexph-dev (#647).

@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { ChromeClient } from "../types.js";
-import { buildActiveComposerRootExpression } from "./composerRoot.js";
+import { buildActiveComposerScopeExpression } from "./composerRoot.js";
 
 // Receipts live in the renderer: retaining the actual removal control, rather than
 // its label/count, lets every stage reject removed, replaced, or sent attachments.
@@ -33,9 +33,12 @@ export function buildAttachmentEvidenceExpression(
     if (action === 'read' && !globalThis[key]) return empty;
     const receipts = globalThis[key] ??= new Map();
     const visible = node => node instanceof HTMLElement && node.getBoundingClientRect().width > 0 && node.getBoundingClientRect().height > 0;
-    const composer = ${buildActiveComposerRootExpression()};
-    if (!composer) return action === 'read' ? empty : false;
-    const controls = () => Array.from(composer.querySelectorAll('[aria-label*="Remove" i],button[aria-label$=" を削除"]')).filter(node => {
+    const scope = ${buildActiveComposerScopeExpression()};
+    if (!scope) return action === 'read' ? empty : false;
+    // Keep the actual owner stable as a sibling toolbar appears or disappears.
+    const composer = scope.owner;
+    const selector = '[aria-label*="Remove" i],button[aria-label$=" を削除"]';
+    const controls = () => scope.query(selector).filter(node => {
       if (!visible(node) || node.closest('textarea,[contenteditable="true"]')) return false;
       const label = (node.getAttribute('aria-label') ?? '').toLowerCase();
       // Current Japanese cards have no test ID; only their scoped removal

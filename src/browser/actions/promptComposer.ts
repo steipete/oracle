@@ -18,16 +18,15 @@ import { logDomFailure } from "../domDebug.js";
 import {
   assertComposerNavigationSnapshot,
   assertComposerPlusStayedInPlace,
-  buildAttachmentNamePattern,
+  buildAttachmentReadyExpression,
+  type AttachmentReadyInput,
   composerNavigationIdentityFromUrl,
 } from "./attachments.js";
 import { buildComposerNavigationValidationExpression } from "./attachmentContext.js";
 import { buildClickDispatcher, clickTrustedPoint } from "./domEvents.js";
 import { stageAttachmentPrompt } from "./attachmentPrompt.js";
 import { BrowserAutomationError } from "../../oracle/errors.js";
-import { buildAttachmentEvidenceExpression } from "./attachmentEvidence.js";
-import { buildAttachmentProgressExpression } from "./attachmentProgress.js";
-import { buildActiveComposerRootExpression } from "./composerRoot.js";
+import { buildActiveComposerScopeExpression, composerControlVisible } from "./composerRoot.js";
 import {
   buildArchiveDispatchExpression,
   buildInstallCompletionAnnouncementExpression,
@@ -48,12 +47,7 @@ const ESCAPE_KEY_EVENT = {
   nativeVirtualKeyCode: 27,
 } as const;
 
-export interface AttachmentReadyExpectation {
-  name: string;
-  generatedBundle?: boolean;
-}
-
-type AttachmentReadyInput = string | AttachmentReadyExpectation;
+export type { AttachmentReadyExpectation } from "./attachments.js";
 
 export async function submitPrompt(
   deps: {
@@ -531,145 +525,6 @@ export async function warnIfChatListRateLimited(
   }
 }
 
-function buildAttachmentReadyExpression(attachmentNames: AttachmentReadyInput[]): string {
-  const attachmentExpectations = attachmentNames.map((attachment) => {
-    const name = typeof attachment === "string" ? attachment : attachment.name;
-    const normalized = name.toLowerCase().replace(/\s+/g, " ").trim();
-    const generatedBundle = typeof attachment === "object" && attachment.generatedBundle === true;
-    return {
-      name: normalized,
-      stem: normalized.replace(/\.[a-z0-9]{1,10}$/i, ""),
-      namePattern: buildAttachmentNamePattern(normalized, generatedBundle)?.source ?? "",
-      generatedBundle,
-    };
-  });
-  const namesLiteral = JSON.stringify(attachmentExpectations);
-  return `(() => {
-    const expected = ${namesLiteral};
-    const normalize = (value) => String(value || '').toLowerCase().replace(/\\s+/g, ' ').trim();
-    const matchesExpected = (value, item) => {
-      const text = normalize(value);
-      if (!text) return false;
-      const namePattern = item.namePattern ? new RegExp(item.namePattern, 'iu') : null;
-      if (
-        namePattern &&
-        String(value || '').split('\\n').some((candidate) => namePattern.test(normalize(candidate)))
-      ) {
-        return true;
-      }
-      if (text.includes('…') || text.includes('...')) {
-        const marker = text.includes('…') ? '…' : '...';
-        const [prefixRaw, suffixRaw] = text.split(marker);
-        const prefix = normalize(prefixRaw);
-        const suffix = normalize(suffixRaw);
-        const prefixParts = prefix.split(' ').filter(Boolean);
-        const suffixParts = suffix.split(' ').filter(Boolean);
-        const prefixCandidates = prefixParts.map((_, index) => prefixParts.slice(index).join(' '));
-        const suffixCandidates = suffixParts.map((_, index) =>
-          suffixParts.slice(0, suffixParts.length - index).join(' '),
-        );
-        if (prefixCandidates.length === 0 || suffixCandidates.length === 0) return false;
-        const targets = [item.name, item.stem && item.stem.length >= 4 ? item.stem : ''].filter(Boolean);
-        return targets.some((target) => {
-          return prefixCandidates.some((prefixPart) =>
-            suffixCandidates.some((suffixPart) => {
-              const strongEnough =
-                suffixPart.length >= 2 &&
-                (prefixPart.length >= 3 || (prefixPart.length >= 2 && suffixPart.length >= 4));
-              return strongEnough && target.startsWith(prefixPart) && target.endsWith(suffixPart);
-            }),
-          );
-        });
-      }
-      return false;
-    };
-    // Restrict to attachment affordances; never scan generic div/span nodes (prompt text can contain the file name).
-    const attachmentSelectors = [
-      // Current ChatGPT file tiles expose the filename through a role-group aria label.
-      '[role="group"][aria-label]',
-      '[data-testid*="chip"]',
-      '[data-testid*="attachment"]',
-      '[data-testid*="upload"]',
-      '[data-testid*="file"]',
-      '[aria-label*="Remove file"]',
-      'button[aria-label*="Remove file"]',
-      '[aria-label*="remove file"]',
-      'button[aria-label*="remove file"]',
-      '[aria-label*="Remove attachment"]',
-      'button[aria-label*="Remove attachment"]',
-      '[aria-label*="remove attachment"]',
-      'button[aria-label*="remove attachment"]',
-      // ChatGPT also renders uploaded tiles as a bare "Remove <filename>" button.
-      'button[aria-label^="Remove "]',
-    ];
-    const composer = ${buildActiveComposerRootExpression()};
-    if (!composer) return false;
-    // Labels may be on the chip or its wrapper. Exclude the editor and its ancestors.
-    const collectOwnLabelHaystack = (node) => {
-      if (!node) return '';
-      const pieces = [];
-      const pushAttrs = (el) => {
-        if (!el || typeof el.getAttribute !== 'function') return;
-        for (const attr of ['aria-label', 'title', 'data-testid', 'data-tooltip', 'data-tooltip-content']) {
-          const v = el.getAttribute(attr);
-          if (v) pieces.push(v);
-        }
-      };
-      const pushText = (el) => {
-        if (!el) return;
-        const text = (el.innerText ?? el.textContent ?? '').trim();
-        if (text) pieces.push(text);
-      };
-      pushAttrs(node);
-      pushText(node);
-      return pieces.join('\\n').toLowerCase();
-    };
-    const collectLabelHaystack = (node) => {
-      if (!node) return '';
-      const pieces = [collectOwnLabelHaystack(node)];
-      const push = (el) => {
-        if (!el || el === composer || el.querySelector?.('textarea,[contenteditable="true"]')) return;
-        const text = collectOwnLabelHaystack(el);
-        if (text) pieces.push(text);
-      };
-      const parent = node.parentElement;
-      push(parent);
-      const grandparent = parent?.parentElement;
-      push(grandparent);
-      return pieces.join('\\n').toLowerCase();
-    };
-    const chipNodes = Array.from(composer.querySelectorAll(attachmentSelectors.join(',')))
-      .filter(node => node instanceof HTMLElement && !node.closest('textarea,[contenteditable="true"]'));
-    const chipLabels = chipNodes.map((node) => {
-      // Bare filename labels stand alone; generic controls need the adjacent chip's text.
-      const removeLabel = node.tagName?.toLowerCase() === 'button'
-        ? node.getAttribute('aria-label') || ''
-        : '';
-      return /^remove /i.test(removeLabel) && !/^remove (?:attachment|file|image|photo)$/i.test(removeLabel)
-        ? removeLabel.toLowerCase()
-        : collectLabelHaystack(node);
-    });
-    const uploadEvidence = ${buildAttachmentEvidenceExpression(attachmentExpectations.map((item) => item.name))};
-    const chipsReady = (() => {
-      const used = new Set();
-      return expected.every((item, expectedIndex) => {
-        if (uploadEvidence[expectedIndex]) return true;
-        const index = chipLabels.findIndex((label, candidateIndex) =>
-          !used.has(candidateIndex) && matchesExpected(label, item),
-        );
-        if (index === -1) return false;
-        used.add(index);
-        return true;
-      });
-    })();
-    const inputs = Array.from(composer.querySelectorAll('input[type="file"]'));
-    const inputsReady = expected.every(item => inputs.some(el =>
-      el instanceof HTMLInputElement && Array.from(el.files || []).some(file => matchesExpected(file?.name, item))
-    ));
-    return (chipsReady || inputsReady) && !${buildAttachmentProgressExpression("composer")};
-  })()`;
-}
-
 export { buildAttachmentReadyExpression as buildAttachmentReadyExpressionForTest };
 
 async function attemptSendButton(
@@ -853,8 +708,10 @@ async function activateExactAttachmentSendButton(
     'form button[type="submit"][aria-label="送信"]',
   ];
   const findButton = `() => {
-    const root = ${buildActiveComposerRootExpression()};
-    return root ? ${JSON.stringify(exactSendSelectors)}.map(selector => root.querySelector(selector)).find(Boolean) : null;
+    const scope = ${buildActiveComposerScopeExpression()};
+    if (!scope || scope.ambiguousSend) return null;
+    const candidate = ${JSON.stringify(exactSendSelectors)}.map(selector => scope.query(selector)[0]).find(Boolean);
+    return (${composerControlVisible})(candidate) ? candidate : null;
   }`;
   const probe = await Runtime.evaluate({
     expression: `(() => {

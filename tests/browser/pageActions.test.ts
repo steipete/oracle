@@ -3672,27 +3672,27 @@ describe("waitForAttachmentVisible", () => {
 
 describe("waitForAttachmentCompletion", () => {
   test("keeps sidebar file-count labels outside the active composer scan", async () => {
-    const evaluate = vi.fn().mockResolvedValue({
-      result: {
-        value: {
-          state: "missing",
-          uploading: false,
-          filesAttached: true,
-          attachedNames: [],
-          inputNames: [],
-          fileCount: 0,
-        },
-      },
+    const document = new FakeDocument([
+      new FakeElement("aside", {}, [new FakeElement("button", { "aria-label": "80 files" })]),
+      new FakeElement("form", {}, [
+        new FakeElement("textarea", { id: "prompt-textarea" }),
+        new FakeElement("button", { "data-testid": "attachment-chip", "aria-label": "2 files" }),
+      ]),
+    ]);
+    const evaluate = vi.fn(async ({ expression }: { expression: string }) => {
+      const value = new Function(
+        "document",
+        "HTMLElement",
+        "HTMLInputElement",
+        "window",
+        `return ${expression};`,
+      )(document, FakeElement, FakeInputElement, { getComputedStyle: () => ({}) });
+      return { result: { value } };
     });
     const runtime = { evaluate } as unknown as ChromeClient["Runtime"];
 
     await expect(waitForAttachmentCompletion(runtime, 200)).resolves.toBeUndefined();
-
-    const call = evaluate.mock.calls[0]?.[0] as { expression?: string } | undefined;
-    const expression = String(call?.expression ?? "");
-    expect(expression).toContain("composerScope !== document");
-    expect(expression).toContain("composerScope !== document.body");
-    expect(expression).not.toContain("document.querySelectorAll(fileCountSelectors)");
+    expect((await evaluate.mock.results[0].value).result.value.fileCount).toBe(2);
   });
 
   test("resolves when composer ready", async () => {

@@ -168,3 +168,142 @@ describe("clearComposerAttachments", () => {
     expect(logger).toHaveBeenCalledWith(expect.stringContaining("Attachment cleanup timed out"));
   });
 });
+
+test("cleanup leaves a foreign form's selected file untouched beside a composer toolbar", async () => {
+  const f = fixture();
+  const foreign = new FakeElement("form", { id: "foreign" });
+  const input = Object.assign(new FakeInputElement([{ name: "foreign.txt" }]), {
+    form: foreign,
+    value: "selected",
+  });
+  input.setAttribute("form", "foreign");
+  f.form.remove();
+  f.document.body.append(foreign);
+  f.document.body.append(
+    new FakeElement("div", {}, [
+      f.form,
+      new FakeElement("div", { "data-testid": "composer-toolbar" }),
+      input,
+    ]),
+  );
+  await expect(clearComposerAttachments(f.runtime as never, 500)).resolves.toBeUndefined();
+  expect(input.value).toBe("selected");
+});
+test("cleanup still clears the known form when Send ownership is ambiguous", async () => {
+  const f = fixture();
+  f.form.querySelector('[data-testid="send-button"]')!.remove();
+  const { control } = f.addEnglishChip();
+  f.form.remove();
+  const toolbar = new FakeElement("div", { "data-testid": "composer-toolbar" }, [
+    new FakeElement("button", { "data-testid": "send-button" }),
+  ]);
+  const foreign = new FakeElement("form");
+  const other = f.addEnglishChip(foreign);
+  f.document.body.append(new FakeElement("div", {}, [f.form, foreign, toolbar]));
+  await clearComposerAttachments(f.runtime as never, 1000);
+  expect(control.click).toHaveBeenCalledOnce();
+  expect(other.control.click).not.toHaveBeenCalled();
+});
+test.each(["main", "div"])(
+  "a project file outside a marked composer in %s cannot be cleared",
+  async (parent) => {
+    const f = fixture();
+    f.form.remove();
+    const composer = new FakeElement("div", { "data-testid": "unified-composer" }, [f.form]);
+    const panel = new FakeElement("div", { "data-testid": "project-files" });
+    const other = f.addEnglishChip(panel);
+    f.document.body.append(new FakeElement(parent, {}, [composer, panel]));
+    await clearComposerAttachments(f.runtime as never, 1000);
+    expect(other.control.click).not.toHaveBeenCalled();
+  },
+);
+
+test("a form-less prompt in main cannot clear another upload panel", async () => {
+  const f = fixture();
+  f.form.remove();
+  const panel = new FakeElement("div", { "data-testid": "file-panel" });
+  const other = f.addEnglishChip(panel);
+  f.document.body.append(
+    new FakeElement("main", {}, [new FakeElement("textarea", { id: "prompt-textarea" }), panel]),
+  );
+  await clearComposerAttachments(f.runtime as never, 1000);
+  expect(other.control.click).not.toHaveBeenCalled();
+});
+
+test.each(["card", "input"])(
+  "a stale wrapped sibling %s blocks a fresh upload without being cleared",
+  async (kind) => {
+    vi.useFakeTimers();
+    try {
+      const f = fixture();
+      f.form.remove();
+      const holder = new FakeElement("div");
+      const input = Object.assign(new FakeInputElement([{ name: "report.pdf" }]), {
+        value: "selected",
+      });
+      const card = kind === "card" ? f.addEnglishChip(holder) : undefined;
+      if (card) card.control.setAttribute("aria-label", "Remove file: report.pdf");
+      else holder.append(input);
+      f.document.body.append(new FakeElement("div", {}, [f.form, holder]));
+      const blocked = expect(clearComposerAttachments(f.runtime as never, 1000)).rejects.toThrow(
+        /Existing attachments/,
+      );
+      await Promise.all([blocked, vi.advanceTimersByTimeAsync(1500)]);
+      if (card) expect(card.control.click).not.toHaveBeenCalled();
+      expect(input.value).toBe("selected");
+    } finally {
+      vi.useRealTimers();
+    }
+  },
+);
+
+test.each(["upload-chip", "attachment-preview", "file-tile"])(
+  "a stale %s with no Remove button cannot satisfy the next Send",
+  async (testId) => {
+    vi.useFakeTimers();
+    try {
+      const f = fixture();
+      f.form.remove();
+      const tile = new FakeElement("div", { "data-testid": testId }, [], "reference.jpg");
+      const holder = new FakeElement("div", {}, [tile]);
+      f.document.body.append(new FakeElement("div", {}, [f.form, holder]));
+      const blocked = expect(
+        clearComposerAttachments(f.runtime as never, 1000, undefined, [
+          { name: "other.md" },
+          { name: "reference.jpg" },
+        ]),
+      ).rejects.toThrow(/Existing attachments/);
+      await Promise.all([blocked, vi.advanceTimersByTimeAsync(1500)]);
+      expect(tile.isConnected).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  },
+);
+
+test("a sibling toolbar Remove action unrelated to the requested file does not block uploads", async () => {
+  const f = fixture();
+  f.form.remove();
+  const toolbar = new FakeElement("div", { "data-testid": "composer-toolbar" }, [
+    new FakeElement("button", { "aria-label": "Remove search" }),
+  ]);
+  f.document.body.append(new FakeElement("div", {}, [f.form, toolbar]));
+  await expect(
+    clearComposerAttachments(f.runtime as never, 500, undefined, ["reference.jpg"]),
+  ).resolves.toBeUndefined();
+});
+
+test.each(["composer-input", "composer-editor"])(
+  "clears the standalone %s before Send mounts",
+  async (testId) => {
+    const f = fixture();
+    f.form.remove();
+    const editor = new FakeElement("div", { "data-testid": testId }, [
+      new FakeElement("textarea", { id: "prompt-textarea" }),
+    ]);
+    const stale = f.addEnglishChip(editor);
+    f.document.body.append(editor);
+    await expect(clearComposerAttachments(f.runtime as never, 750)).resolves.toBeUndefined();
+    expect(stale.control.click).toHaveBeenCalledOnce();
+  },
+);
