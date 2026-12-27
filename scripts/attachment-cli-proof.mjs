@@ -40,6 +40,8 @@ const literalImageCases = new Set(
         "image-literal-image-ordinary",
         "image-literal-image-stem-ordinary",
         "image-literal-image-truncated-ordinary",
+        "image-literal-image-stemtruncated-ordinary",
+        "image-literal-image-stemtruncated-webp",
         "image-literal-image-truncated-webp",
         "image-literal-image-stem-webp",
         "image-literal-file-ordinary",
@@ -93,6 +95,8 @@ const imageCases = new Set([
   "image-pre-source-attribute-outside",
   "image-pre-source-attribute-unrecognized",
   "image-pre-source-scope-ambiguity",
+  "image-pre-source-scope-editor-entry",
+  "image-pre-source-scope-editor-exit",
   "image-pre-source-scope-outside",
   "image-pre-source-scope-unrecognized",
   "image-idle-source-gap",
@@ -268,7 +272,7 @@ if(mode.startsWith('image-pre-source-role-')){
  state.roleCandidateInitiallyNonActionable=roleCandidate.getAttribute('role')==='group';report();
 }
 if(mode.startsWith('image-pre-source-scope-')){
- scopeHolder=document.createElement('div');scopeCandidate=document.createElement('span');scopeCandidate.setAttribute('role','button');scopeCandidate.setAttribute('aria-label','Remove first.png');scopeCandidate.textContent='×';scopeHolder.append(scopeCandidate);document.querySelector(mode.endsWith('-outside')?'aside':'#chips').append(scopeHolder);state.scopeCandidateInitiallyNamed=scopeCandidate.hasAttribute('aria-label');report();
+ scopeHolder=document.createElement('div');if(mode.includes('-scope-editor-'))scopeHolder.setAttribute('contenteditable',mode.endsWith('-exit')?'true':'false');scopeCandidate=document.createElement('span');scopeCandidate.setAttribute('role','button');scopeCandidate.setAttribute('aria-label','Remove first.png');scopeCandidate.textContent='×';scopeHolder.append(scopeCandidate);document.querySelector(mode.endsWith('-outside')?'aside':'#chips').append(scopeHolder);state.scopeCandidateInitiallyNamed=scopeCandidate.hasAttribute('aria-label');report();
 }
 if(mode.startsWith('image-pre-source-attribute-')){
  const holder=document.createElement('div');if(!mode.endsWith('-unrecognized'))holder.dataset.testid='attachment-chip';if(mode.includes('-attribute-editor-'))holder.setAttribute('contenteditable',mode.endsWith('-exit')?'true':'false');
@@ -295,7 +299,7 @@ fileInput.onchange=async event=>{
    continue;
   }
   if(scopeHolder){
-   scopeHolder.setAttribute('data-testid',mode.endsWith('-unrecognized')?'other-pane':'attachment-chip');scopeHolder.removeAttribute('data-testid');state.scopeOnlyTransient=true;state.scopeCandidateStillConnected=scopeCandidate.isConnected;report();
+   scopeHolder.setAttribute('data-testid',mode.endsWith('-unrecognized')?'other-pane':'attachment-chip');scopeHolder.removeAttribute('data-testid');if(mode.includes('-scope-editor-')){scopeHolder.setAttribute('contenteditable',mode.endsWith('-exit')?'false':'true');state.scopeEditorChanged=true;}state.scopeOnlyTransient=true;state.scopeCandidateStillConnected=scopeCandidate.isConnected;report();
   }
   if(roleCandidate){roleCandidate.setAttribute('role','button');roleCandidate.setAttribute('role','group');state.roleOnlyTransient=true;state.roleCandidateStillConnected=roleCandidate.isConnected;report();}
   if(attributeCandidate){
@@ -488,8 +492,8 @@ fileInput.onchange=async event=>{
    if(mode.startsWith('image-literal-')){
     const newLiteralCase=mode.startsWith('image-literal-remove-')||mode.startsWith('image-literal-wrapper-')||mode.startsWith('image-literal-action-alias-');
     const relabel=()=>{if(mode.endsWith('-extra-webp')){const extra=document.createElement('button');extra.type='button';extra.setAttribute('aria-label','Remove first.webp');extra.textContent='×';tile.append(extra);state.actualAliasExtraRemove=true;report();}if(mode.endsWith('-webp'))rename(remove,mode.endsWith('-stripped-webp')?(mode.includes('-remove-')?'bg.webp':'first.webp'):file.name.replace(/\\.png$/,'.webp'));else if(mode.endsWith('-collision'))rename(remove,file.name.replace(/\\.png$/,'(1).png'));};
-    if(mode.includes('-stem-')||mode.includes('-truncated-')){
-      setTimeout(()=>{state.literalStemBeforeOwner=![...(globalThis.__oracleAttachmentEvidence?.values()??[])].some(e=>e.control===remove);rename(remove,mode.includes('-truncated-')?file.name.replace(/first\\.png$/,'fi…png'):file.name.replace(/\\.png$/,''));const until=Date.now()+5000;const confirmed=()=>{if([...(globalThis.__oracleAttachmentEvidence?.values()??[])].some(e=>e.control===remove)){state.literalStemOwnerConfirmed=true;report();if(mode.endsWith('-webp'))setTimeout(()=>rename(remove,file.name.replace(/\\.png$/,'.webp')),350);}else if(Date.now()<until)setTimeout(confirmed,20);};setTimeout(confirmed,20);},30);
+    if(mode.includes('-stem-')||mode.includes('-truncated-')||mode.includes('-stemtruncated-')){
+      setTimeout(()=>{state.literalStemBeforeOwner=![...(globalThis.__oracleAttachmentEvidence?.values()??[])].some(e=>e.control===remove);rename(remove,mode.includes('-stemtruncated-')?file.name.replace(/first\\.png$/,'fi…st'):mode.includes('-truncated-')?file.name.replace(/first\\.png$/,'fi…png'):file.name.replace(/\\.png$/,''));const until=Date.now()+5000;const confirmed=()=>{if([...(globalThis.__oracleAttachmentEvidence?.values()??[])].some(e=>e.control===remove)){state.literalStemOwnerConfirmed=true;report();if(mode.endsWith('-webp'))setTimeout(()=>rename(remove,file.name.replace(/\\.png$/,'.webp')),350);}else if(Date.now()<until)setTimeout(confirmed,20);};setTimeout(confirmed,20);},30);
     }else if(newLiteralCase){
       if(mode.endsWith('-ambiguous')){const extra=document.createElement('button');extra.type='button';extra.setAttribute('aria-label','Remove attachment');extra.textContent='×';tile.append(extra);state.actualExtraRemove=true;report();}
       else{const until=Date.now()+5000;const verifyOwner=()=>{if([...(globalThis.__oracleAttachmentEvidence?.values()??[])].some(e=>e.control===remove)){state.actualOwnerConfirmed=true;report();setTimeout(relabel,120);}else if(Date.now()<until)setTimeout(verifyOwner,25);};setTimeout(verifyOwner,25);}
@@ -953,6 +957,8 @@ try {
           "image-supported-role-cleared-detachment",
           "image-literal-image-stem-webp",
           "image-pre-source-scope-ambiguity",
+          "image-pre-source-scope-editor-entry",
+          "image-literal-image-stemtruncated-webp",
           "image-literal-action-alias-ui-colon-extra-webp",
           "image-named-abbrev-collision-prefix-webp",
           "image-named-abbrev-collision-prefix-wrong",
@@ -1064,6 +1070,8 @@ try {
             run.mode === "image-supported-role-cleared-detachment" ||
             run.mode === "image-literal-image-stem-webp" ||
             run.mode === "image-pre-source-scope-ambiguity" ||
+            run.mode === "image-pre-source-scope-editor-entry" ||
+            run.mode === "image-literal-image-stemtruncated-webp" ||
             run.mode === "image-literal-action-alias-ui-colon-extra-webp" ||
             run.mode === "image-named-abbrev-collision-prefix-webp" ||
             run.mode === "image-named-abbrev-collision-prefix-wrong" ||
@@ -1553,12 +1561,16 @@ try {
           assert.match(output, /Verified image optimization/);
         } else if (
           run.mode.startsWith("image-literal-") &&
-          (run.mode.includes("-stem-") || run.mode.includes("-truncated-"))
+          (run.mode.includes("-stem-") ||
+            run.mode.includes("-truncated-") ||
+            run.mode.includes("-stemtruncated-"))
         ) {
           const initial = literalImageFile(run.mode);
-          const stem = run.mode.includes("-truncated-")
-            ? initial.replace(/first\.png$/, "fi…png")
-            : initial.replace(/\.png$/, "");
+          const stem = run.mode.includes("-stemtruncated-")
+            ? initial.replace(/first\.png$/, "fi…st")
+            : run.mode.includes("-truncated-")
+              ? initial.replace(/first\.png$/, "fi…png")
+              : initial.replace(/\.png$/, "");
           assert.equal(state.literalStemBeforeOwner, true);
           assert.equal(state.literalStemOwnerConfirmed, true);
           assert.deepEqual(
@@ -1652,6 +1664,7 @@ try {
           assert.equal(state.scopeCandidateInitiallyNamed, true);
           assert.equal(state.scopeOnlyTransient, true);
           assert.equal(state.scopeCandidateStillConnected, true);
+          if (run.mode.includes("-scope-editor-")) assert.equal(state.scopeEditorChanged, true);
           assert.deepEqual(state.labels, ["first.png", "first.webp"]);
           if (refused) assert.equal(state.sends, 0);
           else {

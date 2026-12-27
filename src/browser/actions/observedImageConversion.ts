@@ -248,7 +248,7 @@ function buildInstallImageConversionObservationExpression(original: string, toke
       const boundaryAttributeChanges = new Map();
       for (let index = 0; index < records.length; index++) {
         const record = records[index];
-        if (record.type !== 'attributes' || !['contenteditable','role','aria-label'].includes(record.attributeName)) continue;
+        if (record.type !== 'attributes' || !['contenteditable','role','aria-label','data-testid','data-composer-attachments'].includes(record.attributeName)) continue;
         const byAttribute = boundaryAttributeChanges.get(record.target) ?? new Map();
         const changes = byAttribute.get(record.attributeName) ?? [];
         changes.push({index, oldValue:record.oldValue});
@@ -271,10 +271,37 @@ function buildInstallImageConversionObservationExpression(original: string, toke
         }
         return chain;
       };
+      // Scope-only changes can briefly make a pre-mounted action recognizable.
+      // Capture actual descendant/ancestor relationships at those records,
+      // not all descendants of a wrapper after the callback is delivered.
+      const scopeNames = ['data-testid','data-composer-attachments'];
+      const scopeRecords = records.filter(record => record.type === 'attributes' && scopeNames.includes(record.attributeName));
+      const scopeCandidates = new Set();
+      if (scopeRecords.length) {
+        const collect = root => {
+          if (root?.matches?.('[aria-label]')) scopeCandidates.add(root);
+          for (const node of Array.from(root?.querySelectorAll?.('[aria-label]') ?? [])) scopeCandidates.add(node);
+        };
+        collect(seen.composer);
+        for (const record of records) {
+          if (record.type === 'attributes' && record.attributeName === 'aria-label') scopeCandidates.add(record.target);
+          else if (record.type === 'childList')
+            for (const root of [...Array.from(record.addedNodes || []), ...Array.from(record.removedNodes || [])]) collect(root);
+        }
+      }
+      const scopeHistory = [];
       for (let index = records.length - 1; index >= 0; index--) {
         const record = records[index];
         const nodes = recordedChain(record.target);
         targetAncestries.set(record, {nodes,index,editor:nodes.some(node => editorAt(node,index))});
+        if (record.type === 'attributes' && scopeNames.includes(record.attributeName) &&
+            nodes.includes(seen.composer) && !nodes.some(node => editorAt(node,index))) {
+          for (const candidate of scopeCandidates) {
+            const path = recordedChain(candidate);
+            if (path.includes(record.target) && path.includes(seen.composer) && !path.some(node => editorAt(node,index)))
+              scopeHistory.push({record,node:candidate,nodes:path,index});
+          }
+        }
         if (record.type !== 'childList') continue;
         for (const node of Array.from(record.addedNodes || [])) replayParents.set(node, null);
         for (const node of Array.from(record.removedNodes || [])) replayParents.set(node, record.target);
@@ -339,8 +366,13 @@ function buildInstallImageConversionObservationExpression(original: string, toke
           actionable:recordedTargetOutside ? actionableAt(node,targetChain.index) : undefined};
         const collectFlags = ancestor => {
           const oldScope = oldAttachmentScope.get(ancestor);
-          flags.chip ||= oldScope?.chip === true || ancestor.matches?.('[data-testid*="chip"],[data-testid*="attachment"],[data-testid*="upload"]') === true;
-          flags.japanese ||= oldScope?.japanese === true || ancestor.matches?.('[data-composer-attachments]') === true;
+          if (recordedTargetOutside) {
+            flags.chip ||= /chip|attachment|upload/.test(attributeAt(ancestor,'data-testid',targetChain.index) ?? '');
+            flags.japanese ||= attributeAt(ancestor,'data-composer-attachments',targetChain.index) != null;
+          } else {
+            flags.chip ||= oldScope?.chip === true || ancestor.matches?.('[data-testid*="chip"],[data-testid*="attachment"],[data-testid*="upload"]') === true;
+            flags.japanese ||= oldScope?.japanese === true || ancestor.matches?.('[data-composer-attachments]') === true;
+          }
           flags.editor ||= recordedTargetOutside ? editorAt(ancestor,targetChain.index) :
             ancestor.matches?.(editorSelector) === true;
         };
@@ -382,13 +414,21 @@ function buildInstallImageConversionObservationExpression(original: string, toke
       // lose) supported chip scope through ancestor attributes alone. Scan
       // those exact scoped mutation targets' descendants as historical
       // physical candidates. Do not manufacture readiness from old scope.
-      for (const ancestor of oldAttachmentScope.keys()) {
-        for (const node of controlsIn(ancestor, ancestor, records, historicalScopeFor)) {
-          if (seen.beforeControls.has(node)) continue;
-          added.add(node);
-          if (removalControlName(node, node.getAttribute?.('aria-label')) === null)
-            removed.add(node);
-        }
+      for (const {record,node,nodes,index} of scopeHistory) {
+        if (seen.beforeControls.has(node)) continue;
+        const label = attributeAt(node,'aria-label',index);
+        const qualified = [true,false].some(before => {
+          const value = (ancestor,attribute) => before && ancestor === record.target &&
+            attribute === record.attributeName ? record.oldValue : attributeAt(ancestor,attribute,index);
+          const flags = {chip:nodes.some(ancestor => /chip|attachment|upload/.test(value(ancestor,'data-testid') ?? '')),
+            japanese:nodes.some(ancestor => value(ancestor,'data-composer-attachments') != null),editor:false,
+            recordedRemoval:true,recordedTargetOutside:true,actionable:actionableAt(node,index)};
+          return removalControlName(node,label,node,flags) !== null;
+        });
+        if (!qualified) continue;
+        added.add(node);
+        if (!seen.composer.contains(node) || removalControlName(node,node.getAttribute?.('aria-label')) === null)
+          removed.add(node);
       }
       // A pre-existing, initially unlabelled element can become a removal
       // control and lose its label or the actionable role without any childList
@@ -813,31 +853,48 @@ function sourceMatchingOrdinaryOnlyName(
     if (!truncated || /…|⋯|\.{3,}/u.test(truncated[2])) return false;
     const prefix = truncated[1];
     const suffix = truncated[2];
-    const sourceNames = [{ name: original, insertedSuffixLength: 0 }];
-    const renamed = suffix.match(/(\s*\([0-9]+(?:-[0-9]+)*\))\.(jpe?g|png)$/iu);
-    if (renamed && renamed[2].toLowerCase() === match[2].toLowerCase()) {
+    // The provider may truncate either the full filename or just the
+    // extensionless stem. These are ordinary-owner-only, never WebP aliases.
+    const literalStem = match[1];
+    const shownExtensionLength = match[2].length + 1;
+    const sourceNames = [
+      { name: original, insertedSuffixLength: 0, extensionLength: shownExtensionLength },
+      { name: literalStem, insertedSuffixLength: 0, extensionLength: 0 },
+    ];
+    const renamed = suffix.match(/(\s*\([0-9]+(?:-[0-9]+)*\))(?:\.(jpe?g|png))?$/iu);
+    if (renamed && (!renamed[2] || renamed[2].toLowerCase() === match[2].toLowerCase())) {
+      const extension = renamed[2] ? "." + match[2] : "";
       sourceNames.push({
-        name: match[1] + renamed[1] + "." + match[2],
+        name: literalStem + renamed[1] + extension,
         insertedSuffixLength: renamed[1].length,
+        extensionLength: extension.length,
       });
     }
     // The complete strict numeric collision suffix can also precede the
     // marker, with none or part of the source's original extension visible.
-    // The full reconstructed basename must match both retained pieces.
     const prefixAlias = prefix.match(/(\s*\([0-9]+(?:-[0-9]+)*\))(?:\.[a-z0-9]*)?$/iu);
-    if (prefixAlias)
-      sourceNames.push({
-        name: match[1] + prefixAlias[1] + "." + match[2],
-        insertedSuffixLength: prefixAlias[1].length,
-      });
+    if (prefixAlias) {
+      sourceNames.push(
+        {
+          name: literalStem + prefixAlias[1] + "." + match[2],
+          insertedSuffixLength: prefixAlias[1].length,
+          extensionLength: shownExtensionLength,
+        },
+        {
+          name: literalStem + prefixAlias[1],
+          insertedSuffixLength: prefixAlias[1].length,
+          extensionLength: 0,
+        },
+      );
+    }
     return sourceNames.some(
-      ({ name, insertedSuffixLength }) =>
+      ({ name, insertedSuffixLength, extensionLength }) =>
         name.startsWith(prefix) &&
         name.endsWith(suffix) &&
         prefix.length + suffix.length < name.length &&
         // A leading abbreviation must retain part of the original stem,
         // not merely an extension or a synthetic numeric collision suffix.
-        (prefix.length > 0 || suffix.length > match[2].length + 1 + insertedSuffixLength),
+        (prefix.length > 0 || suffix.length > extensionLength + insertedSuffixLength),
     );
   });
 }
