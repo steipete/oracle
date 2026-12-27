@@ -76,11 +76,13 @@ API mode supports OpenAI, Azure OpenAI, Anthropic, Gemini, xAI, OpenRouter, and 
 `--file` accepts files, directories, globs, and `!` exclusions. Repeat it to compose the context you want reviewed. Preview the resolved files and token estimate before sending:
 
 ```bash
-oracle --dry-run summary --files-report \
+oracle --engine api --dry-run summary --files-report \
   -p "Audit the model runner for race conditions" \
   --file "src/oracle/**/*.ts" \
   --file "!**/*.test.ts"
 ```
+
+Directory and glob inputs respect nested `.gitignore` rules. A negation such as `!keep.log` can include files that older versions skipped. Passing only literal file paths bypasses `.gitignore`. See the [file selection rules](docs/spec.md) for details.
 
 Generated text bundles include stable line numbers so answers can cite `path:line`. In browser mode, one uploaded text/source file stays native and multiple text/source files are packed into one bundle: flattened text for text-only `auto` uploads, or a ZIP when raw files are present or `--browser-bundle-format zip` is set. Native images and documents remain direct attachments when possible. The [CLI reference](docs/cli-reference.md) lists the file, size, output, and browser controls.
 

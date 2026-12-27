@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import fg from "fast-glob";
+import ignore, { type Ignore } from "ignore";
 import type { FileContent, FileSection, MinimalFsModule, FsStats } from "./types.js";
 import { FileValidationError } from "./errors.js";
 
@@ -304,11 +305,6 @@ async function expandWithNativeGlob(partitioned: PartitionedFiles, cwd: string):
 
   const dotfileOptIn = patterns.some((pattern) => includesDotfileSegment(pattern));
 
-  const gitignoreSets = await loadGitignoreSets(
-    cwd,
-    getExpansionRoots(partitioned, cwd).map(({ root }) => root),
-  );
-
   const matches = (await fg(patterns, {
     cwd,
     absolute: false,
@@ -319,104 +315,140 @@ async function expandWithNativeGlob(partitioned: PartitionedFiles, cwd: string):
     suppressErrors: true,
   })) as string[];
   const resolved = matches.map((match) => path.resolve(cwd, match));
-  const filtered = resolved.filter((filePath) => !isGitignored(filePath, gitignoreSets));
+  const gitignoreRules = await loadGitignoreRules(cwd, [
+    ...resolved,
+    ...partitioned.literalDirectories,
+    ...partitioned.literalFiles,
+  ]);
+  const filtered = resolved.filter((filePath) => !isGitignored(filePath, cwd, gitignoreRules));
+  for (const dir of partitioned.literalDirectories) {
+    warnIfGitignored(`${path.resolve(dir)}${path.sep}`, cwd, gitignoreRules);
+  }
+  for (const file of partitioned.literalFiles) {
+    warnIfGitignored(file, cwd, gitignoreRules);
+  }
   const finalFiles = dotfileOptIn
     ? filtered
     : filtered.filter((filePath) => !path.basename(filePath).startsWith("."));
   return Array.from(new Set(finalFiles));
 }
 
-type GitignoreSet = { dir: string; patterns: string[] };
+type GitignoreRules = Map<string, Ignore | undefined>;
 
-// Only .gitignore files under cwd that sit on the way to, or inside, a requested path can
-// apply to a match, so read those instead of walking the whole cwd tree. Like that walk,
-// never look past a symlinked directory.
-async function loadGitignoreSets(requestCwd: string, roots: string[]): Promise<GitignoreSet[]> {
-  // Absolute, like the paths fast-glob returns, so the sets match absolute candidates.
-  const cwd = path.resolve(requestCwd);
-  const gitignorePaths = new Set<string>();
-  const addIfFile = async (dir: string) => {
-    const candidate = path.join(dir, ".gitignore");
-    try {
-      if ((await fs.lstat(candidate)).isFile()) {
-        gitignorePaths.add(toPosix(candidate)); // same form fast-glob returns below
-      }
-    } catch {
-      // no .gitignore at this level
-    }
-  };
-  const scanDirs: string[] = [];
-  for (const root of roots) {
-    if (isWithin(cwd, root)) {
-      scanDirs.push(cwd);
-      continue;
-    }
-    if (!isWithin(root, cwd)) {
-      continue;
-    }
-    await addIfFile(cwd);
-    const segments = path.relative(cwd, root).split(path.sep);
-    let dir = cwd;
-    for (let index = 0; index < segments.length; index += 1) {
-      dir = path.join(dir, segments[index]);
-      const stats = await fs.lstat(dir).catch(() => null);
-      if (!stats?.isDirectory()) {
-        break; // a file, a symlink, or missing: nothing further down was ever walked
-      }
-      if (index === segments.length - 1) {
-        scanDirs.push(dir);
-      } else {
-        await addIfFile(dir);
-      }
-    }
-  }
-  const outermostDirs = scanDirs
-    .sort((a, b) => a.length - b.length)
-    .filter((dir, index, dirs) => !dirs.slice(0, index).some((outer) => isWithin(dir, outer)));
-  for (const dir of outermostDirs) {
-    const found = await fg("**/.gitignore", {
-      cwd: dir,
-      dot: true,
-      absolute: true,
-      onlyFiles: true,
-      followSymbolicLinks: false,
-      suppressErrors: true,
-    });
-    for (const filePath of found) {
-      gitignorePaths.add(filePath);
-    }
-  }
-  const sets: GitignoreSet[] = [];
-  for (const filePath of gitignorePaths) {
-    try {
-      const raw = await fs.readFile(filePath, "utf8");
-      const patterns = raw
-        .split("\n")
-        .map((line) => line.trim())
-        .filter((line) => line.length > 0 && !line.startsWith("#"));
-      if (patterns.length > 0) {
-        sets.push({ dir: path.dirname(filePath), patterns });
-      }
-    } catch {
-      // Ignore unreadable .gitignore files
-    }
-  }
-  // Ensure deterministic parent-before-child ordering
-  return sets.sort((a, b) => a.dir.localeCompare(b.dir));
+// Git wildmatch consumes bytes. A single '?' must not match a multibyte
+// character, especially in a negation that would expose an ignored file.
+function gitignoreBytes(value: string): string {
+  return Buffer.from(value, "utf8").toString("latin1");
 }
 
-function isGitignored(filePath: string, sets: GitignoreSet[]): boolean {
-  for (const { dir, patterns } of sets) {
-    // Native path comparison also handles fast-glob's forward slashes on Windows.
-    if (!isWithin(filePath, dir)) {
-      continue;
+// Walk only the ancestors of actual matches, once per spelling. A glob can
+// return a different case alias on Windows, or a literal backslash on POSIX.
+// A second glob for .gitignore files can silently lose either distinction.
+async function loadGitignoreRules(requestCwd: string, targets: string[]): Promise<GitignoreRules> {
+  const cwd = path.resolve(requestCwd);
+  const rules: GitignoreRules = new Map();
+  const skip = new Set<string>();
+  for (const target of targets) {
+    if (!isWithin(target, cwd)) continue;
+    const pending: string[] = [];
+    let current = path.dirname(path.resolve(target));
+    while (!rules.has(current) && isWithin(current, cwd)) {
+      pending.unshift(current);
+      if (path.relative(cwd, current) === "") break;
+      current = path.dirname(current);
     }
-    const relative = toPosix(path.relative(dir, filePath) || path.basename(filePath));
-    if (matchesAny(relative, patterns)) {
-      return true;
+    for (const dir of pending) {
+      const parent = path.dirname(dir);
+      const inherited = rules.get(parent);
+      rules.set(dir, inherited);
+      const scope = gitignorePath(cwd, dir);
+      // Windows path.relative folds case, even on case-sensitive volumes.
+      if (!scope && dir !== cwd) {
+        const root = await fs.stat(cwd, { bigint: true });
+        const alias = await fs.stat(dir, { bigint: true });
+        if (root.dev !== alias.dev || root.ino !== alias.ino) {
+          skip.add(dir);
+          continue;
+        }
+      }
+      if (
+        scope &&
+        (skip.has(parent) ||
+          inherited?.ignores(gitignoreBytes(scope + "/")) ||
+          !(await fs.lstat(dir)).isDirectory())
+      ) {
+        // Git doesn't read rules beneath ignored directories or symlinks.
+        skip.add(dir);
+        continue;
+      }
+      const file = path.join(dir, ".gitignore");
+      const stats = await fs.lstat(file).catch((error: NodeJS.ErrnoException) => {
+        if (error.code === "ENOENT") return null;
+        throw error;
+      });
+      if (!stats?.isFile()) continue;
+      const raw = await fs.readFile(file, "utf8");
+      const own = raw
+        .replace(/^\uFEFF/, "")
+        // The matcher itself removes one CR per line. Preserve any literal CR before it.
+        .split("\n")
+        .map((line) => gitignoreBytes(scopeGitignoreRule(line, scope)));
+      rules.set(
+        dir,
+        ignore({ ignorecase: false })
+          .add(inherited ?? [])
+          .add(own),
+      );
     }
   }
-  return false;
+  return rules;
+}
+
+// A backslash is a literal filename character on POSIX and a separator on Windows.
+function gitignorePath(cwd: string, target: string): string {
+  return path.relative(cwd, target).split(path.sep).join("/");
+}
+
+// Rewrite a rule from `scope/.gitignore` so it means the same thing in a .gitignore at cwd.
+function scopeGitignoreRule(line: string, scope: string): string {
+  const negation = line.startsWith("!") ? "!" : "";
+  const pattern = line.slice(negation.length);
+  // Git treats an escaped interior slash as a separator for the next
+  // globstar. After a globstar the slash itself still has to match.
+  const rule = pattern.replace(
+    /(?<!\\)(\\+)\/(?! *\r?$)/g,
+    (part, escapes: string, index: number) => {
+      if (!index || escapes.length % 2 === 0) return part;
+      const before = pattern.slice(0, index);
+      if (escapes.length === 1 && /(?:^|\/)\*{2,}$/.test(before)) return "/*/";
+      return pattern.startsWith("**", index + part.length) ? escapes.slice(0, -1) + "/" : part;
+    },
+  );
+  const name = rule.replace(/\r$/, "").replace(/ +$/, "").replace(/\/$/, "");
+  if (!scope || !name || line.startsWith("#")) {
+    return negation + rule;
+  }
+  const prefix = scope.replace(/[\\*?[]/g, "\\$&");
+  // Without a slash before its end, a rule matches at any depth.
+  return `${negation}/${prefix}/${name.includes("/") ? rule.replace(/^\//, "") : `**/${rule}`}`;
+}
+
+// A directory path has to end with a separator, or rules such as `logs/` do not match it.
+function isGitignored(targetPath: string, cwd: string, rules: GitignoreRules): boolean {
+  if (!isWithin(targetPath, cwd)) {
+    return false;
+  }
+  const isDirectory = targetPath.endsWith(path.sep);
+  const applicable = rules.get(path.dirname(path.resolve(targetPath)));
+  if (!applicable) return false;
+  const relative = gitignoreBytes(gitignorePath(cwd, targetPath));
+  return relative !== "" && applicable.ignores(isDirectory ? `${relative}/` : relative);
+}
+
+function warnIfGitignored(targetPath: string, cwd: string, rules: GitignoreRules): void {
+  if (isGitignored(targetPath, cwd, rules)) {
+    console.warn(`Skipping gitignored path: ${relativePath(targetPath, cwd)}`);
+  }
 }
 
 async function buildIgnoredWhitelist(
@@ -483,32 +515,6 @@ function findIgnoredAncestor(
     return part;
   }
   return null;
-}
-
-function matchesAny(relativePath: string, patterns: string[]): boolean {
-  return patterns.some((pattern) => matchesPattern(relativePath, pattern));
-}
-
-function matchesPattern(relativePath: string, pattern: string): boolean {
-  if (!pattern) {
-    return false;
-  }
-  const normalized = pattern.replace(/\\+/g, "/");
-  // Directory rule
-  if (normalized.endsWith("/")) {
-    const dir = normalized.slice(0, -1);
-    return relativePath === dir || relativePath.startsWith(`${dir}/`);
-  }
-  // Simple glob support (* and **)
-  const regex = globToRegex(normalized);
-  return regex.test(relativePath);
-}
-
-function globToRegex(pattern: string): RegExp {
-  const withMarkers = pattern.replace(/\*\*/g, "§§DOUBLESTAR§§").replace(/\*/g, "§§SINGLESTAR§§");
-  const escaped = withMarkers.replace(/[.+?^${}()|[\]\\]/g, "\\$&");
-  const restored = escaped.replace(/§§DOUBLESTAR§§/g, ".*").replace(/§§SINGLESTAR§§/g, "[^/]*");
-  return new RegExp(`^${restored}$`);
 }
 
 function includesDotfileSegment(pattern: string): boolean {
