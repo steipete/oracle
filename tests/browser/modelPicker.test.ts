@@ -19,7 +19,7 @@ class Control extends FakeElement {
   }
 }
 
-function evaluate(document: FakeDocument, expression: string) {
+function evaluate(document: FakeDocument, expression: string, advance?: (ms: number) => void) {
   let now = 0;
   return vm.runInNewContext(expression, {
     document: Object.assign(document, {
@@ -34,6 +34,7 @@ function evaluate(document: FakeDocument, expression: string) {
     performance: { now: () => now },
     setTimeout: (callback: () => void, delay: number) => {
       now += delay;
+      advance?.(delay);
       callback();
     },
   });
@@ -58,6 +59,8 @@ async function select({
   openWithConflict = false,
   openSubmenu = false,
   observe = false,
+  strictFollowup = false,
+  mountDelay = 0,
   controlsOnly = false,
   openerLabel = "Older models",
   badge = checked === "GPT-6" || checked === "Latest" ? "6 Pro" : "6.2 Sol Instant",
@@ -79,6 +82,8 @@ async function select({
   openWithConflict?: boolean;
   openSubmenu?: boolean;
   observe?: boolean;
+  strictFollowup?: boolean;
+  mountDelay?: number;
   controlsOnly?: boolean;
   openerLabel?: string;
   badge?: string;
@@ -91,6 +96,7 @@ async function select({
   });
   if (startingPill) button.append(new FakeElement("span", {}, [], startingPill));
   const document = new FakeDocument([button]);
+  let mounting = false;
   if (controlsOnly) button.setAttribute("aria-controls", "picker-menu");
   const root = new Control(
     "div",
@@ -146,7 +152,8 @@ async function select({
       clicks.push("model");
       summary?.remove();
       if (!keepSimple) simple.remove();
-      if (!view.isConnected) root.append(view);
+      if (mountDelay) mounting = true;
+      else if (!view.isConnected) root.append(view);
     };
     const opener = new Control(
       "button",
@@ -198,7 +205,19 @@ async function select({
   }
   const result = await evaluate(
     document,
-    buildModelSelectionExpressionForTest(target, observe ? "current" : "select"),
+    buildModelSelectionExpressionForTest(
+      target,
+      observe || strictFollowup ? "current" : "select",
+      strictFollowup,
+    ),
+    (ms) => {
+      if (!mounting) return;
+      mountDelay -= ms;
+      if (mountDelay <= 0) {
+        mounting = false;
+        root.append(view);
+      }
+    },
   );
   return { result, clicks };
 }
@@ -356,6 +375,350 @@ describe("ChatGPT model views", () => {
       });
     },
   );
+  it.each(["GPT-6", "GPT-6.1 Terra", "GPT-6.2 Sol", "GPT-6.2 Astra", "GPT-6 Luna"])(
+    "does not trust a matching %s badge over Default in either selection mode",
+    async (target) => {
+      const badge = target.slice(4) + " Pro";
+      for (const strictFollowup of [false, true]) {
+        const { result, clicks } = await select({
+          target,
+          strictFollowup,
+          startingPill: badge,
+          badge,
+          top: ["Default", target],
+        });
+        expect(clicks).toEqual(strictFollowup ? ["model"] : ["model", target]);
+        expect(result.status).toBe(strictFollowup ? "option-not-found" : "switched");
+      }
+    },
+  );
+  it.each([true, false])(
+    "checks a flat list on strict resume without switching (selected=%s)",
+    async (selected) => {
+      const target = "GPT-6.3 Astra";
+      const { result, clicks } = await select({
+        target,
+        top: ["Default", target],
+        older: null,
+        flat: true,
+        controlsOnly: true,
+        startingPill: "6.3 Astra Pro",
+        checked: selected ? target : "Default",
+        strictFollowup: true,
+      });
+      expect(clicks).toEqual([]);
+      expect(result.status).toBe(selected ? "already-selected" : "option-not-found");
+    },
+  );
+  it("verifies a named model in the portalled submenu on strict resume", async () => {
+    const target = "GPT-6.3 Astra";
+    const { result, clicks } = await select({
+      target,
+      top: ["Default"],
+      older: [target],
+      badge: "6.3 Pro",
+      checked: target,
+      strictFollowup: true,
+    });
+    expect(clicks).toEqual(["model", "older"]);
+    expect(result).toEqual({ status: "already-selected", label: target });
+  });
+  it.each([true, false])(
+    "checks the explicit Astra radio behind a matching Default pill (switch=%s)",
+    async (switchWorks) => {
+      const { result, clicks } = await select({
+        target: "GPT-6.3 Astra",
+        startingPill: "6.3 Astra Pro",
+        badge: "6.3 Astra Pro",
+        top: ["Default", "GPT-6.3 Astra"],
+        checked: "Default",
+        switchWorks,
+      });
+      expect(clicks).toContain("GPT-6.3 Astra");
+      expect(result).toMatchObject({ status: switchWorks ? "switched" : "option-not-found" });
+    },
+  );
+  it.each([
+    ["Default", 0, false],
+    ["GPT-6.3 Astra", 0, true],
+    ["missing", 0, false],
+    ["Default", 600, false],
+    ["GPT-6.3 Astra", 600, true],
+    ["GPT-6.3 Astra", 30000, false],
+  ] as const)(
+    "only observes the explicit Astra row on strict follow-up (checked=%s, delay=%i)",
+    async (checked, mountDelay, accepted) => {
+      const target = "GPT-6.3 Astra";
+      const { result, clicks } = await select({
+        target,
+        strictFollowup: true,
+        mountDelay,
+        startingPill: "6.3 Astra Pro",
+        badge: "6.3 Astra Pro",
+        top: ["Default", target],
+        checked,
+      });
+      expect(clicks).toEqual(["model"]);
+      expect(result).toMatchObject(
+        accepted ? { status: "already-selected", label: target } : { status: "option-not-found" },
+      );
+    },
+  );
+  it.each([
+    [true, "Advanced", false],
+    [false, "Advanced", false],
+    [true, "詳細設定", false],
+    [false, "詳細表示", false],
+    [true, "Advanced", true],
+    [false, "Advanced", true],
+    [false, "Advanced", "ambiguous-latest"],
+    [false, "詳細設定", "ambiguous-latest"],
+  ] as const)(
+    "observes Advanced → Model without touching effort (selected=%s, label=%s, nested=%s)",
+    async (selected, advancedLabel, nested) => {
+      const alias = nested === "ambiguous-latest";
+      const target = alias ? "GPT-6" : "GPT-6.3 Astra";
+      const clicks: string[] = [];
+      const button = new Control(
+        "button",
+        { id: "picker", "aria-label": "Select ChatGPT model", "aria-expanded": "false" },
+        [],
+        alias ? "6 Pro" : "6.3 Astra Pro",
+      );
+      const document = new FakeDocument([button]);
+      const toggle = new Control("button", { role: "menuitem" }, [], advancedLabel);
+      const root = new Control(
+        "div",
+        { role: "menu", "data-testid": "composer-intelligence-picker-content" },
+        [toggle],
+      );
+      const opener = new Control(
+        "button",
+        { role: "menuitem", "aria-haspopup": "menu", "aria-controls": "model-options" },
+        [],
+        advancedLabel === "Advanced" ? "Model" : "モデル",
+      );
+      const effort = new Control(
+        "button",
+        { role: "menuitem", "aria-haspopup": "menu" },
+        [],
+        advancedLabel === "Advanced" ? "Effort" : "モデルの思考量",
+      );
+      const advanced = new Control(
+        "div",
+        { "data-testid": "composer-model-picker-slider-advanced-view" },
+        [effort, opener],
+      );
+      const submenu = new Control("div", { role: "menu", id: "model-options" });
+      const olderMenu = new Control("div", { role: "menu", id: "older-models" });
+      if (nested) {
+        const older = new Control(
+          "button",
+          { role: "menuitem", "aria-haspopup": "menu", "aria-controls": "older-models" },
+          [],
+          advancedLabel === "Advanced" ? "Older models" : "以前のモデル",
+        );
+        older.onClick = () => {
+          clicks.push("older");
+          older.setAttribute("aria-expanded", "true");
+          document.body.append(olderMenu);
+        };
+        submenu.append(older);
+      }
+      for (const name of alias ? ["Latest", "GPT-5.6"] : ["Default", target]) {
+        const option = new Control(
+          "button",
+          {
+            role: "menuitemradio",
+            "aria-checked": String(alias ? name === "Latest" : selected === (name === target)),
+          },
+          [],
+          name,
+        );
+        option.onClick = () => clicks.push(name);
+        (nested && name === (alias ? "GPT-5.6" : target) ? olderMenu : submenu).append(option);
+      }
+      button.onClick = () => {
+        if (root.isConnected) {
+          root.remove();
+          submenu.remove();
+          olderMenu.remove();
+          button.setAttribute("aria-expanded", "false");
+        } else {
+          document.body.append(root);
+          button.setAttribute("aria-expanded", "true");
+        }
+      };
+      let delay = 0;
+      toggle.onClick = () => {
+        clicks.push("advanced");
+        toggle.setAttribute("aria-expanded", "true");
+        delay = 600;
+      };
+      effort.onClick = () => clicks.push("effort");
+      opener.onClick = () => {
+        clicks.push("model");
+        opener.setAttribute("aria-expanded", "true");
+        document.body.append(submenu);
+      };
+      const result = await evaluate(
+        document,
+        buildModelSelectionExpressionForTest(target, "current", true),
+        (ms) => {
+          if (delay > 0 && (delay -= ms) <= 0) {
+            toggle.remove();
+            root.append(advanced);
+          }
+        },
+      );
+      expect(clicks).toEqual(nested ? ["advanced", "model", "older"] : ["advanced", "model"]);
+      expect(result.status).toBe(selected ? "already-selected" : "option-not-found");
+      expect(root.isConnected).toBe(false);
+    },
+  );
+  it.each([
+    ["listbox", "option", "aria-selected"],
+    ["listbox", "option", "aria-checked"],
+    ["dialog", "radio", "aria-checked"],
+  ])("checks exact selection in an owned %s", async (role, item, attr) => {
+    const target = "GPT-6.3 Astra";
+    for (const owned of [true, false]) {
+      for (const works of [true, false]) {
+        const button = new Control(
+          "button",
+          {
+            "aria-label": "Select ChatGPT model",
+            "aria-controls": "models",
+            "aria-expanded": "false",
+          },
+          [],
+          "6.3 Astra Pro",
+        );
+        const row = new Control("button", { role: item, [attr]: "false" }, [], target);
+        const other = new Control("button", { role: item, [attr]: "true" }, [], "Default");
+        const list = new Control("div", { role, id: owned ? "models" : "foreign" }, [row, other]);
+        const document = new FakeDocument([button]);
+        let clicks = 0;
+        button.onClick = () => {
+          if (list.isConnected) list.remove();
+          else document.body.append(list);
+          button.setAttribute("aria-expanded", String(list.isConnected));
+        };
+        row.onClick = () => {
+          clicks++;
+          if (works) {
+            row.setAttribute(attr, "true");
+            other.setAttribute(attr, "false");
+          }
+        };
+        const result = await evaluate(document, buildModelSelectionExpressionForTest(target));
+        expect(result.status).toBe(owned && works ? "switched" : "option-not-found");
+        expect(clicks).toBe(owned ? 1 : 0);
+      }
+    }
+  });
+  it.each(["new", "preexisting", "ambiguous", "already-open", "portal", "conflict"])(
+    "binds only the single flat menu opened by the legacy trigger (%s)",
+    async (mode) => {
+      const target = "GPT-6.3 Astra";
+      const button = new Control(
+        "button",
+        { "data-testid": "model-switcher-dropdown-button", "aria-expanded": "false" },
+        [],
+        "6.3 Astra Pro",
+      );
+      const document = new FakeDocument([button]);
+      const makeMenu = () =>
+        new Control("div", { role: "menu" }, [
+          new Control("button", { role: "menuitemradio", "aria-checked": "true" }, [], target),
+        ]);
+      const menu = makeMenu();
+      if (mode === "conflict") menu.children[0].setAttribute("aria-selected", "false");
+      if (mode === "portal") {
+        menu.children[0].remove();
+        const other = new Control(
+          "button",
+          { role: "menuitemradio", "aria-checked": "false" },
+          [],
+          "Default",
+        );
+        const older = new Control(
+          "button",
+          { role: "menuitem", "aria-haspopup": "menu", "aria-controls": "legacy-older" },
+          [],
+          "Older models",
+        );
+        older.onClick = () => {
+          const child = makeMenu();
+          child.setAttribute("id", "legacy-older");
+          document.body.append(child);
+          older.setAttribute("aria-expanded", "true");
+        };
+        menu.append(other);
+        menu.append(older);
+      }
+      if (mode === "preexisting" || mode === "already-open") document.body.append(menu);
+      if (mode === "already-open") button.setAttribute("aria-expanded", "true");
+      let triggerClicks = 0;
+      button.onClick = () => {
+        triggerClicks++;
+        const open = button.getAttribute("aria-expanded") !== "true";
+        button.setAttribute("aria-expanded", String(open));
+        if (mode === "preexisting") return;
+        if (open) {
+          document.body.append(menu);
+          if (mode === "ambiguous") document.body.append(makeMenu());
+        } else menu.remove();
+      };
+      const result = await evaluate(
+        document,
+        buildModelSelectionExpressionForTest(target, "current", true),
+      );
+      if (mode === "portal") expect(triggerClicks).toBe(2);
+      expect(result.status).toBe(
+        mode === "new" || mode === "already-open" || mode === "portal"
+          ? "already-selected"
+          : "option-not-found",
+      );
+    },
+  );
+  it("reopens a dismissed legacy menu to read the checked row after a switch", async () => {
+    const target = "GPT-6.3 Astra";
+    const button = new Control("button", {
+      "data-testid": "model-switcher-dropdown-button",
+      "aria-expanded": "false",
+    });
+    const document = new FakeDocument([button]);
+    let checked = false,
+      opens = 0;
+    let menu: Control | undefined;
+    const close = () => {
+      menu?.remove();
+      button.setAttribute("aria-expanded", "false");
+    };
+    button.onClick = () => {
+      if (menu?.isConnected) return close();
+      opens++;
+      const row = new Control(
+        "button",
+        { role: "menuitemradio", "aria-checked": String(checked) },
+        [],
+        target,
+      );
+      menu = new Control("div", { role: "menu" }, [row]);
+      row.onClick = () => {
+        checked = true;
+        close();
+      };
+      document.body.append(menu);
+      button.setAttribute("aria-expanded", "true");
+    };
+    expect(await evaluate(document, buildModelSelectionExpressionForTest(target))).toEqual({
+      status: "switched",
+      label: target,
+    });
+    expect(opens).toBe(2);
+  });
   it("uses the explicit top-level row before opening Older models", async () => {
     expect(await select({ top: ["Default", "GPT-6"] })).toEqual({
       clicks: ["model", "GPT-6"],
@@ -659,6 +1022,47 @@ describe("simple Power view after model selection", () => {
     expect(await evaluate(document, buildModelSelectionExpressionForTest("GPT-6"))).toMatchObject({
       status: "option-not-found",
     });
+  });
+  it.each(["already-selected", "switched"])(
+    "rechecks the model after Pro is %s without clicking another row",
+    async (status) => {
+      const events: string[] = [];
+      const runtime = {
+        evaluate: async ({ expression }: { expression: string }) => {
+          if (expression.includes("const MODEL_STRATEGY")) {
+            events.push("observe");
+            expect(expression).toContain('const MODEL_STRATEGY = "current"');
+            expect(expression).toContain("const observeModelRow = true");
+            return { result: { value: { status: "already-selected", label: "Default" } } };
+          }
+          events.push("effort");
+          return { result: { value: { status, label: "Pro" } } };
+        },
+      };
+      const target = "GPT-6.3 Astra";
+      await expect(
+        withRetries(() => ensureThinkingTime(runtime as never, "pro", () => {}, target, target), {
+          retries: 2,
+          delayMs: 0,
+        }),
+      ).rejects.toThrow(/requested model/);
+      expect(events).toEqual(["effort", "observe"]);
+    },
+  );
+  it("refuses a different model after an unverified non-Pro effort click", async () => {
+    const target = "GPT-6.2 Sol";
+    const runtime = {
+      evaluate: async ({ expression }: { expression: string }) => ({
+        result: {
+          value: expression.includes("const MODEL_STRATEGY")
+            ? { status: "already-selected", label: "Default" }
+            : { status: "selection-unverified" },
+        },
+      }),
+    };
+    await expect(
+      ensureThinkingTime(runtime as never, "standard", () => {}, target, target),
+    ).rejects.toThrow(/requested model/);
   });
   it("blocks a non-Pro submission when the model cannot be confirmed", async () => {
     const runtime = {

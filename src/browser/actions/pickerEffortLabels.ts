@@ -1,10 +1,10 @@
 const LEVEL_TOKENS = {
-  light: ["light", "instant", "sofort", "leicht", "最速", "轻", "极速", "즉시"],
+  light: ["light", "instant", "sofort", "leicht", "最速", "軽", "轻", "极速", "즉시"],
   standard: ["standard", "medium", "mittel", "中程度", "标准", "中", "중간"],
   extended: ["extended", "high", "hoch", "erweitert", "高い", "扩展", "深度", "加强", "高", "높음"],
-  "extra-high": ["extra high", "sehr hoch", "非常に高い", "極高", "极高", "매우 높음"],
+  "extra-high": ["extra high", "sehr hoch", "非常に高い", "超高", "極高", "极高", "매우 높음"],
   heavy: ["heavy", "schwer", "重度", "加重"],
-  max: ["max"],
+  max: ["max", "最大"],
 };
 const effortSuffix = [...Object.values(LEVEL_TOKENS).flat(), "pro"]
   .sort((a, b) => b.length - a.length)
