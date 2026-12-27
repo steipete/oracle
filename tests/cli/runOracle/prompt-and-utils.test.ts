@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { describe, expect, test } from "vitest";
 import { mkdtemp, mkdir, rm, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
@@ -230,6 +231,318 @@ describe("oracle utility helpers", () => {
       const basenames = files.map((file) => path.basename(file.path));
       expect(basenames).toContain("bundle.js");
       expect(basenames).not.toContain("bundle.js.map");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  testNonWindows(
+    "directory and glob uploads agree with git check-ignore, including previously excluded paths",
+    async () => {
+      const cwd = await mkdtemp(path.join(os.tmpdir(), "oracle-ignore-parity-"));
+      try {
+        const git = (args: string[], input = "") =>
+          execFileSync(
+            "git",
+            ["-c", "core.excludesFile=/dev/null", "-c", "core.ignoreCase=false", ...args],
+            { cwd, input, encoding: "utf8" },
+          );
+        git(["init", "--quiet"]);
+        const rules = {
+          ".gitignore": [
+            "*.log",
+            "!keep.log",
+            "vault/",
+            "closed/",
+            "sealed/",
+            "!sealed\\/  ",
+            "lockbox\\\\\\/credentials.json",
+            "!closed\\/**",
+            "images\\/**/secret.jpg",
+            "**\\/nested-key",
+            "!vault/private.txt",
+            "sub/*.local",
+            "logs/",
+            "/private",
+            "cache",
+            "docs/**/internal",
+            "report[0-9].txt",
+            " leading.txt",
+            "!literal.txt",
+            "key?.json",
+            "*.pem",
+            "!key?.pem",
+            "!entry??.pem",
+            "locked/秘密",
+            "private-??.txt",
+            "\\#draft",
+            "\\!important",
+            "a\\ b",
+            "trail\\ ",
+            "foo\\bar",
+            "foo\\\\bar",
+            "ab**cd",
+          ],
+          "vault/.gitignore": ["!*"],
+          "sub/.gitignore": ["!public.local", "/root-only", "*.snap"],
+          "odd\\path/.gitignore": ["blocked", "!open"],
+        };
+        // Include paths the old matcher dropped alongside ordinary controls.
+        // Git treats a trailing slash as directory-only and respects escapes and classes.
+        const included = [
+          "keep.log",
+          "nested-key",
+          "lockbox/credentials.json",
+          "sub/public.local",
+          "logs",
+          "report[0-9].txt",
+          "leading.txt",
+          "!literal.txt",
+          "foo/bar",
+          "ab/sub/cd",
+          "key12.json",
+          "keyA.pem",
+          "entryé.pem",
+          "private-字.txt",
+          "sub/deeper/root-only",
+          "nested/private/readme",
+          "odd\\path/open",
+        ];
+        const excluded = [
+          "sub/debug.log",
+          "vault/private.txt",
+          "closed/credentials.json",
+          "sealed/private.txt",
+          "cr/private/credentials.txt",
+          "cr/public.pem",
+          "lockbox\\/credentials.json",
+          "images/secret.jpg",
+          "images/child/secret.jpg",
+          "deep/path/nested-key",
+          "sub/other.local",
+          "report2.txt",
+          " leading.txt",
+          "#draft",
+          "!important",
+          "a b",
+          "trail ",
+          "foobar",
+          "foo\\bar",
+          "abxcd",
+          "key1.json",
+          "keyé.pem",
+          "entry字.pem",
+          "private-é.txt",
+          "locked/秘密",
+          "sub/root-only",
+          "sub/a/test.snap",
+          "nested/logs/content",
+          "private/id",
+          "src/cache/local",
+          "docs/internal/id",
+          "docs/a/b/internal/id",
+          "odd\\path/blocked",
+        ];
+        const names = [...included, ...excluded];
+        for (const [name, contents] of [
+          ...Object.entries(rules),
+          ...names.map((name) => [name, ["fixture"]] as const),
+        ]) {
+          const absolute = path.join(cwd, name);
+          await mkdir(path.dirname(absolute), { recursive: true });
+          await writeFile(absolute, contents.join("\n") + "\n");
+        }
+        await writeFile(
+          path.join(cwd, "cr/.gitignore"),
+          "*.pem\r\n!public.pem\r\r\nprivate/\n!private\\/\r",
+        );
+        const ignored = git(
+          ["check-ignore", "--no-index", "-z", "--stdin"],
+          names.join("\0") + "\0",
+        )
+          .split("\0")
+          .filter(Boolean);
+        expect(ignored.sort()).toEqual(excluded.sort());
+        for (const input of [".", "**/*"]) {
+          const result = await readFiles([input, "!.git/**"], { cwd, readContents: false });
+          expect(result.map((f) => path.relative(cwd, f.path)).sort()).toEqual(included.sort());
+        }
+      } finally {
+        await rm(cwd, { recursive: true, force: true });
+      }
+    },
+  );
+
+  test("case aliases of the same directory cannot bypass nested ignores", async () => {
+    const cwd = await mkdtemp(path.join(os.tmpdir(), "oracle-ignore-case-"));
+    try {
+      await mkdir(path.join(cwd, "src"));
+      await writeFile(path.join(cwd, "src", ".gitignore"), "secrets.json\n");
+      await writeFile(path.join(cwd, "src", "secrets.json"), "private");
+      await writeFile(path.join(cwd, "src", "public.json"), "ok");
+      await writeFile(path.join(cwd, ".gitignore"), "src/secret.ts\n");
+      await writeFile(path.join(cwd, "src", "secret.ts"), "private");
+      const result = await readFiles(["src", "SRC/*.json"], { cwd, readContents: false });
+      expect([...new Set(result.map((file) => path.basename(file.path)))]).toEqual(["public.json"]);
+      for (const inputs of [
+        ["SRC/*.json", "src/*.ts"],
+        ["src/*.ts", "SRC/*.json"],
+      ]) {
+        const files = await readFiles([...inputs, "src/public.json"], { cwd, readContents: false });
+        expect(files.map((file) => path.basename(file.path))).not.toContain("secret.ts");
+      }
+
+      // When both spellings exist, each has its own rules. On a case-insensitive
+      // volume, SRC aliases src even if the root rule hides the lowercase spelling.
+      const created = await mkdir(path.join(cwd, "SRC"), { recursive: true });
+      if (created) {
+        await writeFile(path.join(cwd, "SRC", ".gitignore"), "scratch.json\n");
+        await writeFile(path.join(cwd, "SRC", "scratch.json"), "private");
+        await writeFile(path.join(cwd, "SRC", "other.json"), "ok");
+      } else {
+        await writeFile(path.join(cwd, ".gitignore"), "/src/\n");
+      }
+      await writeFile(path.join(cwd, "sentinel"), "ok");
+      const expanded = await readFiles([".", "SRC/*.json"], { cwd, readContents: false });
+      const basenames = expanded.map((file) => path.basename(file.path));
+      expect(basenames).not.toContain("secrets.json");
+      expect(basenames).not.toContain("scratch.json");
+      if (created) expect(basenames).toContain("other.json");
+    } finally {
+      await rm(cwd, { recursive: true, force: true });
+    }
+  });
+
+  test("an unreadable ignore file stops expansion before files are bundled", async () => {
+    const cwd = await mkdtemp(path.join(os.tmpdir(), "oracle-ignore-unreadable-"));
+    const ignorePath = path.join(cwd, ".gitignore");
+    const { vi } = await import("vitest");
+    const fs = (await import("node:fs/promises")).default;
+    const read = fs.readFile;
+    const spy = vi.spyOn(fs, "readFile").mockImplementation(async (file, ...options) => {
+      if (file === ignorePath) throw new Error("cannot read ignore rules");
+      return read(file, ...options);
+    });
+    try {
+      await writeFile(ignorePath, "private.md\n");
+      await writeFile(path.join(cwd, "private.md"), "private");
+      await expect(readFiles(["."], { cwd })).rejects.toThrow("cannot read ignore rules");
+      expect(spy.mock.calls.map(([file]) => file)).not.toContain(path.join(cwd, "private.md"));
+    } finally {
+      spy.mockRestore();
+      await rm(cwd, { recursive: true, force: true });
+    }
+  });
+
+  // Expected lists match `git check-ignore --no-index` on the same trees.
+  test.each([
+    {
+      name: "rules without a slash at any depth",
+      ignores: { ".gitignore": "*.log\nsecrets.json\ncache\n" },
+      kept: ["app.ts", "packages/api/app.ts", "packages/cached.ts"],
+      ignored: [
+        "debug.log",
+        "packages/api/debug.log",
+        "packages/api/secrets.json",
+        "cache/a.ts",
+        "packages/cache/deep/a.ts",
+      ],
+    },
+    {
+      name: "rules with a slash only from their own directory",
+      ignores: { ".gitignore": "/notes\ndocs/private\nlogs/\n" },
+      kept: ["packages/notes/a.md", "packages/docs/private/a.md", "docs/a.md", "packages/logs"],
+      ignored: ["notes/a.md", "docs/private/a.md", "logs/a.txt", "packages/api/logs/a.txt"],
+    },
+    {
+      name: "negated rules, the last match winning",
+      ignores: { ".gitignore": "*.local.md\n!keep.local.md\nvault/\n!vault/a.md\n" },
+      kept: ["keep.local.md", "packages/keep.local.md"],
+      // Git cannot re-include a file when its parent directory is ignored.
+      ignored: ["draft.local.md", "packages/draft.local.md", "vault/a.md"],
+    },
+    {
+      name: "nested .gitignore files over their parents",
+      ignores: {
+        ".gitignore": "*.log\nvault/\n",
+        "packages/.gitignore": "\uFEFF!audit.log\r\n/local.txt\r\n*.tmp\r\n",
+        "vault/.gitignore": "!*\n",
+      },
+      kept: ["packages/audit.log", "packages/api/audit.log", "packages/api/local.txt", "a.tmp"],
+      ignored: [
+        "audit.log",
+        "packages/debug.log",
+        "packages/local.txt",
+        "packages/api/a.tmp",
+        "vault/a.md",
+      ],
+    },
+    {
+      name: "prefixed stars within a segment as in Git 2.52 and later",
+      ignores: { ".gitignore": "private**/credentials.json\n" },
+      kept: ["private-prod/region/credentials.json"],
+      ignored: ["private-prod/credentials.json"],
+    },
+    {
+      name: "wildcards, escapes and names with glob characters",
+      ignores: {
+        ".gitignore": "\\#draft.md\nreport[0-9].txt\nsrc/**/gen\n",
+        "app/[id]/.gitignore": "*.snap\n",
+      },
+      kept: ["draft.md", "reportA.txt", "app/i/a.snap", "gen/a.ts"],
+      ignored: [
+        "#draft.md",
+        "docs/report1.txt",
+        "src/gen/a.ts",
+        "src/a/b/gen/a.ts",
+        "app/[id]/a.snap",
+      ],
+    },
+  ])("readFiles applies .gitignore $name", async ({ ignores, kept, ignored }) => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "oracle-readfiles-gitignore-rules-"));
+    try {
+      const contents = [...kept, ...ignored].map((file) => [file, "content"] as const);
+      for (const [file, content] of [...contents, ...Object.entries(ignores)]) {
+        await mkdir(path.dirname(path.join(dir, file)), { recursive: true });
+        await writeFile(path.join(dir, file), content, "utf8");
+      }
+
+      for (const input of [".", "**/*"]) {
+        const files = await readFiles([input], { cwd: dir });
+        const names = files.map((file) => path.relative(dir, file.path).replaceAll("\\", "/"));
+        expect(names.sort()).toEqual([...kept].sort());
+      }
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("readFiles keeps gitignored files named alone and warns when it skips them", async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "oracle-readfiles-gitignore-named-"));
+    try {
+      await mkdir(path.join(dir, "src", "notes"), { recursive: true });
+      await writeFile(path.join(dir, ".gitignore"), "plan.md\nnotes/\n", "utf8");
+      await writeFile(path.join(dir, "src", "app.ts"), "app", "utf8");
+      await writeFile(path.join(dir, "src", "plan.md"), "plan", "utf8");
+      await writeFile(path.join(dir, "src", "notes", "a.md"), "a", "utf8");
+
+      const { vi } = await import("vitest");
+      const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+      const names = async (inputs: string[]) =>
+        (await readFiles(inputs, { cwd: dir })).map((file) => path.basename(file.path));
+      try {
+        expect(await names(["src/plan.md", "src/app.ts"])).toEqual(["plan.md", "app.ts"]);
+        expect(await names(["src/*.ts", "src"])).toEqual(["app.ts"]);
+        expect(warnSpy).not.toHaveBeenCalled();
+
+        expect(await names(["src/plan.md", "src/notes", "src/*.ts"])).toEqual(["app.ts"]);
+        expect(warnSpy.mock.calls.flat()).toEqual([
+          `Skipping gitignored path: ${path.join("src", "notes")}`,
+          `Skipping gitignored path: ${path.join("src", "plan.md")}`,
+        ]);
+      } finally {
+        warnSpy.mockRestore();
+      }
     } finally {
       await rm(dir, { recursive: true, force: true });
     }

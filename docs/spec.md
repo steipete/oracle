@@ -26,8 +26,10 @@ This page captures the design constraints. The README and the rest of the docs d
 The bundle Oracle ships is deterministic given the same args and same files. That means:
 
 - Files are read in glob expansion order, then de-duplicated.
-- `.gitignore` is honored. Discovery is limited to the requested roots and their ancestors under the working directory; rules never leak into sibling directories with a shared name prefix.
-- Default-ignored dirs: `node_modules`, `dist`, `coverage`, `.git`, `.turbo`, `.next`, `build`, `tmp`. They apply below the directory or glob base you pass, not to its parents. Pass them explicitly to override.
+- Directory and glob expansion applies case-sensitive `.gitignore` rules from the working directory down to each match. The last matching rule wins. A nested rule can override its parent, but Git cannot bring a file back inside an excluded directory. Oracle does not consult the index, global excludes or `.git/info/exclude`.
+- File-only literal inputs bypass `.gitignore`. During expansion, Oracle warns when it skips a named path because of an ignore rule. An unreadable rules file stops expansion before upload. Default directory exclusions still apply separately.
+- Check the upload list with `--engine api --dry-run summary --files-report` when upgrading. The old matcher could omit files that Git includes. For example, `!keep.log` can bring back a file matched by `*.log`, and `logs/` excludes directories but allows a regular file named `logs`. Escaped characters, leading spaces and character classes follow Git syntax. As in Git 2.52 and later, `private**/credentials.json` matches a single directory level. To exclude deeper files too, use `private*/**/credentials.json`.
+- Default-ignored dirs: `node_modules`, `dist`, `coverage`, `.git`, `.turbo`, `.next`, `build`, `tmp`. They apply below the directory or glob base you pass, not to its parents. Pass them explicitly to override, unless `.gitignore` also covers them.
 - Symlinks are not followed.
 - Dotfiles are filtered unless the glob has a dot-segment (`--file ".github/**"`).
 - File size cap defaults to 1 MB. Override with `ORACLE_MAX_FILE_SIZE_BYTES` or `maxFileSizeBytes` in config.
