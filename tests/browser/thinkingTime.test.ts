@@ -3514,7 +3514,8 @@ describe("unified Intelligence picker with Advanced -> Effort submenu", () => {
       );
       dom.pill.textContent = "6.3";
       const result = await run(dom.documentStub, "pro", "GPT-6.3 Astra", "GPT-6.3 Astra");
-      expect(dom.keys).toEqual(Array(4).fill(RIGHT));
+      expect(dom.keys).toEqual([...Array(4).fill(RIGHT), ...(fixed ? [] : Array(4).fill(LEFT))]);
+      expect(dom.thumb.getAttribute("aria-valuenow")).toBe(fixed ? "5" : "1");
       expect(result).toMatchObject(
         fixed
           ? { status: "switched", label: "Pro" }
@@ -3522,6 +3523,89 @@ describe("unified Intelligence picker with Advanced -> Effort submenu", () => {
       );
     },
   );
+  it("moves from Medium to Max with a version-only badge on the fixed slider", async () => {
+    const dom = buildDirectSlider(1, ["軽", "中程度", "高い", "超高", "最大", "Pro"], 5);
+    dom.pill.textContent = "6.3";
+    await expect(
+      run(dom.documentStub, "max", "GPT-6.3 Astra", "GPT-6.3 Astra"),
+    ).resolves.toMatchObject({ status: "switched", label: "最大" });
+    expect(dom.keys).toEqual(Array(3).fill(RIGHT));
+  });
+  it("tracks the fixed slider from Pro through Max to Standard", async () => {
+    const dom = buildDirectSlider(5, ["軽", "中程度", "高い", "超高", "最大", "Pro"], 5);
+    dom.pill.textContent = "6.3";
+    await expect(
+      run(dom.documentStub, "standard", "GPT-6.3 Astra", "GPT-6.3 Astra"),
+    ).resolves.toMatchObject({ status: "switched", label: "中程度" });
+    expect(dom.keys).toEqual(Array(4).fill("ArrowLeft"));
+  });
+  it.each([
+    ["standard", "中程度", 1],
+    ["extended", "高い", 2],
+  ] as const)("moves from Light to %s on the fixed slider", async (level, label, count) => {
+    const dom = buildDirectSlider(0, ["軽", "中程度", "高い", "超高", "最大", "Pro"], 5);
+    dom.pill.textContent = "6.3 Astra";
+    await expect(
+      run(dom.documentStub, level, "GPT-6.3 Astra", "GPT-6.3 Astra"),
+    ).resolves.toMatchObject({ status: "switched", label });
+    expect(dom.keys).toEqual(Array(count).fill(RIGHT));
+  });
+  it.each(["standard", "extended"])(
+    "accepts the common first three slots for %s with a version-only badge",
+    async (level) => {
+      const dom = buildDirectSlider(0, ["軽", "中程度", "高い", "超高", "最大", "Pro"], 5);
+      dom.pill.textContent = "6.3";
+      await expect(
+        run(dom.documentStub, level, "GPT-6.3 Astra", "GPT-6.3 Astra"),
+      ).resolves.toMatchObject({ status: "switched" });
+    },
+  );
+  it("reads the fixed slider for Pro without a requested model", async () => {
+    const dom = buildDirectSlider(1, ["軽", "中程度", "高い", "超高", "最大", "Pro"], 5);
+    dom.pill.textContent = "6.3 Astra";
+    await expect(run(dom.documentStub, "pro", null)).resolves.toMatchObject({
+      status: "switched",
+      label: "Pro",
+    });
+    expect(dom.keys).toEqual(Array(4).fill(RIGHT));
+  });
+  it.each([
+    [4, "max", "最大", "already-selected"],
+    [5, "standard", "中程度", "switched"],
+  ] as const)(
+    "keeps the current model for %s to %s on the fixed slider",
+    async (index, level, label, status) => {
+      const dom = buildDirectSlider(index, ["軽", "中程度", "高い", "超高", "最大", "Pro"], 5);
+      dom.pill.textContent = "6.3 Astra";
+      await expect(run(dom.documentStub, level, null)).resolves.toMatchObject({ status, label });
+    },
+  );
+  it.each([
+    [0, "standard"],
+    [0, "extended"],
+    [1, "max"],
+    [2, "extra-high"],
+  ] as const)("does not guess the current family at slot %i for %s", async (index, level) => {
+    for (const labels of [
+      ["軽", "中程度", "高い", "超高", "最大", "Pro"],
+      ["Light", "Medium", "High", "Medium", "High", "Pro"],
+    ]) {
+      const dom = buildDirectSlider(index, labels, 5);
+      dom.pill.textContent = "6.3";
+      await expect(run(dom.documentStub, level, null)).resolves.toMatchObject({
+        status: "selection-unverified",
+      });
+      expect(dom.keys).toEqual([]);
+    }
+  });
+  it("verifies Max on the fixed six-position slider", async () => {
+    const dom = buildDirectSlider(4, ["軽", "中程度", "高い", "超高", "最大", "Pro"], 5);
+    dom.pill.textContent = "6.3 Astra";
+    await expect(
+      run(dom.documentStub, "max", "GPT-6.3 Astra", "GPT-6.3 Astra"),
+    ).resolves.toMatchObject({ status: "already-selected", label: "最大" });
+    expect(dom.keys).toEqual([]);
+  });
   it("moves Japanese Astra 6.3 from Medium through Extra High and Max to Pro", async () => {
     const dom = buildDirectSlider(1, ["軽", "中程度", "高い", "超高", "最大", "Pro"], 5);
     dom.pill.textContent = "6.3 Astra";
@@ -4895,7 +4979,7 @@ it("requires confirmed evidence for the public Max tier", async () => {
   const Runtime = {
     evaluate: async () => ({ result: { value: { status: "option-not-found" } } }),
   } as never;
-  await expect(ensureThinkingTime(Runtime, "max", () => {}, "GPT-6.2 Astra")).rejects.toThrow(
-    "refusing to submit without confirmed Max",
-  );
+  await expect(
+    ensureThinkingTime(Runtime, "max", () => {}, "GPT-6.2 Astra", "GPT-6.2 Astra"),
+  ).rejects.toThrow("refusing to submit without confirmed Max");
 });

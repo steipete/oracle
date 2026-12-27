@@ -1,3 +1,4 @@
+import { ensureModelSelection, requiresModelRow } from "./modelSelection.js";
 import { pickerEffortLabels } from "./pickerEffortLabels.js";
 import type { ChromeClient, BrowserLogger } from "../types.js";
 import type { ThinkingTimeLevel } from "../../oracle/types.js";
@@ -141,6 +142,34 @@ export async function ensureThinkingTime(
   verifiedModel?: string | null,
 ): Promise<BrowserThinkingSelectionEvidence> {
   assertSupportedThinkingLevel(desiredModel, level);
+  // Resuming a saved conversation can skip model selection. Never switch it here.
+  const checkModel =
+    desiredModel && requiresModelRow(desiredModel)
+      ? async () => {
+          try {
+            const selected = await ensureModelSelection(Runtime, desiredModel, logger, "strict", {
+              observeOnly: true,
+            });
+            return selected.resolvedLabel;
+          } catch {
+            throw new ThinkingModelUnverifiedError();
+          }
+        }
+      : null;
+  if (checkModel && !verifiedModel) verifiedModel = await checkModel();
+  const evidence = await selectThinkingTime(Runtime, level, logger, desiredModel, verifiedModel);
+  // A slider or legacy effort menu can change models even after an unconfirmed click.
+  if (checkModel) await checkModel();
+  return evidence;
+}
+
+async function selectThinkingTime(
+  Runtime: ChromeClient["Runtime"],
+  level: ThinkingTimeLevel,
+  logger: BrowserLogger,
+  desiredModel?: string | null,
+  verifiedModel?: string | null,
+): Promise<BrowserThinkingSelectionEvidence> {
   const result = await evaluateThinkingTimeSelection(Runtime, level, desiredModel, verifiedModel);
   const capitalizedLevel = level.charAt(0).toUpperCase() + level.slice(1);
   const targetModelKind = inferThinkingTargetModelKind(desiredModel);
@@ -1233,6 +1262,13 @@ function buildThinkingTimeExpression(
       };
       const goalIn = (layouts, currentIndex) => {
         const goals = layouts.map((layout) => layoutTargetIndex(layout, currentIndex));
+        // From Light all three layouts start with Medium and High. Re-read each step.
+        if (currentIndex === 0 && requested === '6 3 astra' && layouts.includes(fixedAstra) &&
+            (target === 'standard' || target === 'extended')) return target === 'standard' ? 1 : 2;
+        // Without a model target there is no final row check. Never try a fixed-only
+        // slot while a shared layout is still possible.
+        if (!requested && layouts.includes(fixedAstra) && layouts.length > 1 &&
+            (target === 'max' || target === 'extra-high')) return null;
         if (goals.includes(null)) return null;
         return Math.max(-1, ...goals);
       };
@@ -1249,9 +1285,11 @@ function buildThinkingTimeExpression(
       const requested = namedGpt6Identity(${JSON.stringify(desiredModel ?? "")});
       const named = /^6(?: [123])? (?:astra|sol|terra|luna)$/.test(requested);
       // Explicit Astra has six effort tiers, unlike the shared two-family layouts.
-      if (requested === '6 3 astra' && target === 'pro') {
-        SLIDER_LAYOUTS.push(slots('light', 'standard', 'extended', 'extra-high', 'max', 'pro'));
-      }
+      const fixedAstra = slots('light', 'standard', 'extended', 'extra-high', 'max', 'pro');
+      // With current/ignore, identify the layout from the announced tier and position.
+      if (requested === '6 3 astra' || !requested) SLIDER_LAYOUTS.push(fixedAstra);
+      let fixedControl = null;
+      let withinFirstGroup = requested === '6 3 astra';
       const verified = namedGpt6Identity(${JSON.stringify(verifiedModel ?? "")});
       let moved = false;
       const matchesSelectedModel = (view, requireVersion = false) => {
@@ -1336,18 +1374,23 @@ function buildThinkingTimeExpression(
         const layouts = SLIDER_LAYOUTS.filter((layout) =>
           layout.length === Number(maximum) + 1 && layout[index]?.level === level);
         if (!layouts.length) return null;
-        return { control, label, index, level, maximum: Number(maximum), goal: goalIn(layouts, index) };
+        // Extra High or Max uniquely identifies this layout. Retain that evidence
+        // only while the same slider keeps announcing compatible positions.
+        // All six-stop layouts share slots 0–2. Crossing into the second group
+        // requires fresh family evidence unless the fixed layout was established.
+        if (index > 2) withinFirstGroup = false;
+        if (control !== fixedControl || !layouts.includes(fixedAstra)) fixedControl = null;
+        if (layouts.length === 1 && layouts[0] === fixedAstra) fixedControl = control;
+        const goal = goalIn(fixedControl ? [fixedAstra] : layouts, index);
+        return { control, label, index, level, maximum: Number(maximum), goal };
       };
       let current = resolve();
       let sharedSlider = current?.maximum === 5;
-      // Only the fixed Astra layout announces Max immediately before Pro.
-      // The Pro endpoint itself is identical on shared-family sliders.
-      let fixedAstraTransition = false;
       // Six-stop sliders can cross another model's slots. Verify ownership at
       // the destination while still observing each intermediate arrow press.
       const finish = (result) => {
         const view = simpleView();
-        if ((TARGET_IS_ASTRA_GPT6 || named) && (!view || !matchesSelectedModel(view, sharedSlider && !fixedAstraTransition) ||
+        if ((TARGET_IS_ASTRA_GPT6 || named) && (!view || !matchesSelectedModel(view, sharedSlider && !withinFirstGroup && (!fixedControl || current?.control !== fixedControl)) ||
             (simple.getAttribute('data-model-picker-view') === 'simple' && view.getAttribute('data-model-picker-view') !== 'simple'))) {
           result = failure('selection-unverified', { modelUnverified: true });
         }
@@ -1372,6 +1415,7 @@ function buildThinkingTimeExpression(
         return finish(failure('option-not-found'));
       }
       const start = current.index;
+      const originalControl = current.control;
       const maxPresses = current.maximum;
       const targetLabel = target === 'extra-high'
         ? 'Extra High'
@@ -1393,16 +1437,20 @@ function buildThinkingTimeExpression(
         }
         return null;
       };
-      const restoreAndFail = async (origin, state) => {
+      const restoreAndFail = async (origin, state, lostFamily = false) => {
         if (state.index === origin) return unavailable();
         const key = state.index > origin ? 'ArrowLeft' : 'ArrowRight';
         const until = performance.now() + MAX_WAIT_MS;
         let last = state;
         for (let presses = Math.abs(state.index - origin); last.index !== origin && presses > 0; presses -= 1) {
+          // Never send corrective keys to a replacement slider or a conflicting model.
+          if (lostFamily && (last.control !== originalControl || simpleView() !== simple ||
+              !matchesSelectedModel(simple) || isOptionDisabled(last.control))) break;
           const next = await press(last, key, until);
           if (!next) break;
           last = next;
         }
+        if (lostFamily) return finish(failure('selection-unverified', { modelUnverified: true }));
         if (last.index === origin) return unavailable();
         if (target !== 'pro' && last.level === 'pro') {
           return finish(failure('selection-unverified', { stuckOnPro: true }));
@@ -1412,16 +1460,17 @@ function buildThinkingTimeExpression(
       const deadline = performance.now() + MAX_WAIT_MS;
       for (let presses = 0; ; presses += 1) {
         if (current.index === current.goal) {
+          if (presses && requested === '6 3 astra' && target === 'pro' && sharedSlider &&
+              current.control !== fixedControl && simpleView() === simple && !matchesSelectedModel(simple, true)) {
+            return restoreAndFail(start, current, true);
+          }
           return finish({ status: presses ? 'switched' : 'already-selected', label: current.label });
         }
         if (current.goal === null) return finish(failure('selection-unverified'));
         if (current.goal < 0) return restoreAndFail(start, current);
         if (presses >= maxPresses || performance.now() >= deadline) return finish(failure('selection-unverified'));
         if (isOptionDisabled(current.control)) return finish(failure('option-disabled', { label: current.label }));
-        const fromMax = requested === '6 3 astra' && target === 'pro' &&
-          current.maximum === 5 && current.index === 4 && current.level === 'max';
         current = await press(current, current.goal > current.index ? 'ArrowRight' : 'ArrowLeft', deadline);
-        fixedAstraTransition = fromMax && current?.index === 5 && current.level === 'pro';
         if (!current) return finish(failure('selection-unverified'));
       }
     };

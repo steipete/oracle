@@ -2,8 +2,7 @@
 
 ## Unreleased
 
-- Browser: allow GPT-6.3 Astra with Pro when the ChatGPT picker verifies it. API restrictions are unchanged. Thanks @liby (#661).
-
+- Browser: verify the checked GPT-6 model even when Default shows a matching badge. Support Pro on the explicit GPT-6.3 Astra row when ChatGPT confirms it, including on Japanese Power sliders. API limits are unchanged. Thanks @kiyo-e (#704) and @liby (#661).
 - Browser: recover from a frozen ChatGPT tab during answers and Deep Research. Reattach to the saved conversation without sending the prompt again. Thanks @CandyButcher27 (#700).
 - Browser: find GPT-6 under Older models and verify its Power slider. Prefer the exact model over Latest and recognize Light on the six-position Power slider. Thanks @postoso (#659) and @alexph-dev (#647).
 - Browser: use the checked model when the Advanced menu lists every option, so Oracle switches to the requested version and reports it accurately. Thanks @SebTardif (#583).
