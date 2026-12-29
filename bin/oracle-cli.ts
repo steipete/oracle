@@ -775,6 +775,12 @@ program
   )
   .addOption(
     new Option(
+      "--completion-mode <mode>",
+      "Browser answer wait: poll (default) or observe. Observe reports stream progress and wakes the same completion check.",
+    ).choices(["poll", "observe"]),
+  )
+  .addOption(
+    new Option(
       "--browser-follow-up <prompt>",
       "Submit an additional prompt in the same ChatGPT browser conversation after the initial answer; repeat for multi-turn consults.",
     )
@@ -2175,7 +2181,9 @@ async function runRootCommand(options: CliOptions): Promise<void> {
   const browserConfig = await (async (): Promise<BrowserSessionConfig | undefined> => {
     if (sessionMode !== "browser") return undefined;
     if (browserFollowup) {
-      return browserFollowup.browserConfig;
+      return getSource("completionMode") === "cli"
+        ? { ...browserFollowup.browserConfig, completionMode: options.completionMode }
+        : browserFollowup.browserConfig;
     }
     const { buildBrowserConfig, resolveBrowserModelLabel } =
       await import("../src/cli/browserConfig.js");
@@ -2744,6 +2752,10 @@ function printDebugHelp(cliName: string): void {
       "Thinking time: light, standard, extended, extra-high, pro, or heavy.",
     ],
     ["--browser-timeout <ms|s|m>", "Cap total wait time for the assistant response."],
+    [
+      "--completion-mode <poll|observe>",
+      "Browser answer wait: poll (default) or observe. Observe reports stream progress and wakes the same completion check.",
+    ],
     ["--browser-input-timeout <ms|s|m>", "Cap how long we wait for the composer textarea."],
     [
       "--browser-attachment-timeout <ms|s|m>",

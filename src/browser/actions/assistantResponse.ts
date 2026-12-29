@@ -219,6 +219,7 @@ export async function waitForAssistantResponse(
   minTurnIndex?: number,
   expectedConversationId?: string,
   startRecovery?: () => void,
+  streamEnded?: AbortSignal,
 ): Promise<AssistantAnswerSnapshot> {
   const start = Date.now();
   logger("Waiting for ChatGPT response");
@@ -245,6 +246,7 @@ export async function waitForAssistantResponse(
     expectedConversationId,
     pollerAbort.signal,
     logger,
+    streamEnded,
   ).then(
     (value) => ({ kind: "poll" as const, value }),
     (error: unknown) => ({ kind: "pollError" as const, error }),
@@ -445,6 +447,7 @@ async function pollAssistantCompletion(
   expectedConversationId?: string,
   abortSignal?: AbortSignal,
   logger: BrowserLogger = () => {},
+  streamEnded?: AbortSignal,
 ): Promise<AssistantAnswerSnapshot | null> {
   const remaining = rendererPollRemaining(timeoutMs);
   let gate = createTerminalGateState(Date.now());
@@ -515,7 +518,19 @@ async function pollAssistantCompletion(
       // A rerender must not carry an old bar into the new turn.
       gate = createTerminalGateState(Date.now());
     }
-    await delay(Math.min(400, remaining()));
+    const pause = Math.min(400, remaining());
+    if (!streamEnded || streamEnded.aborted) {
+      await delay(pause);
+      continue;
+    }
+    const cancellation = currentBrowserAbortSignal();
+    const signal = cancellation ? AbortSignal.any([cancellation, streamEnded]) : streamEnded;
+    try {
+      await delay(pause, signal);
+    } catch (error) {
+      cancellation?.throwIfAborted();
+      if (!streamEnded.aborted) throw error;
+    }
   }
   return null;
 }

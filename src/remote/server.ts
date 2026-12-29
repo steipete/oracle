@@ -1042,6 +1042,7 @@ const CLIENT_BROWSER_CONFIG_FIELDS = [
   "modelStrategy",
   "thinkingTime",
   "researchMode",
+  "completionMode",
   "archiveConversations",
   "resumeConversationUrl",
   "timeoutMs",

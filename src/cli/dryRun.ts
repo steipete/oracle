@@ -130,6 +130,13 @@ async function runBrowserDryRun(
       const mode = browserConfig?.archiveConversations ?? "auto";
       log(chalk.dim(`[dry-run] ChatGPT archive policy: ${mode}.`));
     }
+    if (browserConfig?.completionMode === "observe") {
+      log(
+        chalk.dim(
+          `[${label}] Browser answer wait: observe (stream progress wakes the standard completion check).`,
+        ),
+      );
+    }
     logBrowserFileSummary(artifacts, log, label);
     if (previewMode === "json" || previewMode === "full") {
       const attachmentSummary = artifacts.attachments.map((attachment) => ({

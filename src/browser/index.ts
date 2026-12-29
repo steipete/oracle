@@ -75,6 +75,7 @@ import {
   isGeneratedImageAssistantAnswer,
   throwIfAssistantUiError,
 } from "./actions/assistantResponse.js";
+import { observeCompletion } from "./actions/observeCompletion.js";
 import {
   finalizeProviderNativeCapture,
   type ProviderNativeCaptureSummary,
@@ -1215,6 +1216,7 @@ function createTurnSubmitter(
       );
     }
     let baselineTurns = await readConversationTurnCount(Runtime, logger);
+    context.observation?.beginTurn(baselineTurns);
     const providerState: Record<string, unknown> = {
       runtime: Runtime,
       input: Input,
@@ -1370,6 +1372,7 @@ function createTurnSubmitter(
 type SubmissionEvidence = Pick<BrowserRuntimeMetadata, "pendingSubmission" | "submittedPromptHash">;
 
 type TurnContext = {
+  observation?: ReturnType<typeof observeCompletion>;
   submission: SubmissionEvidence;
   targetClaimId: string;
   focusEmulated: boolean;
@@ -1517,6 +1520,7 @@ async function captureAssistantTurn(
               minTurnIndex,
               expectedConversationId(),
               startWait,
+              context.observation?.signal,
             ),
         }),
       );
@@ -1585,7 +1589,12 @@ async function captureAssistantTurn(
   const update = updateConversationHint("post-response", 15_000);
   await (context.mode === "remote" ? update.catch(() => false) : update);
   const baselineNormalized = normalizeForComparison(baselineAssistantText ?? "");
-  if (baselineNormalized && matchesAssistantBaseline(answer.text ?? "", baselineNormalized)) {
+  // Observed turns require a pre-send index. Identical text on a new turn is valid.
+  if (
+    !context.observation &&
+    baselineNormalized &&
+    matchesAssistantBaseline(answer.text ?? "", baselineNormalized)
+  ) {
     logger("Detected stale assistant response; waiting for new response...");
     answer =
       (await waitForFreshAssistantResponse(Runtime, {
@@ -1629,21 +1638,25 @@ async function captureAssistantTurn(
   const finalSnapshot = await readSnapshot().catch(() => null);
   const finalText = typeof finalSnapshot?.text === "string" ? finalSnapshot.text.trim() : "";
   const markdown = answerMarkdown.trim();
-  if (finalText && finalText !== turnPrompt.trim() && finalText !== markdown) {
-    const delta = finalText.length - markdown.length;
-    // Local clipboard captures retain formatting unless the copied turn looks truncated.
-    const refresh =
-      context.mode === "remote"
-        ? delta >= 0
-        : !matcher?.isEcho(finalText) &&
-          (!copiedMarkdown
-            ? delta >= 0
-            : markdown.length > 0 && delta >= Math.max(12, Math.floor(markdown.length * 0.75)));
-    if (refresh) {
-      logger("Refreshed assistant response via final DOM snapshot");
-      answerText = finalText;
-      answerMarkdown = finalText;
-    }
+  // Rendered equations can include both visual and accessibility text. Length
+  // alone cannot show that a turn-scoped Markdown copy was truncated.
+  const sameTurn =
+    (!answer.meta.messageId ||
+      !finalSnapshot?.messageId ||
+      answer.meta.messageId === finalSnapshot.messageId) &&
+    (!answer.meta.turnId || !finalSnapshot?.turnId || answer.meta.turnId === finalSnapshot.turnId);
+  if (
+    sameTurn &&
+    finalText &&
+    finalText !== turnPrompt.trim() &&
+    !matcher?.isEcho(finalText) &&
+    finalText !== markdown &&
+    finalText.length >= markdown.length &&
+    (!copiedMarkdown || finalText.startsWith(markdown))
+  ) {
+    logger("Refreshed assistant response via final DOM snapshot");
+    answerText = finalText;
+    answerMarkdown = finalText;
   }
   ({ answerText, answerMarkdown } = await recoverPromptEcho({
     answerText,
@@ -1658,7 +1671,9 @@ async function captureAssistantTurn(
     if (longerAnswer) {
       logger("Refreshed short assistant response from latest DOM snapshot");
       answerText = longerAnswer;
-      answerMarkdown = longerAnswer;
+      if (!copiedMarkdown || longerAnswer.startsWith(answerMarkdown.trim())) {
+        answerMarkdown = longerAnswer;
+      }
     }
   }
   return {
@@ -1783,6 +1798,7 @@ async function runBrowserModeInternal(
   const selection: SelectionEvidence = {};
   let researchPlan: BrowserResearchPlanMetadata | undefined;
   let tabLease: BrowserTabLease | null = null;
+  let observation: ReturnType<typeof observeCompletion> | undefined;
   let conversationUrlMonitor: ConversationUrlMonitor | null = null;
   const buildRuntimeDiagnostics = () => ({
     chromePid: chrome.pid,
@@ -2359,7 +2375,11 @@ async function runBrowserModeInternal(
       await emitRuntimeHint();
     });
     await captureRuntimeSnapshot();
+    if (config.completionMode === "observe" && config.researchMode !== "deep") {
+      observation = observeCompletion(client.Network, logger);
+    }
     const context: TurnContext = {
+      observation,
       client,
       config,
       logger,
@@ -2655,6 +2675,7 @@ async function runBrowserModeInternal(
     );
   } finally {
     await withoutBrowserCancellation(async () => {
+      observation?.dispose();
       await conversationUrlMonitor?.stop();
       try {
         if (!connectionClosedUnexpectedly) {
@@ -3064,6 +3085,7 @@ async function runRemoteBrowserMode(
   let researchPlan: BrowserResearchPlanMetadata | undefined;
   let attachedExistingTab = false;
   let ownsTarget = true;
+  let observation: ReturnType<typeof observeCompletion> | undefined;
   let conversationUrlMonitor: ConversationUrlMonitor | null = null;
   const runtimeHintCb = options.runtimeHintCb;
   const emitRuntimeHint = async () => {
@@ -3267,7 +3289,11 @@ async function runRemoteBrowserMode(
       // ignore
     }
 
+    if (config.completionMode === "observe" && config.researchMode !== "deep") {
+      observation = observeCompletion(client.Network, logger);
+    }
     const context: TurnContext = {
+      observation,
       client,
       config,
       logger,
@@ -3456,6 +3482,7 @@ async function runRemoteBrowserMode(
     });
   } finally {
     await withoutBrowserCancellation(async () => {
+      observation?.dispose();
       await conversationUrlMonitor?.stop();
       removeDialogHandler?.();
       const keepRemoteBrowser = Boolean(config.keepBrowser);
@@ -3585,6 +3612,7 @@ async function waitForAssistantResponseWithReload(
   minTurnIndex?: number,
   expectedConversationId?: string,
   startWait?: StartRendererWait,
+  streamEnded?: AbortSignal,
 ) {
   const startRecovery = () => startWait?.(15_000);
   try {
@@ -3595,6 +3623,7 @@ async function waitForAssistantResponseWithReload(
       minTurnIndex,
       expectedConversationId,
       startRecovery,
+      streamEnded,
     );
   } catch (error) {
     if (!shouldReloadAfterAssistantError(error)) {
@@ -3621,6 +3650,7 @@ async function waitForAssistantResponseWithReload(
       minTurnIndex,
       expectedConversationId,
       startRecovery,
+      streamEnded,
     );
   }
 }
@@ -3787,7 +3817,7 @@ async function readConversationTurnCount(
         expression,
         returnByValue: true,
       });
-      const raw = typeof result?.value === "number" ? result.value : Number(result?.value);
+      const raw = result?.value;
       if (!Number.isFinite(raw)) {
         throw new Error("Turn count not numeric");
       }

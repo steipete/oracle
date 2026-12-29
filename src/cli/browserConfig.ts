@@ -12,6 +12,7 @@ import { normalizeChatgptUrl } from "../browser/utils.js";
 import { parseDuration } from "../duration.js";
 import {
   DEFAULT_BROWSER_CONFIG,
+  normalizeBrowserCompletionMode,
   resolveBrowserApprovalWait,
   resolveBrowserNoFocus,
   normalizeResearchMode,
@@ -306,6 +307,7 @@ export async function buildBrowserConfig(
     researchMode: normalizeResearchMode(options.browserResearch),
     archiveConversations: options.browserArchive,
     captureProviderNative: options.browserCaptureProviderNative,
+    completionMode: normalizeBrowserCompletionMode(options.completionMode),
   };
 }
 
