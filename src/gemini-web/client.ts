@@ -116,6 +116,12 @@ export async function fetchGeminiAccessToken(
     },
   });
   const html = await res.text();
+  // The sign-in page carries its own SNlM0e, which would only surface later as a 401.
+  if (res.url && new URL(res.url).hostname === "accounts.google.com") {
+    throw new Error(
+      "Gemini redirected to Google sign-in; the browser session is missing or expired. Open gemini.google.com in that browser, sign in and retry.",
+    );
+  }
 
   const tokens = ["SNlM0e", "thykhd"] as const;
   for (const key of tokens) {
