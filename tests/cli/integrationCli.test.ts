@@ -1065,6 +1065,50 @@ module.exports = () => ({
     INTEGRATION_TIMEOUT,
   );
 
+  test.each([
+    ["observe", undefined, true],
+    ["observe", "poll", false],
+    ["poll", "observe", true],
+  ] as const)(
+    "browser followup with saved mode %s and CLI mode %s",
+    async (saved, override, observe) => {
+      const home = await mkdtemp(path.join(os.tmpdir(), "oracle-followup-"));
+      try {
+        const parent = path.join(home, "sessions", "browser-parent");
+        await mkdir(parent, { recursive: true });
+        await writeFile(
+          path.join(parent, "meta.json"),
+          JSON.stringify({
+            id: "browser-parent",
+            status: "completed",
+            mode: "browser",
+            browser: {
+              runtime: { conversationId: "resume-me" },
+              config: { completionMode: saved },
+            },
+          }),
+        );
+        const result = await execCli(
+          [
+            "--dry-run",
+            "--prompt",
+            "Continue",
+            "--followup",
+            "browser-parent",
+            ...(override ? ["--completion-mode", override] : []),
+          ],
+          { env: { ...process.env, ORACLE_HOME_DIR: home } },
+        );
+        expect(result.code, result.stderr).toBe(0);
+        expect(result.stdout).toContain("browser mode");
+        expect(result.stdout.includes("Browser answer wait: observe")).toBe(observe);
+      } finally {
+        await rm(home, { recursive: true, force: true });
+      }
+    },
+    INTEGRATION_TIMEOUT,
+  );
+
   test(
     "persists followup lineage and reuses previous_response_id during --exec-session",
     async () => {

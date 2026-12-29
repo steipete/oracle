@@ -9,7 +9,11 @@ import {
   DEFAULT_MAX_CONCURRENT_CHATGPT_TABS,
   normalizeMaxConcurrentTabs,
 } from "./tabLeaseRegistry.js";
-import type { BrowserAutomationConfig, ResolvedBrowserConfig } from "./types.js";
+import type {
+  BrowserAutomationConfig,
+  BrowserCompletionMode,
+  ResolvedBrowserConfig,
+} from "./types.js";
 import { normalizeChatgptUrl } from "./utils.js";
 import { parseDuration } from "../duration.js";
 import os from "node:os";
@@ -71,6 +75,7 @@ export const DEFAULT_BROWSER_CONFIG: ResolvedBrowserConfig = {
   archiveConversations: "auto",
   resumeConversationUrl: null,
   captureProviderNative: false,
+  completionMode: "poll",
 };
 
 export function resolveBrowserConfig(
@@ -158,6 +163,7 @@ export function resolveBrowserConfig(
       config?.resumeConversationUrl ?? DEFAULT_BROWSER_CONFIG.resumeConversationUrl,
     captureProviderNative:
       config?.captureProviderNative ?? DEFAULT_BROWSER_CONFIG.captureProviderNative,
+    completionMode: normalizeBrowserCompletionMode(config?.completionMode),
     manualLogin,
     manualLoginProfileDir: manualLogin ? resolvedProfileDir : null,
     manualLoginCookieSync:
@@ -167,6 +173,11 @@ export function resolveBrowserConfig(
 
 export function normalizeResearchMode(value: unknown): "off" | "search" | "deep" {
   return value === "deep" || value === "search" ? value : "off";
+}
+
+/** Anything but an explicit "observe" keeps the default poll strategy. */
+export function normalizeBrowserCompletionMode(value: unknown): BrowserCompletionMode {
+  return value === "observe" ? "observe" : "poll";
 }
 
 function normalizeArchiveMode(value: unknown): "auto" | "always" | "never" {

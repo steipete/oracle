@@ -92,6 +92,7 @@ See [OpenAI / Azure / OpenRouter](openai-endpoints.md) and [OpenRouter](openrout
 | `--browser-tab <ref>`                                                          | Reuse an existing tab (`current`, id, URL, title substring).                                                                 |
 | `--browser-thinking-time <light\|standard\|extended\|extra-high\|pro\|heavy>`  | Effort intensity; `pro` selects the Pro tier and fails closed if unconfirmed, other unmatched tiers keep the current effort. |
 | `--browser-research <mode>`                                                    | Select `off`, `search` (Web Search), or `deep` (Deep Research); default off.                                                 |
+| `--completion-mode <poll\|observe>`                                            | Add stream progress and wake the standard answer check with `observe`. Defaults to `poll`.                                   |
 | `--browser-follow-up <prompt>`                                                 | Multi-turn in the same ChatGPT conversation.                                                                                 |
 | `--browser-port <port>`                                                        | Pin Chrome DevTools port.                                                                                                    |
 | `--browser-inline-cookies[(-file)] <…>`                                        | Supply cookies inline (no Keychain / Chrome).                                                                                |

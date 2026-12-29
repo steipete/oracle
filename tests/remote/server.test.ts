@@ -111,6 +111,7 @@ describe("remote browser service", () => {
               ...hostRoute,
               cookieSync: false,
               thinkingTime: "pro",
+              completionMode: "observe",
             });
             expect(options.config?.manualLogin).not.toBe(true);
             expect(options.config?.chromePath).toBeUndefined();
@@ -140,6 +141,7 @@ describe("remote browser service", () => {
             chromePath: "/untrusted",
             cookieSync: true,
             thinkingTime: "pro",
+            completionMode: "observe",
           },
         });
         expect(result.answerText).toBe("host-route");

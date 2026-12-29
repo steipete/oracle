@@ -15,6 +15,8 @@ export type CookieParam = Protocol.Network.CookieParam;
 export type BrowserModelStrategy = "select" | "strict" | "current" | "ignore";
 export type BrowserResearchMode = "off" | "search" | "deep";
 export type BrowserArchiveMode = "auto" | "always" | "never";
+/** Observe adds stream progress to the standard browser answer checks. */
+export type BrowserCompletionMode = "poll" | "observe";
 
 export interface BrowserResearchPlanMetadata {
   title: string;
@@ -125,6 +127,8 @@ export interface BrowserPreferences {
   archiveConversations?: BrowserArchiveMode;
   /** Opt in to saving the provider conversation document and per-turn digests. */
   captureProviderNative?: boolean;
+  /** Browser answer wait strategy. Defaults to "poll"; "observe" is opt-in. */
+  completionMode?: BrowserCompletionMode;
 }
 
 export interface BrowserAutomationConfig extends BrowserPreferences {

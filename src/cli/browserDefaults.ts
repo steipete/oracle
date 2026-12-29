@@ -5,6 +5,7 @@ import { normalizeThinkingTimeLevel } from "../oracle/thinkingTime.js";
 import type { ThinkingTimeLevel } from "../oracle/types.js";
 import type {
   BrowserArchiveMode,
+  BrowserCompletionMode,
   BrowserModelStrategy,
   BrowserResearchMode,
 } from "../browser/types.js";
@@ -43,6 +44,8 @@ export interface BrowserDefaultsOptions<NumericInput extends string | number = s
   browserThinkingTime?: ThinkingTimeLevel;
   browserResearch?: BrowserResearchMode;
   browserCaptureProviderNative?: boolean;
+  /** Commander key for `--completion-mode` (no browser- prefix, so no browser- camelCase). */
+  completionMode?: BrowserCompletionMode;
   browserArchive?: BrowserArchiveMode;
   browserManualLogin?: boolean;
   browserManualLoginProfileDir?: string | null;
@@ -148,6 +151,7 @@ export function applyBrowserDefaultsFromConfig(
   if (typeof browser.captureProviderNative === "boolean") {
     apply("browserCaptureProviderNative", browser.captureProviderNative);
   }
+  apply("completionMode", browser.completionMode);
   apply("browserResearch", browser.researchMode);
   apply("browserArchive", browser.archiveConversations);
   if (!attachRunningRequested) {

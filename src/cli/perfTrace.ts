@@ -61,6 +61,7 @@ const VALUE_FLAGS = new Set([
   "--browser-timeout",
   "--browser-url",
   "--chatgpt-url",
+  "--completion-mode",
   "--engine",
   "--followup",
   "--followup-model",
