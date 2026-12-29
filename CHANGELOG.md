@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Browser: use `--completion-mode observe` to see ChatGPT stream progress during long waits. Oracle checks the rendered answer when the stream ends and still requires the usual completion evidence.
+- Browser: use `--completion-mode observe` to see ChatGPT stream progress during long waits. Oracle checks the rendered answer when the stream ends and still requires the usual completion evidence. Preserve copied Markdown when rendered math makes the page text longer, including in attached Chrome sessions.
 
 - Files: apply nested `.gitignore` rules to directory and glob uploads. Rules such as `secrets.json` now cover subdirectories. Unreadable rules stop expansion. Git negations, directory-only rules, escapes, whitespace and wildcard or character class matching can include previously skipped files. As in modern Git, `a**/b` does not cover `abc/sub/b`. Preview with `--engine api --dry-run summary --files-report`. Thanks @alialrikabi313 (#707).
 - Browser: check uploads and Send in the active ChatGPT composer. Ignore other forms and wait for a hidden or disabled Send button to become available. Thanks @moeuu (#705).

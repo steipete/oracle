@@ -1638,21 +1638,25 @@ async function captureAssistantTurn(
   const finalSnapshot = await readSnapshot().catch(() => null);
   const finalText = typeof finalSnapshot?.text === "string" ? finalSnapshot.text.trim() : "";
   const markdown = answerMarkdown.trim();
-  if (finalText && finalText !== turnPrompt.trim() && finalText !== markdown) {
-    const delta = finalText.length - markdown.length;
-    // Local clipboard captures retain formatting unless the copied turn looks truncated.
-    const refresh =
-      context.mode === "remote"
-        ? delta >= 0
-        : !matcher?.isEcho(finalText) &&
-          (!copiedMarkdown
-            ? delta >= 0
-            : markdown.length > 0 && delta >= Math.max(12, Math.floor(markdown.length * 0.75)));
-    if (refresh) {
-      logger("Refreshed assistant response via final DOM snapshot");
-      answerText = finalText;
-      answerMarkdown = finalText;
-    }
+  // Rendered equations can include both visual and accessibility text. Length
+  // alone cannot show that a turn-scoped Markdown copy was truncated.
+  const sameTurn =
+    (!answer.meta.messageId ||
+      !finalSnapshot?.messageId ||
+      answer.meta.messageId === finalSnapshot.messageId) &&
+    (!answer.meta.turnId || !finalSnapshot?.turnId || answer.meta.turnId === finalSnapshot.turnId);
+  if (
+    sameTurn &&
+    finalText &&
+    finalText !== turnPrompt.trim() &&
+    !matcher?.isEcho(finalText) &&
+    finalText !== markdown &&
+    finalText.length >= markdown.length &&
+    (!copiedMarkdown || finalText.startsWith(markdown))
+  ) {
+    logger("Refreshed assistant response via final DOM snapshot");
+    answerText = finalText;
+    answerMarkdown = finalText;
   }
   ({ answerText, answerMarkdown } = await recoverPromptEcho({
     answerText,
@@ -1667,7 +1671,9 @@ async function captureAssistantTurn(
     if (longerAnswer) {
       logger("Refreshed short assistant response from latest DOM snapshot");
       answerText = longerAnswer;
-      answerMarkdown = longerAnswer;
+      if (!copiedMarkdown || longerAnswer.startsWith(answerMarkdown.trim())) {
+        answerMarkdown = longerAnswer;
+      }
     }
   }
   return {
