@@ -77,8 +77,13 @@ describe("browser automation expressions", () => {
           assistant?: FakeElement[];
           user?: FakeElement;
           buttons?: FakeElement[];
+          childNodes?: FakeElement[];
         } = {},
       ) {}
+
+      get childNodes(): FakeElement[] {
+        return this.parts.childNodes ?? [];
+      }
 
       get textContent(): string {
         return this.innerText;
@@ -96,8 +101,8 @@ describe("browser automation expressions", () => {
         return { left: 0, width: 64, height: 32 };
       }
 
-      matches(): boolean {
-        return false;
+      matches(selector: string): boolean {
+        return selector === USER_SELECTOR && this.attributes["data-message-author-role"] === "user";
       }
 
       querySelector(selector: string): FakeElement | null {
@@ -162,19 +167,25 @@ describe("browser automation expressions", () => {
       const separator = options.separator ?? "\n";
       const userMessage = (options.userMessage ?? USER_MESSAGE).split("\n").join(separator);
       const retry = options.retry !== false;
-      const text = ["You said:", userMessage, options.trailing, retry ? "Retry" : undefined]
-        .filter((part) => part !== undefined)
-        .join(separator);
+      const user = new FakeElement({ "data-message-author-role": "user" }, userMessage);
+      const childNodes = [
+        new FakeElement({}, "You said:"),
+        user,
+        ...(options.trailing === undefined ? [] : [new FakeElement({}, options.trailing)]),
+        ...(retry ? [retryButton()] : []),
+      ];
+      const text = childNodes.map((node) => node.innerText).join(separator);
       return new FakeElement({ "data-turn-key": "turn-submitted" }, text, {
-        user: new FakeElement({ "data-message-author-role": "user" }, userMessage),
+        user,
         buttons: retry ? [retryButton()] : [],
+        childNodes,
       });
     }
 
     describe("rendered in the submitted turn without an assistant turn", () => {
       test("reports the observed failure as a terminal UI error", () => {
         expect(capture([submittedTurn({ trailing: OBSERVED_FAILURE })])).toMatchObject({
-          text: `You said: ${OBSERVED_FAILURE} Retry`,
+          text: "",
           turnIndex: 0,
           uiError: "temporary_unavailable",
         });
@@ -204,6 +215,12 @@ describe("browser automation expressions", () => {
       test("does not read the failure wording out of the user's own prompt", () => {
         const quoting = `Why does the page say "${OBSERVED_FAILURE}" after an upload?`;
         expect(capture([submittedTurn({ userMessage: quoting })])).toBeNull();
+      });
+
+      test("reports the failure when the prompt is identical to it", () => {
+        const failed = submittedTurn({ userMessage: OBSERVED_FAILURE, trailing: OBSERVED_FAILURE });
+        expect(capture([failed])).toMatchObject({ text: "", uiError: "temporary_unavailable" });
+        expect(capture([submittedTurn({ userMessage: OBSERVED_FAILURE })])).toBeNull();
       });
 
       test("ignores a failed earlier exchange once a newer turn exists", () => {

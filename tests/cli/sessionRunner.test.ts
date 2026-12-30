@@ -2428,7 +2428,53 @@ describe("performSessionRun", () => {
       }),
     });
     expect(sessionStoreMock.updateModelRun.mock.calls.at(-1)?.[2]).toMatchObject(settled);
+    expect(log.mock.calls.flat().join("\n")).toContain(
+      `oracle session ${baseSessionMeta.id} --render`,
+    );
   });
+
+  test.each(["failed turn", "answer"])(
+    "keeps the saved retry settings when one-shot recovery ends in a %s",
+    async (outcome) => {
+      vi.mocked(runBrowserSessionExecution).mockRejectedValueOnce(
+        new BrowserAutomationError("recoverable disconnect", {
+          stage: "connection-lost",
+          recoverableDisconnect: true,
+          runtime: {
+            chromePort: 9222,
+            tabUrl: "https://chatgpt.com/c/demo",
+            promptSubmitted: true,
+          },
+        }),
+      );
+      if (outcome === "answer") {
+        vi.mocked(resumeBrowserSession).mockResolvedValueOnce({
+          answerText: "recovered",
+          answerMarkdown: "recovered",
+        });
+      } else {
+        vi.mocked(resumeBrowserSession).mockRejectedValueOnce(
+          new BrowserAutomationError("failed turn", { stage: "assistant-ui-error" }),
+        );
+      }
+      const browserConfig = { chromePath: null, timeoutMs: 30_000, autoReattachIntervalMs: 0 };
+
+      await performSessionRun({
+        sessionMeta: baseSessionMeta,
+        runOptions: baseRunOptions,
+        mode: "browser",
+        browserConfig,
+        cwd: "/tmp",
+        log,
+        write,
+        version: cliVersion,
+      }).catch(() => undefined);
+
+      const saved = sessionStoreMock.updateSession.mock.calls.at(-1)?.[1];
+      expect(saved?.status).toBe(outcome === "answer" ? "completed" : "error");
+      expect(saved?.browser?.config).toEqual(browserConfig);
+    },
+  );
 
   test("auto-reattach stops after a hard cap when it cannot capture an answer", async () => {
     vi.useFakeTimers();

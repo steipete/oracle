@@ -726,7 +726,7 @@ describe("resumeBrowserSession", () => {
       expect(close).toHaveBeenCalledOnce();
     });
 
-    test("propagates a no-response banner without an assistant turn without reopening", async () => {
+    test("reopens the session after a page-wide warning that names no failed turn", async () => {
       const bannerError = new BrowserAutomationError(
         "ChatGPT displayed a temporary-unavailable warning while waiting for the assistant: No response from ChatGPT. Check your connection. Retry",
         {
@@ -741,8 +741,10 @@ describe("resumeBrowserSession", () => {
 
       const { outcome, recoverSession } = await resumeWithResponseFailure(bannerError);
 
-      expect(outcome).toEqual({ error: bannerError });
-      expect(recoverSession).not.toHaveBeenCalled();
+      expect(outcome).toEqual({
+        result: { answerText: "recovered", answerMarkdown: "recovered-md" },
+      });
+      expect(recoverSession).toHaveBeenCalledOnce();
     });
 
     test("still reopens the session after a challenge warning while waiting", async () => {

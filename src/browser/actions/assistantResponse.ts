@@ -791,9 +791,8 @@ function buildAssistantSnapshotExpression(
     ${buildActiveThinkingStatusPredicateJs("isActiveThinkingStatus")}
     if (
       extracted &&
-      extracted.text &&
-      !isPlaceholder(extracted) &&
-      !isActiveThinkingStatus(extracted)
+      (extracted.uiError ||
+        (extracted.text && !isPlaceholder(extracted) && !isActiveThinkingStatus(extracted)))
     ) {
       return extracted;
     }
@@ -1009,13 +1008,12 @@ function buildAssistantExtractor(functionName: string): string {
         return rect.width > 0 && rect.height > 0 && style.display !== 'none' && style.visibility !== 'hidden' &&
           !(style.opacity !== '' && Number(style.opacity) === 0);
       });
-    // Remove the user's own message so a prompt quoting a failure is never read as one.
-    const readTextOutsideUserMessage = (turn) => {
-      const collapse = (value) => String(value || '').replace(/\\s+/g, ' ').trim();
-      const whole = collapse(turn.innerText || turn.textContent);
-      const user = turn.querySelector(':is([data-message-author-role="user"], [data-content-search-unit-key$=":user"], [data-chatgpt-search-unit-key$=":user"])');
-      const own = user ? collapse(user.innerText || user.textContent) : '';
-      return own && whole.includes(own) ? collapse(whole.split(own).join(' ')) : whole;
+    // Skip the user's own message by DOM node: a prompt can quote or equal the failure text.
+    const userMessageSelector = ':is([data-message-author-role="user"], [data-content-search-unit-key$=":user"], [data-chatgpt-search-unit-key$=":user"])';
+    const readTextOutsideUserMessage = (node) => {
+      if (node.matches?.(userMessageSelector)) return '';
+      if (!node.querySelector?.(userMessageSelector)) return node.innerText || node.textContent || '';
+      return Array.from(node.childNodes, readTextOutsideUserMessage).join(' ');
     };
 
     const turns = ${buildConversationTurnListExpression()};
@@ -1024,10 +1022,10 @@ function buildAssistantExtractor(functionName: string): string {
       if (!isAssistantTurn(turn)) {
         // A failed submission can render Retry beside the user before an assistant turn exists.
         if (index === turns.length - 1 && hasVisibleRetry(turn)) {
-          const failureText = readTextOutsideUserMessage(turn);
-          if (isAssistantTurnUiError(failureText, true) && !readRetryThinkingActivity().strong) {
+          if (isAssistantTurnUiError(readTextOutsideUserMessage(turn), true) && !readRetryThinkingActivity().strong) {
             const turnId = turn.getAttribute('data-turn-key') || turn.getAttribute('data-testid');
-            return { text: failureText, html: '', messageId: null, turnId, turnIndex: index, uiError: 'temporary_unavailable' };
+            // No text: the failure notice is not an answer.
+            return { text: '', html: '', messageId: null, turnId, turnIndex: index, uiError: 'temporary_unavailable' };
           }
         }
         continue;

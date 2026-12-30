@@ -630,13 +630,29 @@ export async function performSessionRun({
           if (signal?.aborted || recoveryError instanceof BrowserRunCancelledError) {
             return finalizeBrowserCancellation(new BrowserRunCancelledError());
           }
+          if (isTerminalAssistantUiError(recoveryError)) {
+            const { category, message, details } = recoveryError;
+            await recordCaptureFailure("error", {
+              stage: details?.stage,
+              message,
+              error: { category, message, details },
+            });
+            logReattachGuidance();
+          }
           throw recoveryError;
         }
       };
 
-      const recordCaptureFailure = async (status: "running" | "error") => {
+      const recordCaptureFailure = async (
+        status: "running" | "error",
+        failure: { stage?: unknown; message: string; error: typeof savedError } = {
+          stage,
+          message,
+          error: savedError,
+        },
+      ) => {
         const response =
-          stage === "connection-lost"
+          failure.stage === "connection-lost"
             ? { status: "error", incompleteReason: "chrome-disconnected" }
             : { status: "incomplete", incompleteReason: "incomplete-capture" };
         const completedAt = () => (status === "running" ? undefined : new Date().toISOString());
@@ -645,17 +661,17 @@ export async function performSessionRun({
             status,
             completedAt: completedAt(),
             response,
-            error: savedError,
+            error: failure.error,
           });
         }
         await sessionStore.updateSession(sessionMeta.id, {
           status,
           completedAt: completedAt(),
-          errorMessage: message,
+          errorMessage: failure.message,
           mode,
           browser: currentBrowser,
           response,
-          error: savedError,
+          error: failure.error,
         });
       };
 
@@ -1308,7 +1324,6 @@ async function autoReattachUntilComplete({
         errorMessage: undefined,
         browser: {
           ...browserMetadata,
-          config: browserConfig,
           runtime,
         },
         artifacts: appendArtifacts(sessionMeta.artifacts, artifacts ?? []),
@@ -1337,7 +1352,6 @@ async function autoReattachUntilComplete({
           errorMessage: message,
           browser: {
             ...browserMetadata,
-            config: browserConfig,
             runtime,
           },
           response: { status: "error", incompleteReason: "incomplete-capture" },
@@ -1349,38 +1363,8 @@ async function autoReattachUntilComplete({
         throw error;
       }
       if (isTerminalAssistantUiError(error)) {
-        // ChatGPT failed the submitted turn itself. Another attempt would read the same
-        // failed turn, so settle the session on this error instead of the earlier timeout.
-        const terminalResponse = {
-          status: "incomplete",
-          incompleteReason: "incomplete-capture",
-        } as const;
-        const terminalError = {
-          category: error.category,
-          message: error.message,
-          details: error.details,
-        };
+        // ChatGPT failed the submitted turn itself. Another attempt would read the same failed turn.
         log(dim(`Auto-reattach attempt ${attempt} stopped: ${error.message}`));
-        if (modelForStatus) {
-          await sessionStore.updateModelRun(sessionMeta.id, modelForStatus, {
-            status: "error",
-            completedAt: new Date().toISOString(),
-            response: terminalResponse,
-            error: terminalError,
-          });
-        }
-        await sessionStore.updateSession(sessionMeta.id, {
-          status: "error",
-          completedAt: new Date().toISOString(),
-          errorMessage: error.message,
-          browser: {
-            ...browserMetadata,
-            config: browserConfig,
-            runtime,
-          },
-          response: terminalResponse,
-          error: terminalError,
-        });
         throw error;
       }
       const message = formatError(error);
