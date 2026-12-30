@@ -16,6 +16,23 @@ function makeStore(sessions: Partial<SessionMetadata>[]) {
 }
 
 describe("shouldBlockDuplicatePrompt", () => {
+  test("writes a pre-submit rejection to stderr while answer stdout is suppressed", async () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    const output = vi.spyOn(console, "log").mockImplementation(() => {});
+    try {
+      const blocked = await shouldBlockDuplicatePrompt({
+        prompt: "same prompt",
+        sessionStore: makeStore([{ options: { prompt: "same prompt" } }]),
+      });
+      expect(blocked).toBe(true);
+      expect(error).toHaveBeenCalledWith(expect.stringContaining("already running"));
+      expect(output).not.toHaveBeenCalled();
+    } finally {
+      error.mockRestore();
+      output.mockRestore();
+    }
+  });
+
   test("allows when no running session matches prompt", async () => {
     const store = makeStore([
       { options: { prompt: "other prompt" } },

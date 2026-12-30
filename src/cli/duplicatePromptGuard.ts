@@ -22,7 +22,7 @@ export async function shouldBlockDuplicatePrompt({
   browserFollowUps,
   force,
   sessionStore,
-  log = console.log,
+  log = console.error,
 }: DuplicatePromptGuardOptions): Promise<boolean> {
   if (force) return false;
   const normalized = prompt?.trim();
