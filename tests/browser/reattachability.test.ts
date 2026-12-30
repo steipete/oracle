@@ -20,6 +20,18 @@ describe("hasRecoverableChatGptConversation", () => {
     );
   });
 
+  test("rejects a conversation the prompt was never sent to", () => {
+    const runtime = { tabUrl: "https://chatgpt.com/c/abc123", promptSubmitted: false };
+    expect(hasRecoverableChatGptConversation(runtime)).toBe(false);
+    expect(hasRecoverableChatGptConversation({ ...runtime, promptSubmitted: true })).toBe(true);
+    expect(
+      hasRecoverableChatGptConversation({
+        ...runtime,
+        pendingSubmission: { promptHash: "hash", minTurnIndex: 2 },
+      }),
+    ).toBe(true);
+  });
+
   test("rejects ChatGPT home and project shell URLs", () => {
     expect(hasRecoverableChatGptConversation({ tabUrl: "https://chatgpt.com/" })).toBe(false);
     expect(

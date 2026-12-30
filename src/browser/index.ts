@@ -3105,6 +3105,7 @@ async function runRemoteBrowserMode(
   const startedAt = Date.now();
   let connectionClosedUnexpectedly = false;
   let runStatus: "attempted" | "complete" | "cancelled" = "attempted";
+  let keepTabForUser = false;
   let removeDialogHandler: (() => void) | null = null;
   let connection: Awaited<ReturnType<typeof connectToRemoteChrome>> | null = null;
   const browserWSEndpoint = config.remoteChromeBrowserWSEndpoint ?? undefined;
@@ -3415,8 +3416,9 @@ async function runRemoteBrowserMode(
     connectionClosedUnexpectedly = socketClosed;
 
     if (!socketClosed) {
-      // The run's tab is kept after a failed run, so the user can finish the check there.
-      if (isCloudflareChallengeError(normalizedError) && config.noFocus && !config.headless)
+      // The run's tab is kept after a Cloudflare check, so the user can finish the check there.
+      keepTabForUser = isCloudflareChallengeError(normalizedError);
+      if (keepTabForUser && config.noFocus && !config.headless)
         await bringChromeForwardForUser(client?.Page, logger, "the Cloudflare check");
       logger(`Failed to complete ChatGPT run: ${normalizedError.message}`);
       if ((config.debug || process.env.CHATGPT_DEVTOOLS_TRACE === "1") && normalizedError.stack) {
@@ -3459,13 +3461,23 @@ async function runRemoteBrowserMode(
       await conversationUrlMonitor?.stop();
       removeDialogHandler?.();
       const keepRemoteBrowser = Boolean(config.keepBrowser);
-      const shouldCloseOwnedRemoteTarget = shouldCloseOwnedRunTargetAfterRun({
-        runStatus,
-        ownsTarget,
-        keepBrowser: keepRemoteBrowser,
-        closeOwnedTabOnComplete: options.closeOwnedTabOnComplete,
-        closeOwnedTabOnCancel: options.closeOwnedTabOnCancel,
-      });
+      // Nothing was sent, so there is no answer to recover from this tab. After a dropped
+      // connection the tab stays: neither the last-page check nor the close is reliable then.
+      const failedBeforeSubmission =
+        runStatus === "attempted" &&
+        !connectionClosedUnexpectedly &&
+        !promptSubmitted &&
+        !submissionEvidence.pendingSubmission &&
+        !keepTabForUser;
+      const shouldCloseOwnedRemoteTarget =
+        (ownsTarget && failedBeforeSubmission) ||
+        shouldCloseOwnedRunTargetAfterRun({
+          runStatus,
+          ownsTarget,
+          keepBrowser: keepRemoteBrowser,
+          closeOwnedTabOnComplete: options.closeOwnedTabOnComplete,
+          closeOwnedTabOnCancel: options.closeOwnedTabOnCancel,
+        });
       const closeConnection = async () => {
         let preserveTarget = !shouldCloseOwnedRemoteTarget;
         if (!preserveTarget && keepRemoteBrowser && client && remoteTargetId) {

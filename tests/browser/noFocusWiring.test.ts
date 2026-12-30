@@ -138,6 +138,7 @@ describe("runBrowserMode no-focus wiring", () => {
     cdp.mockReset();
     cdp.New.mockReset();
     cdp.Version.mockReset();
+    cdp.Close.mockReset();
     cdp.New.mockResolvedValue({ id: "foreground-tab" });
     cdp.Version.mockResolvedValue({
       webSocketDebuggerUrl: "ws://127.0.0.1:9555/devtools/browser/fixture",
@@ -223,6 +224,8 @@ describe("runBrowserMode no-focus wiring", () => {
       expect(log.mock.calls.some(([m]) => m.includes("no-focus fallback: bringing Chrome"))).toBe(
         noFocus,
       );
+      // The tab stays open so the user can finish the check there.
+      if (mode === "remote") expect(cdp.Close).not.toHaveBeenCalled();
     },
   );
 
