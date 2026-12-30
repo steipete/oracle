@@ -45,6 +45,7 @@ import { formatTokenCount, formatTokenSummary } from "../oracle/runUtils.js";
 import { formatFinishLine } from "../oracle/finishLine.js";
 import { sanitizeOscProgress } from "osc-progress";
 import { readFiles } from "../oracle/files.js";
+import { browserComposerPrompt } from "../browser/prompt.js";
 import { resumeBrowserSession } from "../browser/reattach.js";
 import {
   recoveryCaptureFromRuntime,
@@ -1247,6 +1248,7 @@ async function autoReattachUntilComplete({
       const result = await awaitBrowserCancellation(
         resumeBrowserSession(runtime, reattachConfig, logger, {
           promptPreview: sessionMeta.promptPreview,
+          prompt: browserComposerPrompt(runOptions),
           signal,
         }),
         signal,

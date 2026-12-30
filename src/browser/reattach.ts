@@ -52,8 +52,11 @@ import type { BrowserRecoveryCapture } from "./recoveryTarget.js";
 import { BrowserCancellation, withoutBrowserCancellation } from "./cancellation.js";
 import { BrowserAutomationError, BrowserRunCancelledError } from "../oracle/errors.js";
 import { isRecoverableChatGptConversationUrl } from "./reattachability.js";
-import { readSubmittedPromptTurn } from "./promptFingerprint.js";
+import { pendingPromptFingerprint, readSubmittedPromptTurn } from "./promptFingerprint.js";
 import { withRendererWatchdog, type StartRendererWait } from "./rendererWatchdog.js";
+
+const PROMPT_NOT_FOUND =
+  "The latest message in this conversation is not the submitted prompt. Find the conversation in Chrome before sending anything again.";
 
 export interface ReattachDeps {
   listTargets?: () => Promise<TargetInfoLite[]>;
@@ -70,6 +73,8 @@ export interface ReattachDeps {
     config: BrowserSessionConfig | undefined,
   ) => Promise<ReattachResult>;
   promptPreview?: string;
+  /** The whole saved prompt. It identifies the conversation when no link or submission record does. */
+  prompt?: string;
   signal?: AbortSignal;
   createTemporaryProfile?: () => Promise<string>;
 }
@@ -103,6 +108,13 @@ async function resumeBrowserSessionInternal(
   deps: ReattachDeps,
   cancellation: BrowserCancellation,
 ): Promise<ReattachResult> {
+  // Decide this before any path opens a conversation from the sidebar.
+  if (!hasSavedIdentity(runtime, config) && !deps.prompt?.trim()) {
+    throw new BrowserAutomationError(
+      "This session has no saved conversation link or prompt, so Oracle cannot tell which ChatGPT conversation it belongs to. Find it in Chrome before sending anything again. To read it with Oracle, pass its URL to --harvest --browser-tab.",
+      { stage: "resume-conversation", code: "recovery-turn-mismatch" },
+    );
+  }
   const recoverSession = () => {
     const recover = deps.recoverSession;
     return recover
@@ -181,7 +193,7 @@ async function resumeBrowserSessionInternal(
       !expectedUrl &&
       (runtime.pendingSubmission ||
         runtime.submittedPromptHash ||
-        (runtime.promptSubmitted && deps.promptPreview?.trim())) &&
+        (runtime.promptSubmitted && deps.prompt?.trim())) &&
       runtime.chromeTargetId &&
       runtime.chromeTargetId === (target?.targetId ?? target?.id)
         ? target?.url
@@ -218,10 +230,11 @@ async function resumeBrowserSessionInternal(
               startWait,
               timeoutMs,
               expectedUrl: recoveryUrl,
+              identified: hasSavedIdentity(runtime, config),
               requirePromptMatch:
                 !runtime.submittedPromptHash &&
                 !runtime.pendingSubmission &&
-                Boolean(discoveredUrl || deps.promptPreview?.trim()),
+                Boolean(deps.promptPreview?.trim()),
               pendingSubmission: runtime.pendingSubmission,
               expectedPromptHash: runtime.submittedPromptHash,
               researchMode: config?.researchMode,
@@ -291,6 +304,7 @@ async function resumeBrowserSessionInternal(
           startWait,
           timeoutMs,
           expectedUrl,
+          identified: hasSavedIdentity(runtime, config),
           pendingSubmission: runtime.pendingSubmission,
           expectedPromptHash: runtime.submittedPromptHash,
           researchMode: config?.researchMode,
@@ -327,6 +341,17 @@ async function resumeBrowserSessionInternal(
     );
     return recoverSession();
   }
+}
+
+function hasSavedIdentity(
+  runtime: BrowserRuntimeMetadata,
+  config: BrowserSessionConfig | undefined,
+): boolean {
+  return Boolean(
+    buildConversationUrl(runtime, resolveBrowserConfig(config ?? {}).url) ||
+    runtime.submittedPromptHash ||
+    runtime.pendingSubmission,
+  );
 }
 
 async function refreshAttachRuntime(
@@ -519,6 +544,7 @@ async function resumeBrowserSessionViaNewChrome(
         deps,
         startWait,
         expectedUrl: conversationUrl,
+        identified: hasSavedIdentity(runtime, config),
         pendingSubmission: runtime.pendingSubmission,
         expectedPromptHash: runtime.submittedPromptHash,
         researchMode: resolved.researchMode,
@@ -560,6 +586,7 @@ async function captureResumedAnswer({
   researchMode,
   timeoutMs,
   hydrationTimeoutMs,
+  identified,
   requirePromptMatch,
   expectedPromptHash,
   pendingSubmission,
@@ -572,6 +599,8 @@ async function captureResumedAnswer({
   researchMode: BrowserSessionConfig["researchMode"];
   timeoutMs: number;
   hydrationTimeoutMs: number;
+  /** False when only the saved prompt can tell whether this is the submitted conversation. */
+  identified: boolean;
   requirePromptMatch?: boolean;
   expectedPromptHash?: string | null;
   pendingSubmission?: BrowserRuntimeMetadata["pendingSubmission"];
@@ -590,10 +619,14 @@ async function captureResumedAnswer({
       Runtime,
       [],
       Math.min(timeoutMs, 5_000),
-      Boolean(pendingSubmission),
+      Boolean(pendingSubmission) || !identified,
     );
     if (turn?.index === undefined) {
       throw new Error("Could not read the latest ChatGPT turn during recovery.");
+    }
+    // Compare the whole prompt: another chat can contain it or share its beginning.
+    if (!identified && turn.promptHash !== pendingPromptFingerprint(deps.prompt ?? "")) {
+      throw new Error(PROMPT_NOT_FOUND);
     }
     if (
       (expectedPromptHash && turn.fingerprint !== expectedPromptHash) ||
@@ -612,20 +645,20 @@ async function captureResumedAnswer({
     return turn.index;
   };
   const verifyAfterCapture = async () => {
-    if (!expectedPromptHash && !pendingSubmission) return;
+    if (identified && !expectedPromptHash && !pendingSubmission) return;
     startWait(15_000);
     await verifyTurn();
   };
   let minTurnIndex: number | null;
-  if (expectedPromptHash || pendingSubmission) {
+  if (!identified || expectedPromptHash || pendingSubmission) {
     minTurnIndex = await verifyTurn();
   } else {
     minTurnIndex = deps.promptPreview
       ? await readPromptPreviewTurnIndex(Runtime, deps.promptPreview, requirePromptMatch)
       : await readConversationTurnIndex(Runtime, logger);
   }
-  if (requirePromptMatch && (!deps.promptPreview?.trim() || minTurnIndex === null)) {
-    throw new Error("The recovered conversation does not contain the submitted prompt.");
+  if (requirePromptMatch && minTurnIndex === null) {
+    throw new Error(PROMPT_NOT_FOUND);
   }
 
   startWait(timeoutMs);
