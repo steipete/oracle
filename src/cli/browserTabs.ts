@@ -12,6 +12,7 @@ import {
   DEFAULT_REMOTE_CHROME_PORT,
   formatBrowserTabState,
   harvestChatGptTab,
+  resolveChatGptTab,
   sessionMatchesTab,
   type ChatGptTabSummary,
   type LiveChromeEndpoint,
@@ -24,7 +25,7 @@ import { resolveOutputPath } from "./writeOutputPath.js";
 import { persistBrowserHarvest } from "./harvestIntegrity.js";
 import { completeOwnedBrowserHarvest } from "./recoveredBrowserHarvest.js";
 import type { BrowserHarvestIntegrity } from "../sessionManager.js";
-import { isStableConversationUrl } from "../browser/conversationUrl.js";
+import { isStableConversationUrl, PENDING_CHAT_PATH } from "../browser/conversationUrl.js";
 
 const LIVE_POLL_MS = 2000;
 const DEFAULT_STALL_THRESHOLD_MS = 60_000;
@@ -39,24 +40,38 @@ function isRecoverableMissingTabError(message: string): boolean {
   );
 }
 
+function showsSubmittedTurn(tab: ChatGptTabSummary, fingerprint: string | undefined): boolean {
+  return (
+    fingerprint === undefined ||
+    (typeof tab.lastUserMessageId === "string" &&
+      tab.lastUserMessageId.trim().length > 0 &&
+      // ChatGPT can append transient status text outside the user's content after submission.
+      // Keep legacy full-container hashes valid and require an exact match for either form.
+      [tab.lastUserTextRaw ?? tab.lastUserText, tab.lastUserContentText].some(
+        (text) =>
+          typeof text === "string" &&
+          browserPromptFingerprint(text, tab.lastUserMessageId!) === fingerprint,
+      ))
+  );
+}
+
 function harvestMatchesSessionPrompt(
   harvested: ChatGptTabSummary,
   fingerprint: string | undefined,
 ): boolean {
   const answer = harvested.lastAssistantMarkdown ?? harvested.lastAssistantText;
   if (harvested.assistantFollowsLatestUser !== true || !answer?.trim()) return false;
-  return (
-    fingerprint === undefined ||
-    (typeof harvested.lastUserMessageId === "string" &&
-      harvested.lastUserMessageId.trim().length > 0 &&
-      // ChatGPT can append transient status text outside the user's content after submission.
-      // Keep legacy full-container hashes valid and require an exact match for either form.
-      [harvested.lastUserTextRaw ?? harvested.lastUserText, harvested.lastUserContentText].some(
-        (text) =>
-          typeof text === "string" &&
-          browserPromptFingerprint(text, harvested.lastUserMessageId!) === fingerprint,
-      ))
-  );
+  return showsSubmittedTurn(harvested, fingerprint);
+}
+
+function requireSubmittedPromptHash(meta: SessionMetadata): string | undefined {
+  const fingerprint = meta.browser?.runtime?.submittedPromptHash;
+  if (fingerprint === null) {
+    throw new Error(
+      "This browser session has no confirmed submitted user turn; retry after submission or use --browser-tab to inspect a specific tab.",
+    );
+  }
+  return fingerprint;
 }
 
 async function harvestSessionPrompt(
@@ -64,12 +79,7 @@ async function harvestSessionPrompt(
   options: Parameters<typeof harvestChatGptTab>[0],
   requireSessionPrompt = true,
 ): Promise<ChatGptTabSummary> {
-  const fingerprint = requireSessionPrompt ? meta.browser?.runtime?.submittedPromptHash : undefined;
-  if (fingerprint === null) {
-    throw new Error(
-      "This browser session has no confirmed submitted user turn; retry after submission or use --browser-tab to inspect a specific tab.",
-    );
-  }
+  const fingerprint = requireSessionPrompt ? requireSubmittedPromptHash(meta) : undefined;
   if (requireSessionPrompt && fingerprint === undefined) {
     console.warn(
       "Legacy browser session: submitted-turn identity is unavailable; verifying only latest user/assistant pairing.",
@@ -229,17 +239,60 @@ function snippet(text: string, max = 120): string {
 function resolveSessionTabRef(meta: SessionMetadata): string {
   const runtime = meta?.browser?.runtime ?? {};
   const harvest = meta?.browser?.harvest ?? {};
-  // Home and transient URLs do not identify a chat, so the recorded tab takes precedence over them.
   return (
     [harvest.url, runtime.tabUrl].find((url) => url && isStableConversationUrl(url)) ??
     harvest.conversationId ??
     runtime.conversationId ??
-    harvest.targetId ??
-    runtime.chromeTargetId ??
     harvest.url ??
     runtime.tabUrl ??
+    harvest.targetId ??
+    runtime.chromeTargetId ??
     "current"
   );
+}
+
+/**
+ * A home or transient URL does not say which chat a tab shows. Sessions that saved nothing better
+ * are matched by their submitted turn. Sessions without that evidence (before v0.20.1) keep the URL.
+ */
+function lacksConversationIdentity(meta: SessionMetadata): boolean {
+  const { runtime, harvest } = meta?.browser ?? {};
+  return (
+    runtime?.submittedPromptHash !== undefined &&
+    !harvest?.conversationId &&
+    !runtime.conversationId &&
+    ![harvest?.url, runtime.tabUrl].some((url) => url && isStableConversationUrl(url))
+  );
+}
+
+async function resolveTabBySubmittedTurn(
+  meta: SessionMetadata,
+  endpoint: LiveChromeEndpoint,
+): Promise<string> {
+  const { runtime, harvest } = meta.browser ?? {};
+  const fingerprint = requireSubmittedPromptHash(meta);
+  const urls = [harvest?.url, runtime?.tabUrl];
+  const refs = new Set([harvest?.targetId, runtime?.chromeTargetId, ...urls]);
+  let fallback: string | undefined;
+  let missing: unknown;
+  for (const ref of refs) {
+    if (!ref) continue;
+    let tab: ChatGptTabSummary;
+    try {
+      tab = await resolveChatGptTab({ ...endpoint, ref });
+    } catch (error) {
+      if (!isRecoverableMissingTabError(error instanceof Error ? error.message : String(error))) {
+        throw error;
+      }
+      missing ??= error;
+      continue;
+    }
+    if (showsSubmittedTurn(tab, fingerprint)) return tab.targetId;
+    // The page may still be loading. A home URL alone is no reason to wait for that tab.
+    if (!urls.includes(ref) || PENDING_CHAT_PATH.test(ref)) fallback ??= tab.targetId;
+  }
+  if (fallback) return fallback;
+  throw missing ?? new Error("No ChatGPT tab matched the submitted turn of this session.");
 }
 
 export function resolveSessionTabRefForTest(meta: SessionMetadata): string {
@@ -346,7 +399,7 @@ export async function harvestSessionBrowserOutput(
     host: DEFAULT_REMOTE_CHROME_HOST,
     port: DEFAULT_REMOTE_CHROME_PORT,
   };
-  const ref = options.browserTabRef ?? resolveSessionTabRef(meta);
+  const matchSubmittedTurn = !options.browserTabRef && lacksConversationIdentity(meta);
   const recoverIfMissing = options.recoverIfMissing !== false && !options.browserTabRef;
 
   let releaseRecoveredChrome: ((close?: boolean) => Promise<void>) | null = null;
@@ -357,7 +410,9 @@ export async function harvestSessionBrowserOutput(
         meta,
         {
           ...initialEndpoint,
-          ref,
+          ref: matchSubmittedTurn
+            ? await resolveTabBySubmittedTurn(meta, initialEndpoint)
+            : (options.browserTabRef ?? resolveSessionTabRef(meta)),
           stallWindowMs: options.stallWindowMs,
         },
         !options.browserTabRef,
@@ -419,6 +474,7 @@ export async function liveTailSessionBrowserOutput(
     host: DEFAULT_REMOTE_CHROME_HOST,
     port: DEFAULT_REMOTE_CHROME_PORT,
   };
+  const matchSubmittedTurn = !options.browserTabRef && lacksConversationIdentity(meta);
   let browserTabRef = options.browserTabRef ?? resolveSessionTabRef(meta);
   const recoverIfMissing = options.recoverIfMissing !== false && !options.browserTabRef;
   let releaseRecoveredChrome: ((close?: boolean) => Promise<void>) | null = null;
@@ -427,10 +483,13 @@ export async function liveTailSessionBrowserOutput(
   let unchangedSince = Date.now();
   let requireRecoveredContent = false;
   let recoveredContentDeadlineMs = 0;
+  const turnTimeoutMs = resolveBrowserConfig(meta.browser?.config).inputTimeoutMs;
+  let turnDeadlineMs = Date.now() + turnTimeoutMs;
 
   try {
     // Probe once to see if the live tab is still alive; recover if not.
     try {
+      if (matchSubmittedTurn) browserTabRef = await resolveTabBySubmittedTurn(meta, endpoint);
       await harvestChatGptTab({
         ...endpoint,
         ref: browserTabRef,
@@ -462,10 +521,32 @@ export async function liveTailSessionBrowserOutput(
     }
 
     while (true) {
-      const harvested = await harvestChatGptTab({
+      let harvested = await harvestChatGptTab({
         ...endpoint,
         ref: browserTabRef,
       });
+      if (matchSubmittedTurn) {
+        const fingerprint = requireSubmittedPromptHash(meta);
+        if (harvestMatchesSessionPrompt(harvested, fingerprint)) {
+          turnDeadlineMs = Date.now() + turnTimeoutMs;
+        } else if (harvested.stopExists && showsSubmittedTurn(harvested, fingerprint)) {
+          // Still generating: whatever answer the page shows belongs to an earlier turn.
+          turnDeadlineMs = Date.now() + turnTimeoutMs;
+          harvested = {
+            ...harvested,
+            lastAssistantText: "",
+            lastAssistantSnippet: "",
+            lastAssistantMarkdown: null,
+          };
+        } else if (Date.now() < turnDeadlineMs) {
+          await new Promise((resolve) => setTimeout(resolve, LIVE_POLL_MS));
+          continue;
+        } else {
+          throw new Error(
+            `The recorded ChatGPT tab did not show this session's prompt with an answer for ${Math.ceil(turnTimeoutMs / 1000)}s; refusing to tail another conversation. Use --browser-tab to inspect a specific tab.`,
+          );
+        }
+      }
       const fullText = harvested.lastAssistantMarkdown ?? harvested.lastAssistantText ?? "";
       if (requireRecoveredContent && !isRecoveredConversationHarvestReady(harvested)) {
         if (Date.now() < recoveredContentDeadlineMs) {
