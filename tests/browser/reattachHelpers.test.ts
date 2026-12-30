@@ -3,8 +3,30 @@ import { describe, expect, test, vi } from "vitest";
 import {
   alignPromptEchoPair,
   buildPromptEchoMatcher,
+  recoverPromptEcho,
   waitForPromptPreview,
 } from "../../src/browser/reattachHelpers.ts";
+
+test("reports a failed turn instead of replacing a prompt echo with its notice", async () => {
+  const snapshot = {
+    text: "Something went wrong.",
+    turnIndex: 1,
+    uiError: "temporary_unavailable",
+  };
+  const Runtime = { evaluate: vi.fn(async () => ({ result: { value: snapshot } })) };
+  const prompt = "Review the code";
+
+  await expect(
+    recoverPromptEcho(
+      Runtime as never,
+      { text: prompt, html: "", meta: {} },
+      buildPromptEchoMatcher(prompt),
+      () => {},
+      null,
+      5_000,
+    ),
+  ).rejects.toMatchObject({ details: { stage: "assistant-ui-error" } });
+});
 
 describe("prompt comparison", () => {
   test.each(["Review\n\tthe   code", "Review\r\nthe code", "Review\u00a0the code"])(

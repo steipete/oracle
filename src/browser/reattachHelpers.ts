@@ -6,6 +6,7 @@ import type { AssistantAnswerSnapshot } from "./assistantResponseRuntime.js";
 export { extractConversationIdFromUrl };
 import { delay } from "./utils.js";
 import { readAssistantSnapshot } from "./pageActions.js";
+import { throwIfAssistantUiError } from "./actions/assistantResponse.js";
 
 export type TargetInfoLite = {
   id?: string;
@@ -376,6 +377,7 @@ export async function recoverPromptEcho(
     const snapshot = await readAssistantSnapshot(Runtime, minTurnIndex ?? undefined).catch(
       () => null,
     );
+    throwIfAssistantUiError(snapshot);
     const text = typeof snapshot?.text === "string" ? snapshot.text.trim() : "";
     if (!text || matcher.isEcho(text)) {
       await delay(300);

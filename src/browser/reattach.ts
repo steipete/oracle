@@ -50,7 +50,11 @@ import { waitForDeepResearchCompletion } from "./actions/deepResearch.js";
 import { CHROME_COOKIE_SYNC_WARNING, shouldSyncBrowserCookies } from "./policies.js";
 import type { BrowserRecoveryCapture } from "./recoveryTarget.js";
 import { BrowserCancellation, withoutBrowserCancellation } from "./cancellation.js";
-import { BrowserAutomationError, BrowserRunCancelledError } from "../oracle/errors.js";
+import {
+  BrowserAutomationError,
+  BrowserRunCancelledError,
+  isTerminalAssistantUiError,
+} from "../oracle/errors.js";
 import { isRecoverableChatGptConversationUrl } from "./reattachability.js";
 import { readSubmittedPromptTurn } from "./promptFingerprint.js";
 import { withRendererWatchdog, type StartRendererWait } from "./rendererWatchdog.js";
@@ -309,8 +313,8 @@ async function resumeBrowserSessionInternal(
       throw new BrowserRunCancelledError();
     }
     if (
-      error instanceof BrowserAutomationError &&
-      error.details?.code === "recovery-turn-mismatch"
+      isTerminalAssistantUiError(error) ||
+      (error instanceof BrowserAutomationError && error.details?.code === "recovery-turn-mismatch")
     ) {
       throw error;
     }

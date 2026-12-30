@@ -61,7 +61,7 @@ import {
 } from "../browser/artifacts.js";
 import { formatElapsed } from "../oracle/format.js";
 import { formatBrowserReattachGuidance } from "./reattachGuidance.js";
-import { BrowserRunCancelledError } from "../oracle/errors.js";
+import { BrowserRunCancelledError, isTerminalAssistantUiError } from "../oracle/errors.js";
 
 const isTty = process.stdout.isTTY;
 const dim = (text: string): string => (isTty ? kleur.dim(text) : text);
@@ -630,13 +630,29 @@ export async function performSessionRun({
           if (signal?.aborted || recoveryError instanceof BrowserRunCancelledError) {
             return finalizeBrowserCancellation(new BrowserRunCancelledError());
           }
+          if (isTerminalAssistantUiError(recoveryError)) {
+            const { category, message, details } = recoveryError;
+            await recordCaptureFailure("error", {
+              stage: details?.stage,
+              message,
+              error: { category, message, details },
+            });
+            logReattachGuidance();
+          }
           throw recoveryError;
         }
       };
 
-      const recordCaptureFailure = async (status: "running" | "error") => {
+      const recordCaptureFailure = async (
+        status: "running" | "error",
+        failure: { stage?: unknown; message: string; error: typeof savedError } = {
+          stage,
+          message,
+          error: savedError,
+        },
+      ) => {
         const response =
-          stage === "connection-lost"
+          failure.stage === "connection-lost"
             ? { status: "error", incompleteReason: "chrome-disconnected" }
             : { status: "incomplete", incompleteReason: "incomplete-capture" };
         const completedAt = () => (status === "running" ? undefined : new Date().toISOString());
@@ -645,17 +661,17 @@ export async function performSessionRun({
             status,
             completedAt: completedAt(),
             response,
-            error: savedError,
+            error: failure.error,
           });
         }
         await sessionStore.updateSession(sessionMeta.id, {
           status,
           completedAt: completedAt(),
-          errorMessage: message,
+          errorMessage: failure.message,
           mode,
           browser: currentBrowser,
           response,
-          error: savedError,
+          error: failure.error,
         });
       };
 
@@ -1308,7 +1324,6 @@ async function autoReattachUntilComplete({
         errorMessage: undefined,
         browser: {
           ...browserMetadata,
-          config: browserConfig,
           runtime,
         },
         artifacts: appendArtifacts(sessionMeta.artifacts, artifacts ?? []),
@@ -1337,7 +1352,6 @@ async function autoReattachUntilComplete({
           errorMessage: message,
           browser: {
             ...browserMetadata,
-            config: browserConfig,
             runtime,
           },
           response: { status: "error", incompleteReason: "incomplete-capture" },
@@ -1346,6 +1360,11 @@ async function autoReattachUntilComplete({
             message,
           },
         });
+        throw error;
+      }
+      if (isTerminalAssistantUiError(error)) {
+        // ChatGPT failed the submitted turn itself. Another attempt would read the same failed turn.
+        log(dim(`Auto-reattach attempt ${attempt} stopped: ${error.message}`));
         throw error;
       }
       const message = formatError(error);

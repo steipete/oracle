@@ -5,7 +5,7 @@ import { describe, expect, test, vi } from "vitest";
 import { resumeBrowserSession, __test__ } from "../../src/browser/reattach.js";
 import * as chromeLifecycle from "../../src/browser/chromeLifecycle.js";
 import type { BrowserLogger, ChromeClient } from "../../src/browser/types.js";
-import { BrowserRunCancelledError } from "../../src/oracle/errors.js";
+import { BrowserAutomationError, BrowserRunCancelledError } from "../../src/oracle/errors.js";
 import { browserPromptFingerprint } from "../../src/browser/promptFingerprint.js";
 
 type FakeTarget = { id?: string; targetId?: string; type?: string; url?: string };
@@ -662,6 +662,117 @@ describe("resumeBrowserSession", () => {
         local: true,
       }),
     );
+  });
+
+  describe("response wait failures on the saved tab", () => {
+    async function resumeWithResponseFailure(failure: Error) {
+      const runtime = {
+        chromePort: 9222,
+        chromeTargetId: "saved-tab",
+        tabUrl: "https://chatgpt.com/c/saved",
+      };
+      const close = vi.fn(async () => {});
+      const evaluate = vi.fn(async ({ expression }: { expression: string }) => ({
+        result: { value: expression === "location.href" ? runtime.tabUrl : 2 },
+      }));
+      const connect = vi.fn(async () => ({
+        Runtime: { enable: vi.fn(), evaluate },
+        DOM: { enable: vi.fn() },
+        close,
+      })) as unknown as (options?: unknown) => Promise<ChromeClient>;
+      const waitForAssistantResponse = vi.fn(async () => {
+        throw failure;
+      });
+      const recoverSession = vi.fn(async () => ({
+        answerText: "recovered",
+        answerMarkdown: "recovered-md",
+      }));
+      const outcome = await resumeBrowserSession(
+        runtime,
+        { timeoutMs: 60_000 },
+        vi.fn() as BrowserLogger,
+        {
+          listTargets: vi.fn(async () => [
+            { targetId: "saved-tab", type: "page", url: runtime.tabUrl },
+          ]),
+          connect,
+          waitForConversationHydration: vi.fn(async () => 2),
+          waitForAssistantResponse,
+          recoverSession,
+        },
+      ).then(
+        (result) => ({ result }),
+        (error: unknown) => ({ error }),
+      );
+      return { outcome, close, recoverSession, waitForAssistantResponse };
+    }
+
+    test("propagates a terminal assistant UI error without reopening the browser", async () => {
+      const uiError = new BrowserAutomationError(
+        "ChatGPT could not generate the submitted assistant turn and offered Retry.",
+        {
+          stage: "assistant-ui-error",
+          code: "chatgpt-ui-warning",
+          uiWarning: { type: "temporary_unavailable", source: "assistant-turn" },
+        },
+      );
+
+      const { outcome, close, recoverSession, waitForAssistantResponse } =
+        await resumeWithResponseFailure(uiError);
+
+      expect(outcome).toEqual({ error: uiError });
+      expect(waitForAssistantResponse).toHaveBeenCalledOnce();
+      expect(recoverSession).not.toHaveBeenCalled();
+      expect(close).toHaveBeenCalledOnce();
+    });
+
+    test("reopens the session after a page-wide warning that names no failed turn", async () => {
+      const bannerError = new BrowserAutomationError(
+        "ChatGPT displayed a temporary-unavailable warning while waiting for the assistant: No response from ChatGPT. Check your connection. Retry",
+        {
+          stage: "assistant-wait",
+          code: "chatgpt-ui-warning",
+          uiWarning: {
+            type: "temporary_unavailable",
+            message: "No response from ChatGPT. Check your connection. Retry",
+          },
+        },
+      );
+
+      const { outcome, recoverSession } = await resumeWithResponseFailure(bannerError);
+
+      expect(outcome).toEqual({
+        result: { answerText: "recovered", answerMarkdown: "recovered-md" },
+      });
+      expect(recoverSession).toHaveBeenCalledOnce();
+    });
+
+    test("still reopens the session after a challenge warning while waiting", async () => {
+      const { outcome, recoverSession } = await resumeWithResponseFailure(
+        new BrowserAutomationError("challenge", {
+          stage: "assistant-wait",
+          code: "chatgpt-ui-warning",
+          uiWarning: { type: "auth_or_challenge", message: "Verify you are human" },
+        }),
+      );
+
+      expect(outcome).toEqual({
+        result: { answerText: "recovered", answerMarkdown: "recovered-md" },
+      });
+      expect(recoverSession).toHaveBeenCalledOnce();
+    });
+
+    test("still reopens the session after a recoverable response timeout", async () => {
+      const { outcome, close, recoverSession } = await resumeWithResponseFailure(
+        new BrowserAutomationError("assistant timed out", { stage: "assistant-timeout" }),
+      );
+
+      expect(outcome).toEqual({
+        result: { answerText: "recovered", answerMarkdown: "recovered-md" },
+      });
+      expect(recoverSession).toHaveBeenCalledOnce();
+      expect(close).toHaveBeenCalledOnce();
+    });
   });
 
   test("closes the attached client before falling back to recovery", async () => {
