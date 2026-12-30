@@ -16,3 +16,15 @@ it("rejects the Google sign-in page even though it carries a token", async () =>
     /redirected to Google sign-in/,
   );
 });
+
+it("sends OSID to Gemini itself", async () => {
+  const fetchMock = vi
+    .spyOn(globalThis, "fetch")
+    .mockResolvedValue(new Response('<html>"SNlM0e":"token"</html>', { status: 200 }));
+
+  await fetchGeminiAccessToken({ "__Secure-1PSID": "psid", OSID: "gemini-only" });
+
+  expect(fetchMock.mock.calls[0]?.[1]?.headers).toMatchObject({
+    cookie: "__Secure-1PSID=psid; OSID=gemini-only",
+  });
+});

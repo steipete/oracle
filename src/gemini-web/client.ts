@@ -95,9 +95,14 @@ function getNestedValue<T>(value: unknown, pathParts: Array<string | number>, fa
   return (current as T) ?? fallback;
 }
 
-function buildCookieHeader(cookieMap: Record<string, string>): string {
+// The browser scopes these to gemini.google.com. Generated images live on other hosts.
+const GEMINI_ORIGIN_COOKIE_NAMES: ReadonlySet<string> = new Set(["OSID"]);
+
+function buildCookieHeader(cookieMap: Record<string, string>, url: string): string {
+  const isGeminiOrigin = new URL(url).origin === "https://gemini.google.com";
   return Object.entries(cookieMap)
     .filter(([, value]) => typeof value === "string" && value.length > 0)
+    .filter(([name]) => isGeminiOrigin || !GEMINI_ORIGIN_COOKIE_NAMES.has(name))
     .map(([name, value]) => `${name}=${value}`)
     .join("; ");
 }
@@ -106,7 +111,7 @@ export async function fetchGeminiAccessToken(
   cookieMap: Record<string, string>,
   signal?: AbortSignal,
 ): Promise<string> {
-  const cookieHeader = buildCookieHeader(cookieMap);
+  const cookieHeader = buildCookieHeader(cookieMap, GEMINI_APP_URL);
   const res = await fetchGeminiWebResource(GEMINI_APP_URL, {
     redirect: "follow",
     signal,
@@ -119,7 +124,7 @@ export async function fetchGeminiAccessToken(
   // The sign-in page carries its own SNlM0e, which would only surface later as a 401.
   if (res.url && new URL(res.url).hostname === "accounts.google.com") {
     throw new Error(
-      "Gemini redirected to Google sign-in; the browser session is missing or expired. Open gemini.google.com in that browser, sign in and retry.",
+      "Gemini redirected to Google sign-in; the browser session is missing or expired. Open gemini.google.com in that browser, sign in and retry. If you use a saved cookie export, refresh it first.",
     );
   }
 
@@ -167,13 +172,17 @@ function ensureFullSizeImageUrl(url: string): string {
 
 async function fetchWithCookiePreservingRedirects(
   url: string,
-  init: Omit<RequestInit, "redirect">,
+  cookieMap: Record<string, string>,
   signal?: AbortSignal,
   maxRedirects = 10,
 ): Promise<Response> {
   let current = url;
   for (let i = 0; i <= maxRedirects; i += 1) {
-    const res = await fetchGeminiWebResource(current, { ...init, redirect: "manual", signal });
+    const res = await fetchGeminiWebResource(current, {
+      headers: { cookie: buildCookieHeader(cookieMap, current), "user-agent": USER_AGENT },
+      redirect: "manual",
+      signal,
+    });
     if (res.status >= 300 && res.status < 400) {
       const location = res.headers.get("location");
       if (!location) return res;
@@ -191,15 +200,9 @@ async function downloadGeminiImage(
   outputPath: string,
   signal?: AbortSignal,
 ): Promise<void> {
-  const cookieHeader = buildCookieHeader(cookieMap);
   const res = await fetchWithCookiePreservingRedirects(
     ensureFullSizeImageUrl(url),
-    {
-      headers: {
-        cookie: cookieHeader,
-        "user-agent": USER_AGENT,
-      },
-    },
+    cookieMap,
     signal,
   );
   if (!res.ok) {
@@ -379,7 +382,7 @@ export function isGeminiModelUnavailable(errorCode: number | undefined): boolean
 }
 
 export async function runGeminiWebOnce(input: GeminiWebRunInput): Promise<GeminiWebRunOutput> {
-  const cookieHeader = buildCookieHeader(input.cookieMap);
+  const cookieHeader = buildCookieHeader(input.cookieMap, GEMINI_STREAM_GENERATE_URL);
   const at = await fetchGeminiAccessToken(input.cookieMap, input.signal);
 
   const uploaded: Array<{ id: string; name: string; mimeType: string }> = [];
