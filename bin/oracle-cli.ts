@@ -2231,7 +2231,6 @@ async function runRootCommand(options: CliOptions): Promise<void> {
     browserFollowUps: resolvedOptions.browserFollowUp,
     force: options.force,
     sessionStore,
-    log: console.log,
   });
   if (duplicateBlocked) {
     process.exitCode = 1;
