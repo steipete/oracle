@@ -577,6 +577,15 @@ async function captureResumedAnswer({
   pendingSubmission?: BrowserRuntimeMetadata["pendingSubmission"];
 }): Promise<ReattachResult> {
   const { Runtime, Page } = client;
+  // Without a conversation URL or submission evidence, the tab may show a different chat by now.
+  const identified = Boolean(expectedUrl || expectedPromptHash || pendingSubmission);
+  if (!identified && !deps.promptPreview?.trim()) {
+    throw new BrowserAutomationError(
+      "Cannot identify the submitted conversation. Check it in Chrome before sending anything again.",
+      { stage: "resume-conversation", code: "recovery-turn-mismatch" },
+    );
+  }
+  const mustMatchPrompt = requirePromptMatch || !identified;
   const waitForHydration = deps.waitForConversationHydration ?? waitForResumedConversationHydration;
   startWait(hydrationTimeoutMs);
   await waitForHydration(Runtime, hydrationTimeoutMs, logger, {
@@ -621,10 +630,10 @@ async function captureResumedAnswer({
     minTurnIndex = await verifyTurn();
   } else {
     minTurnIndex = deps.promptPreview
-      ? await readPromptPreviewTurnIndex(Runtime, deps.promptPreview, requirePromptMatch)
+      ? await readPromptPreviewTurnIndex(Runtime, deps.promptPreview, mustMatchPrompt)
       : await readConversationTurnIndex(Runtime, logger);
   }
-  if (requirePromptMatch && (!deps.promptPreview?.trim() || minTurnIndex === null)) {
+  if (mustMatchPrompt && (!deps.promptPreview?.trim() || minTurnIndex === null)) {
     throw new Error("The recovered conversation does not contain the submitted prompt.");
   }
 

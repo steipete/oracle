@@ -52,7 +52,7 @@ export function buildConversationUrl(
   runtime: { tabUrl?: string; conversationId?: string },
   baseUrl: string,
 ): string | null {
-  if (runtime.tabUrl) return extractConversationIdFromUrl(runtime.tabUrl) ? runtime.tabUrl : null;
+  if (runtime.tabUrl && extractConversationIdFromUrl(runtime.tabUrl)) return runtime.tabUrl;
   const conversationId = runtime.conversationId;
   if (!conversationId) {
     return null;

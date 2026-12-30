@@ -664,6 +664,68 @@ describe("resumeBrowserSession", () => {
     );
   });
 
+  test.each([
+    { name: "refuses it without a prompt to compare", promptPreview: undefined, reopens: false },
+    {
+      name: "does not capture it when the prompt differs",
+      promptPreview: "my prompt",
+      reopens: true,
+    },
+  ])(
+    "saved tab shows a chat the session cannot identify: $name",
+    async ({ promptPreview, reopens }) => {
+      const evaluate = vi.fn(async ({ expression }: { expression: string }) => ({
+        result: {
+          value:
+            expression === "location.href"
+              ? "https://chatgpt.com/c/another-chat"
+              : expression.includes("const needle =")
+                ? null
+                : 2,
+        },
+      }));
+      const connect = vi.fn(async () => ({
+        Runtime: { enable: vi.fn(), evaluate },
+        DOM: { enable: vi.fn() },
+        close: vi.fn(async () => {}),
+      })) as unknown as (options?: unknown) => Promise<ChromeClient>;
+      const waitForAssistantResponse = vi.fn(async () => ({
+        text: "answer from another chat",
+        html: "",
+        meta: { messageId: "m1", turnId: "conversation-turn-3" },
+      }));
+      const recoverSession = vi.fn(async () => ({
+        answerText: "recovered",
+        answerMarkdown: "recovered",
+      }));
+
+      const outcome = await resumeBrowserSession(
+        { chromePort: 9222, chromeTargetId: "saved-tab", tabUrl: "https://chatgpt.com/" },
+        { timeoutMs: 2_000 },
+        vi.fn() as BrowserLogger,
+        {
+          listTargets: vi.fn(async () => [
+            { targetId: "saved-tab", type: "page", url: "https://chatgpt.com/c/another-chat" },
+          ]),
+          connect,
+          waitForConversationHydration: vi.fn(async () => 2),
+          waitForAssistantResponse,
+          captureAssistantMarkdown: vi.fn(async () => "answer from another chat"),
+          recoverSession,
+          promptPreview,
+        },
+      ).catch((error: unknown) => error);
+
+      expect(waitForAssistantResponse).not.toHaveBeenCalled();
+      expect(recoverSession).toHaveBeenCalledTimes(reopens ? 1 : 0);
+      expect(outcome).toMatchObject(
+        reopens
+          ? { answerText: "recovered" }
+          : { details: { stage: "resume-conversation", code: "recovery-turn-mismatch" } },
+      );
+    },
+  );
+
   test("closes the attached client before falling back to recovery", async () => {
     const runtime = {
       chromePort: 51559,
@@ -751,6 +813,12 @@ describe("reattach helpers", () => {
     expect(buildConversationUrl({ conversationId: "abc" }, "https://chatgpt.com/")).toBe(
       "https://chatgpt.com/c/abc",
     );
+    expect(
+      buildConversationUrl(
+        { tabUrl: "https://chatgpt.com/", conversationId: "abc" },
+        "https://chatgpt.com/",
+      ),
+    ).toBe("https://chatgpt.com/c/abc");
   });
 
   test("pickTarget prefers a saved conversation over a stale target id", () => {
