@@ -2371,6 +2371,65 @@ describe("performSessionRun", () => {
     });
   });
 
+  test("settles a terminal assistant UI error from auto-reattach without retrying", async () => {
+    const timeoutError = new BrowserAutomationError("assistant timed out", {
+      stage: "assistant-timeout",
+      runtime: { chromePort: 9222, chromeHost: "127.0.0.1", tabUrl: "https://chatgpt.com/c/demo" },
+    });
+    const uiError = new BrowserAutomationError(
+      "ChatGPT could not generate the submitted assistant turn and offered Retry.",
+      {
+        stage: "assistant-ui-error",
+        code: "chatgpt-ui-warning",
+        uiWarning: {
+          type: "temporary_unavailable",
+          message: "ChatGPT offered Retry for the submitted assistant turn.",
+          source: "assistant-turn",
+        },
+      },
+    );
+    vi.mocked(runBrowserSessionExecution).mockRejectedValueOnce(timeoutError);
+    vi.mocked(resumeBrowserSession).mockRejectedValue(uiError);
+
+    await expect(
+      performSessionRun({
+        sessionMeta: baseSessionMeta,
+        runOptions: baseRunOptions,
+        mode: "browser",
+        browserConfig: {
+          chromePath: null,
+          autoReattachDelayMs: 0,
+          autoReattachIntervalMs: 1,
+          autoReattachTimeoutMs: 1000,
+        },
+        cwd: "/tmp",
+        log,
+        write,
+        version: cliVersion,
+      }),
+    ).rejects.toBe(uiError);
+
+    expect(vi.mocked(resumeBrowserSession)).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(sendSessionNotification)).not.toHaveBeenCalled();
+    const settled = {
+      status: "error",
+      response: { status: "incomplete", incompleteReason: "incomplete-capture" },
+      error: {
+        category: "browser-automation",
+        message: uiError.message,
+        details: uiError.details,
+      },
+    };
+    expect(sessionStoreMock.updateSession.mock.calls.at(-1)?.[1]).toMatchObject({
+      ...settled,
+      errorMessage: uiError.message,
+      browser: expect.objectContaining({
+        runtime: expect.objectContaining({ chromePort: 9222 }),
+      }),
+    });
+    expect(sessionStoreMock.updateModelRun.mock.calls.at(-1)?.[2]).toMatchObject(settled);
+  });
+
   test("auto-reattach stops after a hard cap when it cannot capture an answer", async () => {
     vi.useFakeTimers();
     try {

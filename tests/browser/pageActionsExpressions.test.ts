@@ -14,6 +14,7 @@ import {
   CONVERSATION_TURN_CONTAINER_SELECTOR,
   CONVERSATION_TURN_SELECTOR,
   ASSISTANT_ROLE_SELECTOR,
+  STOP_BUTTON_SELECTORS,
 } from "../../src/browser/constants.ts";
 
 describe("browser automation expressions", () => {
@@ -47,6 +48,210 @@ describe("browser automation expressions", () => {
     expect(isAssistantTurnUiErrorText("Thinking failed to account for this case.", retry)).toBe(
       false,
     );
+  });
+
+  test("classifies the current generation failure wording only beside Retry", () => {
+    const observed = "Hmm...something seems to have gone wrong.";
+    expect(isAssistantTurnUiErrorText(observed, true)).toBe(true);
+    expect(isAssistantTurnUiErrorText("Hmm…something seems to have gone wrong.", true)).toBe(true);
+    expect(isAssistantTurnUiErrorText(observed, false)).toBe(false);
+    expect(
+      isAssistantTurnUiErrorText("The upload seems to have gone wrong; retry it later.", true),
+    ).toBe(false);
+  });
+
+  describe("assistant extractor on a failed generation", () => {
+    const OBSERVED_FAILURE = "Hmm...something seems to have gone wrong.";
+    const USER_MESSAGE =
+      "attachments-bundle.txt\nDocument\nRead the attached instructions for demo-label and answer its request.";
+    const USER_SELECTOR =
+      ':is([data-message-author-role="user"], [data-content-search-unit-key$=":user"], [data-chatgpt-search-unit-key$=":user"])';
+
+    class FakeElement {
+      readonly dataset: Record<string, string> = {};
+
+      constructor(
+        private readonly attributes: Record<string, string>,
+        readonly innerText = "",
+        private readonly parts: {
+          assistant?: FakeElement[];
+          user?: FakeElement;
+          buttons?: FakeElement[];
+        } = {},
+      ) {}
+
+      get textContent(): string {
+        return this.innerText;
+      }
+
+      get innerHTML(): string {
+        return this.innerText;
+      }
+
+      getAttribute(name: string): string | null {
+        return this.attributes[name] ?? null;
+      }
+
+      getBoundingClientRect(): { left: number; width: number; height: number } {
+        return { left: 0, width: 64, height: 32 };
+      }
+
+      matches(): boolean {
+        return false;
+      }
+
+      querySelector(selector: string): FakeElement | null {
+        if (selector === ASSISTANT_ROLE_SELECTOR) return this.parts.assistant?.[0] ?? null;
+        if (selector === USER_SELECTOR) return this.parts.user ?? null;
+        return null;
+      }
+
+      querySelectorAll(selector: string): FakeElement[] {
+        if (selector === ASSISTANT_ROLE_SELECTOR) return this.parts.assistant ?? [];
+        if (selector === 'button, [role="button"]') return this.parts.buttons ?? [];
+        return [];
+      }
+    }
+
+    function capture(
+      turns: FakeElement[],
+      generating = false,
+    ): { text?: string; turnIndex?: number; uiError?: string } | null {
+      const stopControl = new FakeElement({ "data-testid": "stop-button" }, "Stop");
+      const document = {
+        querySelectorAll: (selector: string) => {
+          if (selector === CONVERSATION_TURN_CONTAINER_SELECTOR) return turns;
+          if (selector === STOP_BUTTON_SELECTORS.join(", ")) return generating ? [stopControl] : [];
+          return [];
+        },
+      };
+      const window = {
+        innerWidth: 1280,
+        getComputedStyle: () => ({ display: "block", visibility: "visible", opacity: "1" }),
+      };
+      return Function(
+        "document",
+        "HTMLElement",
+        "window",
+        `${buildAssistantExtractorForTest("capture")}; return capture();`,
+      )(document, FakeElement, window) as {
+        text?: string;
+        turnIndex?: number;
+        uiError?: string;
+      } | null;
+    }
+
+    const retryButton = () => new FakeElement({}, "Retry");
+    const earlierExchange = () => [
+      new FakeElement({ "data-turn": "user" }, "Earlier question", {
+        user: new FakeElement({ "data-message-author-role": "user" }, "Earlier question"),
+      }),
+      new FakeElement({ "data-turn": "assistant" }, "Earlier answer", {
+        assistant: [new FakeElement({ "data-message-author-role": "assistant" }, "Earlier answer")],
+      }),
+    ];
+
+    // The shape ChatGPT rendered on 9 October 2026: no assistant turn exists. The failure
+    // message and Retry sit in the submitted turn, next to the user's own message.
+    function submittedTurn(options: {
+      userMessage?: string;
+      trailing?: string;
+      retry?: boolean;
+      separator?: string;
+    }): FakeElement {
+      const separator = options.separator ?? "\n";
+      const userMessage = (options.userMessage ?? USER_MESSAGE).split("\n").join(separator);
+      const retry = options.retry !== false;
+      const text = ["You said:", userMessage, options.trailing, retry ? "Retry" : undefined]
+        .filter((part) => part !== undefined)
+        .join(separator);
+      return new FakeElement({ "data-turn-key": "turn-submitted" }, text, {
+        user: new FakeElement({ "data-message-author-role": "user" }, userMessage),
+        buttons: retry ? [retryButton()] : [],
+      });
+    }
+
+    describe("rendered in the submitted turn without an assistant turn", () => {
+      test("reports the observed failure as a terminal UI error", () => {
+        expect(capture([submittedTurn({ trailing: OBSERVED_FAILURE })])).toMatchObject({
+          text: `You said: ${OBSERVED_FAILURE} Retry`,
+          turnIndex: 0,
+          uiError: "temporary_unavailable",
+        });
+      });
+
+      test("reports it when a background tab renders the text without line breaks", () => {
+        expect(
+          capture([submittedTurn({ trailing: OBSERVED_FAILURE, separator: "" })]),
+        ).toMatchObject({ turnIndex: 0, uiError: "temporary_unavailable" });
+      });
+
+      test("reports it on the newest turn of a longer conversation", () => {
+        expect(
+          capture([...earlierExchange(), submittedTurn({ trailing: OBSERVED_FAILURE })]),
+        ).toMatchObject({ turnIndex: 2, uiError: "temporary_unavailable" });
+      });
+
+      test("keeps waiting while generation controls are still active", () => {
+        expect(capture([submittedTurn({ trailing: OBSERVED_FAILURE })], true)).toBeNull();
+      });
+
+      test("keeps waiting on a submitted turn that shows no Retry control", () => {
+        expect(capture([submittedTurn({ trailing: OBSERVED_FAILURE, retry: false })])).toBeNull();
+        expect(capture([submittedTurn({ retry: false })])).toBeNull();
+      });
+
+      test("does not read the failure wording out of the user's own prompt", () => {
+        const quoting = `Why does the page say "${OBSERVED_FAILURE}" after an upload?`;
+        expect(capture([submittedTurn({ userMessage: quoting })])).toBeNull();
+      });
+
+      test("ignores a failed earlier exchange once a newer turn exists", () => {
+        const snapshot = capture([
+          submittedTurn({ trailing: OBSERVED_FAILURE }),
+          submittedTurn({ retry: false }),
+        ]);
+        expect(snapshot).toBeNull();
+      });
+    });
+
+    describe("rendered as an assistant turn", () => {
+      function assistantTurn(text: string, retry = true): FakeElement[] {
+        return [
+          new FakeElement({ "data-turn": "user" }, "prompt"),
+          new FakeElement({ "data-turn": "assistant" }, text, {
+            assistant: [new FakeElement({ "data-message-author-role": "assistant" }, text)],
+            buttons: retry ? [retryButton()] : [],
+          }),
+        ];
+      }
+
+      test("reports the observed failure wording beside Retry as a terminal UI error", () => {
+        expect(capture(assistantTurn(OBSERVED_FAILURE))).toMatchObject({
+          text: OBSERVED_FAILURE,
+          uiError: "temporary_unavailable",
+        });
+      });
+
+      test("keeps waiting while generation controls are still active", () => {
+        const snapshot = capture(assistantTurn(OBSERVED_FAILURE), true);
+        expect(snapshot).toMatchObject({ text: OBSERVED_FAILURE });
+        expect(snapshot?.uiError).toBeUndefined();
+      });
+
+      test("treats the wording without Retry as ordinary assistant text", () => {
+        const snapshot = capture(assistantTurn(OBSERVED_FAILURE, false));
+        expect(snapshot).toMatchObject({ text: OBSERVED_FAILURE });
+        expect(snapshot?.uiError).toBeUndefined();
+      });
+
+      test("keeps a long answer beside an unrelated Retry control as an answer", () => {
+        const answer = `${"Reasoned conclusion with supporting detail. ".repeat(40)}Retry the build after the fix.`;
+        const snapshot = capture(assistantTurn(answer));
+        expect(snapshot).toMatchObject({ text: answer });
+        expect(snapshot?.uiError).toBeUndefined();
+      });
+    });
   });
 
   test("assistant extractor references constants", () => {

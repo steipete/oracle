@@ -52,6 +52,25 @@ export class BrowserAutomationError extends OracleUserError {
 }
 
 /**
+ * ChatGPT rendered the submitted assistant turn as failed and offered Retry.
+ * The turn is final: waiting longer, reattaching or reopening the conversation
+ * cannot produce an answer, so recovery paths must surface it instead of retrying.
+ */
+export function isTerminalAssistantUiError(error: unknown): error is BrowserAutomationError {
+  if (!(error instanceof BrowserAutomationError)) return false;
+  const details = error.details;
+  if (details?.stage === "assistant-ui-error") return true;
+  // While no assistant turn exists, a temporary-unavailable banner (for example "No response
+  // from ChatGPT. Check your connection. Retry") fails the submitted turn the same way.
+  const uiWarning = details?.uiWarning as { type?: unknown } | undefined;
+  return (
+    details?.stage === "assistant-wait" &&
+    details?.code === "chatgpt-ui-warning" &&
+    uiWarning?.type === "temporary_unavailable"
+  );
+}
+
+/**
  * The caller went away. Distinct from a failure: nothing was wrong with the run,
  * it simply stopped being wanted, and a caller that reads this should not retry
  * or report a problem.

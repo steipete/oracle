@@ -189,6 +189,7 @@ export function isAssistantTurnUiErrorText(value: unknown, retryVisible: boolean
   return (
     /^no response from chatgpt[.!]?(?:\s+check your connection[.!]?)?(?:\s+retry)?$/.test(text) ||
     text.includes("something went wrong") ||
+    text.includes("something seems to have gone wrong") ||
     text.includes("failed to generate") ||
     text.includes("try again later")
   );
@@ -996,10 +997,39 @@ function buildAssistantExtractor(functionName: string): string {
       }
     };
 
+    const hasVisibleRetry = (turn) =>
+      Array.from(turn.querySelectorAll('button, [role="button"]')).some((button) => {
+        const label = String(button.innerText || button.textContent || button.getAttribute?.('aria-label') || '')
+          .toLowerCase()
+          .replace(/\\s+/g, ' ')
+          .trim();
+        if (label !== 'retry' || !(button instanceof HTMLElement)) return false;
+        const rect = button.getBoundingClientRect();
+        const style = window.getComputedStyle(button);
+        return rect.width > 0 && rect.height > 0 && style.display !== 'none' && style.visibility !== 'hidden' &&
+          !(style.opacity !== '' && Number(style.opacity) === 0);
+      });
+    // Remove the user's own message so a prompt quoting a failure is never read as one.
+    const readTextOutsideUserMessage = (turn) => {
+      const collapse = (value) => String(value || '').replace(/\\s+/g, ' ').trim();
+      const whole = collapse(turn.innerText || turn.textContent);
+      const user = turn.querySelector(':is([data-message-author-role="user"], [data-content-search-unit-key$=":user"], [data-chatgpt-search-unit-key$=":user"])');
+      const own = user ? collapse(user.innerText || user.textContent) : '';
+      return own && whole.includes(own) ? collapse(whole.split(own).join(' ')) : whole;
+    };
+
     const turns = ${buildConversationTurnListExpression()};
     for (let index = turns.length - 1; index >= 0; index -= 1) {
       const turn = turns[index];
       if (!isAssistantTurn(turn)) {
+        // A failed submission can render Retry beside the user before an assistant turn exists.
+        if (index === turns.length - 1 && hasVisibleRetry(turn)) {
+          const failureText = readTextOutsideUserMessage(turn);
+          if (isAssistantTurnUiError(failureText, true) && !readRetryThinkingActivity().strong) {
+            const turnId = turn.getAttribute('data-turn-key') || turn.getAttribute('data-testid');
+            return { text: failureText, html: '', messageId: null, turnId, turnIndex: index, uiError: 'temporary_unavailable' };
+          }
+        }
         continue;
       }
       const messageRoot = ${buildLastAssistantMessageExpression("turn")} ?? turn;
@@ -1031,18 +1061,7 @@ function buildAssistantExtractor(functionName: string): string {
         String(img?.src || '').includes('/backend-api/estuary/content?id=file_')
       );
       const normalizedText = String(text || '').toLowerCase().replace(/\\s+/g, ' ').trim();
-      const retryVisible = Array.from(turn.querySelectorAll('button, [role="button"]')).some((button) => {
-        const label = String(button.innerText || button.textContent || button.getAttribute?.('aria-label') || '')
-          .toLowerCase()
-          .replace(/\\s+/g, ' ')
-          .trim();
-        if (label !== 'retry' || !(button instanceof HTMLElement)) return false;
-        const rect = button.getBoundingClientRect();
-        const style = window.getComputedStyle(button);
-        return rect.width > 0 && rect.height > 0 && style.display !== 'none' && style.visibility !== 'hidden' &&
-          !(style.opacity !== '' && Number(style.opacity) === 0);
-      });
-      if (isAssistantTurnUiError(text, retryVisible) && !readRetryThinkingActivity().strong) {
+      if (isAssistantTurnUiError(text, hasVisibleRetry(turn)) && !readRetryThinkingActivity().strong) {
         return { text, html, messageId, turnId, turnIndex: index, uiError: 'temporary_unavailable' };
       }
       const imageOnlyChrome =

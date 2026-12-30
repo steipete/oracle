@@ -61,7 +61,7 @@ import {
 } from "../browser/artifacts.js";
 import { formatElapsed } from "../oracle/format.js";
 import { formatBrowserReattachGuidance } from "./reattachGuidance.js";
-import { BrowserRunCancelledError } from "../oracle/errors.js";
+import { BrowserRunCancelledError, isTerminalAssistantUiError } from "../oracle/errors.js";
 
 const isTty = process.stdout.isTTY;
 const dim = (text: string): string => (isTty ? kleur.dim(text) : text);
@@ -1345,6 +1345,41 @@ async function autoReattachUntilComplete({
             category: "internal",
             message,
           },
+        });
+        throw error;
+      }
+      if (isTerminalAssistantUiError(error)) {
+        // ChatGPT failed the submitted turn itself. Another attempt would read the same
+        // failed turn, so settle the session on this error instead of the earlier timeout.
+        const terminalResponse = {
+          status: "incomplete",
+          incompleteReason: "incomplete-capture",
+        } as const;
+        const terminalError = {
+          category: error.category,
+          message: error.message,
+          details: error.details,
+        };
+        log(dim(`Auto-reattach attempt ${attempt} stopped: ${error.message}`));
+        if (modelForStatus) {
+          await sessionStore.updateModelRun(sessionMeta.id, modelForStatus, {
+            status: "error",
+            completedAt: new Date().toISOString(),
+            response: terminalResponse,
+            error: terminalError,
+          });
+        }
+        await sessionStore.updateSession(sessionMeta.id, {
+          status: "error",
+          completedAt: new Date().toISOString(),
+          errorMessage: error.message,
+          browser: {
+            ...browserMetadata,
+            config: browserConfig,
+            runtime,
+          },
+          response: terminalResponse,
+          error: terminalError,
         });
         throw error;
       }

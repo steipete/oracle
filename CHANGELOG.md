@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Browser: fail promptly when ChatGPT shows a generation failure with Retry beside the submitted message, and stop automatic reattachment once a turn has failed for good.
 - Files: apply nested `.gitignore` rules to directory and glob uploads. Rules such as `secrets.json` now cover subdirectories. Unreadable rules stop expansion. Git negations, directory-only rules, escapes, whitespace and wildcard or character class matching can include previously skipped files. As in modern Git, `a**/b` does not cover `abc/sub/b`. Preview with `--engine api --dry-run summary --files-report`. Thanks @alialrikabi313 (#707).
 - Browser: check uploads and Send in the active ChatGPT composer. Ignore other forms and wait for a hidden or disabled Send button to become available. Thanks @moeuu (#705).
 - Browser: verify the checked GPT-6 model even when Default shows a matching badge. Support Pro on the explicit GPT-6.3 Astra row when ChatGPT confirms it, including on Japanese Power sliders. API limits are unchanged. Thanks @kiyo-e (#704) and @liby (#661).
