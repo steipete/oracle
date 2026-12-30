@@ -14,6 +14,7 @@ import { sessionStore, wait } from "../sessionStore.js";
 import { isSessionProcessAlive } from "../sessionManager.js";
 import { formatTokenCount, formatTokenSummary } from "../oracle/runUtils.js";
 import type { BrowserLogger } from "../browser/types.js";
+import { browserComposerPrompt } from "../browser/prompt.js";
 import { resumeBrowserSession } from "../browser/reattach.js";
 import { retireRecoveredBrowserTarget } from "../browser/recoveryTarget.js";
 import { hasRecoverableChatGptConversation } from "../browser/reattachability.js";
@@ -323,7 +324,10 @@ export async function attachSession(
           },
           { verbose: true },
         ),
-        { promptPreview: metadata.promptPreview },
+        {
+          promptPreview: metadata.promptPreview,
+          prompt: browserComposerPrompt((await sessionStore.readRequest(sessionId)) ?? {}),
+        },
       );
       const outputTokens = estimateTokenCount(result.answerMarkdown);
       const usage = { inputTokens: 0, outputTokens, reasoningTokens: 0, totalTokens: outputTokens };

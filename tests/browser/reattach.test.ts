@@ -7,6 +7,7 @@ import * as chromeLifecycle from "../../src/browser/chromeLifecycle.js";
 import type { BrowserLogger, ChromeClient } from "../../src/browser/types.js";
 import { BrowserRunCancelledError } from "../../src/oracle/errors.js";
 import { browserPromptFingerprint } from "../../src/browser/promptFingerprint.js";
+import { FakeDocument, FakeElement } from "./domFixture.js";
 
 type FakeTarget = { id?: string; targetId?: string; type?: string; url?: string };
 type FakeClient = {
@@ -38,7 +39,7 @@ describe("resumeBrowserSession", () => {
 
     await expect(
       resumeBrowserSession(
-        {},
+        { conversationId: "saved" },
         // Windows defaults to the persistent manual-login profile, so pin the
         // temporary-profile path this test is exercising on every platform.
         { manualLogin: false },
@@ -131,9 +132,11 @@ describe("resumeBrowserSession", () => {
                   index: 4,
                   previousUserId: "previous",
                 }
-              : matches
-                ? 0
-                : null,
+              : expression.includes("messageId:")
+                ? { text: matches ? "original prompt" : "another prompt", index: 0 }
+                : matches
+                  ? 0
+                  : null,
         },
       }));
       const fresh = vi.spyOn(chromeLifecycle, "connectToRemoteChrome").mockResolvedValue({
@@ -179,6 +182,7 @@ describe("resumeBrowserSession", () => {
                 close: async () => {},
               }) as never,
             promptPreview: legacy ? undefined : "original prompt",
+            prompt: legacy ? undefined : "original prompt",
             waitForConversationHydration: async () => 2,
             waitForAssistantResponse,
             captureAssistantMarkdown: async () => null,
@@ -664,67 +668,95 @@ describe("resumeBrowserSession", () => {
     );
   });
 
+  const HOME = "https://chatgpt.com/";
+
   test.each([
-    { name: "refuses it without a prompt to compare", promptPreview: undefined, reopens: false },
+    { name: "its tab shows the home page", runtime: { chromePort: 9222, tabUrl: HOME } },
+    { name: "Chrome is closed", runtime: { tabUrl: HOME } },
+  ])("refuses a session without a link or prompt before searching for it: $name", async (saved) => {
+    const listTargets = vi.fn();
+    const recoverSession = vi.fn();
+
+    await expect(
+      resumeBrowserSession(saved.runtime, {}, vi.fn() as BrowserLogger, {
+        listTargets,
+        recoverSession,
+        promptPreview: "a preview can be cut off",
+      }),
+    ).rejects.toMatchObject({
+      details: { stage: "resume-conversation", code: "recovery-turn-mismatch" },
+    });
+    expect(listTargets).not.toHaveBeenCalled();
+    expect(recoverSession).not.toHaveBeenCalled();
+  });
+
+  const LONG_PROMPT = `${"Compare the two designs. ".repeat(6)}Name the first one.`;
+
+  test.each([
+    { name: "same prompt", prompt: LONG_PROMPT, latest: LONG_PROMPT, captured: true },
     {
-      name: "does not capture it when the prompt differs",
-      promptPreview: "my prompt",
-      reopens: true,
+      name: "another prompt that contains it",
+      prompt: "List my open tasks",
+      latest: "Do not list my open tasks. Instead list completed tasks.",
+      captured: false,
     },
-  ])(
-    "saved tab shows a chat the session cannot identify: $name",
-    async ({ promptPreview, reopens }) => {
-      const evaluate = vi.fn(async ({ expression }: { expression: string }) => ({
-        result: {
-          value:
-            expression === "location.href"
-              ? "https://chatgpt.com/c/another-chat"
-              : expression.includes("const needle =")
-                ? null
-                : 2,
-        },
-      }));
-      const connect = vi.fn(async () => ({
-        Runtime: { enable: vi.fn(), evaluate },
-        DOM: { enable: vi.fn() },
-        close: vi.fn(async () => {}),
-      })) as unknown as (options?: unknown) => Promise<ChromeClient>;
-      const waitForAssistantResponse = vi.fn(async () => ({
-        text: "answer from another chat",
-        html: "",
-        meta: { messageId: "m1", turnId: "conversation-turn-3" },
-      }));
-      const recoverSession = vi.fn(async () => ({
-        answerText: "recovered",
-        answerMarkdown: "recovered",
-      }));
-
-      const outcome = await resumeBrowserSession(
-        { chromePort: 9222, chromeTargetId: "saved-tab", tabUrl: "https://chatgpt.com/" },
-        { timeoutMs: 2_000 },
-        vi.fn() as BrowserLogger,
-        {
-          listTargets: vi.fn(async () => [
-            { targetId: "saved-tab", type: "page", url: "https://chatgpt.com/c/another-chat" },
-          ]),
-          connect,
-          waitForConversationHydration: vi.fn(async () => 2),
-          waitForAssistantResponse,
-          captureAssistantMarkdown: vi.fn(async () => "answer from another chat"),
-          recoverSession,
-          promptPreview,
-        },
-      ).catch((error: unknown) => error);
-
-      expect(waitForAssistantResponse).not.toHaveBeenCalled();
-      expect(recoverSession).toHaveBeenCalledTimes(reopens ? 1 : 0);
-      expect(outcome).toMatchObject(
-        reopens
-          ? { answerText: "recovered" }
-          : { details: { stage: "resume-conversation", code: "recovery-turn-mismatch" } },
-      );
+    {
+      name: "another prompt with the same beginning",
+      prompt: LONG_PROMPT,
+      latest: LONG_PROMPT.replace("first", "second"),
+      captured: false,
     },
-  );
+  ])("compares the whole prompt when no link was saved: $name", async (chat) => {
+    const url = "https://chatgpt.com/c/open-chat";
+    const document = new FakeDocument([
+      new FakeElement("article", { "data-testid": "conversation-turn-1" }, [
+        new FakeElement(
+          "div",
+          { "data-message-author-role": "user", "data-message-id": "u1" },
+          [],
+          chat.latest,
+        ),
+      ]),
+    ]);
+    const evaluate = vi.fn(async ({ expression }: { expression: string }) => ({
+      result: {
+        value: new Function("document", "location", `return ${expression}`)(document, {
+          href: url,
+        }),
+      },
+    }));
+    const waitForAssistantResponse = vi.fn(async () => ({
+      text: "answer in the open chat",
+      meta: {},
+    }));
+    const recoverSession = vi.fn(async () => ({
+      answerText: "recovered",
+      answerMarkdown: "recovered",
+    }));
+
+    const result = await resumeBrowserSession(
+      { chromePort: 9222, chromeTargetId: "saved-tab", tabUrl: HOME },
+      { timeoutMs: 2_000 },
+      vi.fn() as BrowserLogger,
+      {
+        listTargets: vi.fn(async () => [{ targetId: "saved-tab", type: "page", url }]),
+        connect: (async () => ({
+          Runtime: { enable: vi.fn(), evaluate },
+          close: vi.fn(async () => {}),
+        })) as never,
+        waitForConversationHydration: vi.fn(async () => 1),
+        waitForAssistantResponse,
+        captureAssistantMarkdown: vi.fn(async () => null),
+        recoverSession,
+        promptPreview: chat.prompt.slice(0, 160),
+        prompt: chat.prompt,
+      },
+    );
+
+    expect(waitForAssistantResponse).toHaveBeenCalledTimes(chat.captured ? 1 : 0);
+    expect(recoverSession).toHaveBeenCalledTimes(chat.captured ? 0 : 1);
+    expect(result.answerText).toBe(chat.captured ? "answer in the open chat" : "recovered");
+  });
 
   test("closes the attached client before falling back to recovery", async () => {
     const runtime = {

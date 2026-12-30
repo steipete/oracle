@@ -180,6 +180,14 @@ function resolveBrowserBundleScope(
   return attachmentCount > MAX_BROWSER_ATTACHMENTS ? "all" : "none";
 }
 
+/** The text Oracle types into ChatGPT before it adds any file content. */
+export function browserComposerPrompt({
+  system,
+  prompt,
+}: Partial<Pick<RunOracleOptions, "system" | "prompt">>): string {
+  return [system?.trim(), prompt?.trim()].filter(Boolean).join("\n\n");
+}
+
 function appendZipBundleInstruction(
   composerText: string,
   originalCount: number,
@@ -424,7 +432,7 @@ export async function assembleBrowserPrompt(
     displayPath: section.displayPath,
     sizeBytes: Buffer.byteLength(section.content, "utf8"),
   }));
-  const baseText = [systemPrompt, userPrompt].filter(Boolean).join("\n\n");
+  const baseText = browserComposerPrompt(runOptions);
   const inlineBlock = formatFileSections(sections);
   const inlineText = [baseText, inlineBlock].filter(Boolean).join("\n\n").trim();
   const inline =
