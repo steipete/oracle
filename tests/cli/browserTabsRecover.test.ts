@@ -893,3 +893,95 @@ describe("browser tab endpoint discovery", () => {
       );
   });
 });
+
+describe("sessions without a saved conversation", () => {
+  beforeEach(() => {
+    vi.restoreAllMocks();
+    vi.resetModules();
+  });
+
+  const transientUrl = "https://chatgpt.com/c/WEB:ec1843c7-f1b2-49eb-bc17-5fc56df65f6f";
+  const own = { ...completedHarvest, targetId: "owned", conversationId: "own", url: "own-url" };
+  const foreign = {
+    ...own,
+    targetId: "foreign",
+    lastUserMessageId: "foreign-message",
+    lastUserText: "another prompt",
+  };
+
+  async function setup(
+    tabs: Record<string, typeof own | typeof foreign>,
+    tabUrl = "https://chatgpt.com/",
+  ) {
+    const meta = {
+      ...baseMeta,
+      browser: {
+        config: { inputTimeoutMs: 1 },
+        runtime: {
+          chromeHost: "127.0.0.1",
+          chromePort: 9223,
+          chromeTargetId: "owned",
+          tabUrl,
+          submittedPromptHash: browserPromptFingerprint("original prompt", "current-message"),
+        },
+      },
+    };
+    const find = vi.fn(async ({ ref }: { ref?: string }) => {
+      const tab =
+        tabs[ref ?? ""] ?? Object.values(tabs).find((candidate) => candidate.targetId === ref);
+      if (!tab) throw new Error(`No ChatGPT tab matched "${ref}".`);
+      return tab;
+    });
+    const updateSession = vi.fn(async () => {});
+    vi.doMock("../../src/browser/liveTabs.js", async (importOriginal) => ({
+      ...(await importOriginal<typeof import("../../src/browser/liveTabs.js")>()),
+      harvestChatGptTab: find,
+      resolveChatGptTab: find,
+    }));
+    vi.doMock("../../src/browser/recoverConversation.js", () => ({
+      recoverConversationTab: vi.fn(async () => {
+        throw new Error("no saved conversation URL");
+      }),
+      isRecoveredConversationHarvestReady: () => true,
+    }));
+    vi.doMock("../../src/sessionStore.js", () => ({
+      sessionStore: { readSession: async () => meta, updateSession, getPaths },
+    }));
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    const stdout = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+    const commands = await import("../../src/cli/browserTabs.js");
+    return { ...commands, updateSession, log, stdout };
+  }
+
+  test("harvest and live-tail take the recorded tab over another home tab", async () => {
+    const commands = await setup({ owned: own, "https://chatgpt.com/": foreign });
+    const harvested = await commands.harvestSessionBrowserOutput("sess-recover");
+    expect(harvested.targetId).toBe("owned");
+    expect((await commands.liveTailSessionBrowserOutput("sess-recover")).targetId).toBe("owned");
+  });
+
+  test("live-tail neither saves nor prints another chat opened in the recorded tab", async () => {
+    const commands = await setup({ owned: { ...foreign, targetId: "owned" } });
+    await expect(commands.liveTailSessionBrowserOutput("sess-recover")).rejects.toThrow(
+      /refusing to tail another conversation/,
+    );
+    expect(commands.updateSession).not.toHaveBeenCalled();
+    expect(commands.stdout).not.toHaveBeenCalled();
+    expect(commands.log).not.toHaveBeenCalled();
+  });
+
+  test("uses the exact transient URL when the recorded target is gone", async () => {
+    const commands = await setup({ [transientUrl]: { ...own, targetId: "moved" } }, transientUrl);
+    const harvested = await commands.harvestSessionBrowserOutput("sess-recover");
+    expect(harvested.targetId).toBe("moved");
+    expect((await commands.liveTailSessionBrowserOutput("sess-recover")).targetId).toBe("moved");
+  });
+
+  test("does not take another chat because it is open at the saved home URL", async () => {
+    const commands = await setup({ "https://chatgpt.com/": foreign });
+    await expect(commands.liveTailSessionBrowserOutput("sess-recover")).rejects.toThrow(
+      /no saved conversation URL/,
+    );
+    expect(commands.updateSession).not.toHaveBeenCalled();
+  });
+});
