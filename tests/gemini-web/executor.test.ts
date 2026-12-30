@@ -356,6 +356,35 @@ describe("gemini-web executor", () => {
     expect(getCookies).not.toHaveBeenCalled();
   });
 
+  it("sends only Gemini's own OSID cookie", async () => {
+    const { createGeminiWebExecutor } = await import("../../src/gemini-web/executor.js");
+    const exec = createGeminiWebExecutor({});
+    const run = (osidCookies: Array<{ name: string; value: string; domain: string }>) =>
+      exec({
+        prompt: "hello",
+        attachments: [],
+        config: {
+          desiredModel: "Gemini 3 Pro",
+          cookieSync: false,
+          inlineCookies: [...requiredGeminiCookies(), ...osidCookies],
+        },
+        log: () => {},
+      });
+    const other = { name: "OSID", value: "other-app", domain: "www.google.com" };
+
+    await run([other, { name: "OSID", value: "gemini-app", domain: "gemini.google.com" }]);
+    expect(runGeminiWebWithFallback).toHaveBeenLastCalledWith(
+      expect.objectContaining({ cookieMap: expect.objectContaining({ OSID: "gemini-app" }) }),
+    );
+
+    await run([other]);
+    expect(runGeminiWebWithFallback).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        cookieMap: { "__Secure-1PSID": "psid", "__Secure-1PSIDTS": "psidts" },
+      }),
+    );
+  });
+
   it("includes cookie read warnings in the missing-cookie error", async () => {
     getCookies.mockImplementationOnce(async () => ({
       cookies: [],

@@ -9,7 +9,7 @@ describe("gemini-web image download", () => {
     vi.unstubAllGlobals();
   });
 
-  it("preserves cookies across redirects when downloading generated images", async () => {
+  it("preserves shared cookies across image redirects without sending Gemini's OSID", async () => {
     const calls: Array<{ url: string; cookie?: string }> = [];
 
     vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -50,10 +50,14 @@ describe("gemini-web image download", () => {
       ],
     };
 
-    const result = await saveFirstGeminiImageFromOutput(output, { a: "b" }, outputPath);
+    const result = await saveFirstGeminiImageFromOutput(
+      output,
+      { a: "b", OSID: "gemini-only" },
+      outputPath,
+    );
     expect(result.saved).toBe(true);
     expect(calls.length).toBe(2);
-    expect(calls[1]?.cookie).toContain("a=b");
+    expect(calls.map((call) => call.cookie)).toEqual(["a=b", "a=b"]);
     expect(new Uint8Array(await readFile(outputPath))).toEqual(new Uint8Array([1, 2, 3]));
   });
 });

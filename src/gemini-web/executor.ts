@@ -35,7 +35,11 @@ const GEMINI_COOKIE_NAMES = [
   "__Secure-3PSIDTS",
   "__Secure-3PAPISID",
   "SIDCC",
+  "OSID",
 ] as const;
+
+// Each Google app sets its own OSID. Only Gemini's authenticates Gemini, so never send another host's.
+const GEMINI_HOST_COOKIE_NAMES: ReadonlySet<string> = new Set(["OSID"]);
 
 const GEMINI_REQUIRED_COOKIES = ["__Secure-1PSID", "__Secure-1PSIDTS"] as const;
 
@@ -77,6 +81,9 @@ function pickCookieValue<
   const matches = cookies.filter(
     (cookie) => cookie.name === name && typeof cookie.value === "string",
   );
+  if (GEMINI_HOST_COOKIE_NAMES.has(name)) {
+    return matches.find((cookie) => resolveCookieDomain(cookie) === "gemini.google.com")?.value;
+  }
   if (matches.length === 0) return undefined;
 
   const preferredDomain = matches.find((cookie) => {
