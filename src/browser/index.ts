@@ -3461,9 +3461,11 @@ async function runRemoteBrowserMode(
       await conversationUrlMonitor?.stop();
       removeDialogHandler?.();
       const keepRemoteBrowser = Boolean(config.keepBrowser);
-      // Nothing was sent, so there is no answer to recover from this tab.
+      // Nothing was sent, so there is no answer to recover from this tab. After a dropped
+      // connection the tab stays: neither the last-page check nor the close is reliable then.
       const failedBeforeSubmission =
         runStatus === "attempted" &&
+        !connectionClosedUnexpectedly &&
         !promptSubmitted &&
         !submissionEvidence.pendingSubmission &&
         !keepTabForUser;
@@ -3478,13 +3480,7 @@ async function runRemoteBrowserMode(
         });
       const closeConnection = async () => {
         let preserveTarget = !shouldCloseOwnedRemoteTarget;
-        if (
-          !preserveTarget &&
-          keepRemoteBrowser &&
-          !connectionClosedUnexpectedly &&
-          client &&
-          remoteTargetId
-        ) {
+        if (!preserveTarget && keepRemoteBrowser && client && remoteTargetId) {
           try {
             const { targetInfos } = await client.Target.getTargets();
             if (
@@ -3503,7 +3499,7 @@ async function runRemoteBrowserMode(
           }
         }
         await closeRemoteConnectionAfterRun({
-          connectionClosedUnexpectedly: connectionClosedUnexpectedly && !failedBeforeSubmission,
+          connectionClosedUnexpectedly,
           connection,
           client,
           preserveTarget,

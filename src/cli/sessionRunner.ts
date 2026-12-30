@@ -51,7 +51,7 @@ import {
   retireCancelledBrowserTarget,
   retireRecoveredBrowserTarget,
 } from "../browser/recoveryTarget.js";
-import { hasRecoverableChatGptConversation } from "../browser/reattachability.js";
+import { failedBeforeSend, hasRecoverableChatGptConversation } from "../browser/reattachability.js";
 import { delay, estimateTokenCount } from "../browser/utils.js";
 import type { BrowserLogger, SavedBrowserFile } from "../browser/types.js";
 import {
@@ -673,7 +673,9 @@ export async function performSessionRun({
       if (!hasConversation) {
         log(
           dim(
-            "Chrome disconnected before a ChatGPT conversation was created; marking session error.",
+            failedBeforeSend(runtime)
+              ? "Chrome disconnected before the prompt was sent; marking session error."
+              : "Chrome disconnected before a ChatGPT conversation was created; marking session error.",
           ),
         );
         await recordCaptureFailure("error");

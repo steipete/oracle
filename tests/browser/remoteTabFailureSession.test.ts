@@ -69,6 +69,8 @@ async function withChromeStub(
       res.end(JSON.stringify("Target is closing"));
     } else if (req.url === "/json/list") {
       res.end(JSON.stringify([...stub.targets].map(page)));
+    } else if (req.url === "/json/version") {
+      res.end(JSON.stringify({ Browser: "Chrome/fixture" }));
     } else if (req.url === "/json/protocol") {
       res.end(
         JSON.stringify({
@@ -154,19 +156,15 @@ test.each(
     // The send was dispatched, but the run failed before it was confirmed.
     { submitted: false, dispatched: true, borrowed: false, keepBrowser: false, closed: [] },
     { submitted: false, borrowed: false, keepBrowser: true, closed: ["own-run"] },
-    {
-      submitted: false,
-      borrowed: false,
-      keepBrowser: false,
-      closed: ["own-run"],
-      disconnect: true,
-    },
+    // After a dropped connection the tab stays, as the error message says.
+    { submitted: false, borrowed: false, keepBrowser: false, closed: [], disconnect: true },
     {
       submitted: false,
       borrowed: false,
       keepBrowser: true,
-      closed: ["own-run"],
+      closed: [],
       disconnect: true,
+      singleTab: true,
     },
     {
       submitted: false,
@@ -229,15 +227,18 @@ test.each(
             version: "test",
             muteStdout: true,
           }),
-        ).rejects.toThrow(disconnect ? /Chrome/ : failure);
+        ).rejects.toThrow(disconnect ? /appears still alive/ : failure);
         const metadata = await sessionStore.readSession(sessionMeta.id);
         expect(metadata?.status).toBe("error");
+        expect(metadata?.response?.incompleteReason).toBe(
+          disconnect ? "chrome-disconnected" : undefined,
+        );
         expect(metadata?.browser?.runtime?.promptSubmitted).toBe(submitted);
         expect(stub.closed).toEqual(closed);
         expect(stub.targets.has("other-run")).toBe(!singleTab);
-        expect(stub.created).toEqual(singleTab ? ["replacement"] : []);
+        expect(stub.created).toEqual(singleTab && !disconnect ? ["replacement"] : []);
         expect(stub.targets.size).toBeGreaterThan(0);
-        if (!borrowed) expect(stub.targets.has("own-run")).toBe(sent);
+        if (!borrowed) expect(stub.targets.has("own-run")).toBe(sent || disconnect);
         expect(runProviderSubmissionFlow).toHaveBeenCalledTimes(sent ? 1 : 0);
       }, disconnect);
     } finally {

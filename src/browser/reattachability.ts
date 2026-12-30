@@ -26,10 +26,16 @@ export function isRecoverableChatGptConversationUrl(candidate: string | null | u
   }
 }
 
+/** True when the run never sent its prompt, so no conversation can hold an answer to it. */
+export function failedBeforeSend(runtime: BrowserRuntimeMetadata | null | undefined): boolean {
+  return runtime?.promptSubmitted === false && !runtime.pendingSubmission;
+}
+
 export function hasRecoverableChatGptConversation(
   runtime: BrowserRuntimeMetadata | null | undefined,
 ): boolean {
-  if (!runtime) {
+  // A follow-up saves the conversation URL before sending; its latest answer is the previous one.
+  if (!runtime || failedBeforeSend(runtime)) {
     return false;
   }
   if (runtime.conversationId?.trim()) {
