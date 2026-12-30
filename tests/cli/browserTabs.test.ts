@@ -21,4 +21,16 @@ describe("browser tab CLI helpers", () => {
 
     expect(resolveSessionTabRefForTest(meta)).toBe("https://chatgpt.com/c/runtime-conversation");
   });
+
+  test("uses the exact tab when the saved URL is home or transient", () => {
+    for (const tabUrl of [
+      "https://chatgpt.com/",
+      "https://chatgpt.com/c/WEB:ec1843c7-f1b2-49eb-bc17-5fc56df65f6f",
+    ]) {
+      const meta = {
+        browser: { runtime: { chromeTargetId: "owned-target", tabUrl } },
+      } as SessionMetadata;
+      expect(resolveSessionTabRefForTest(meta)).toBe("owned-target");
+    }
+  });
 });

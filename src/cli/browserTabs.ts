@@ -24,6 +24,7 @@ import { resolveOutputPath } from "./writeOutputPath.js";
 import { persistBrowserHarvest } from "./harvestIntegrity.js";
 import { completeOwnedBrowserHarvest } from "./recoveredBrowserHarvest.js";
 import type { BrowserHarvestIntegrity } from "../sessionManager.js";
+import { isStableConversationUrl } from "../browser/conversationUrl.js";
 
 const LIVE_POLL_MS = 2000;
 const DEFAULT_STALL_THRESHOLD_MS = 60_000;
@@ -228,13 +229,15 @@ function snippet(text: string, max = 120): string {
 function resolveSessionTabRef(meta: SessionMetadata): string {
   const runtime = meta?.browser?.runtime ?? {};
   const harvest = meta?.browser?.harvest ?? {};
+  // Home and transient URLs do not identify a chat, so the recorded tab takes precedence over them.
   return (
-    harvest.url ??
-    runtime.tabUrl ??
+    [harvest.url, runtime.tabUrl].find((url) => url && isStableConversationUrl(url)) ??
     harvest.conversationId ??
     runtime.conversationId ??
     harvest.targetId ??
     runtime.chromeTargetId ??
+    harvest.url ??
+    runtime.tabUrl ??
     "current"
   );
 }
